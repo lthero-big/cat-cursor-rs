@@ -208,6 +208,7 @@ dependencies = [
  "image",
  "pollster 0.4.0",
  "raw-window-handle",
+ "serde_json",
  "tiny-skia",
  "wgpu",
  "windows 0.62.2",
