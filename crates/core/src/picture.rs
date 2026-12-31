@@ -148,7 +148,7 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
         (_, Placement::Standing) => 0.08,
     };
     let (sx, sy) = (sx as f32, sy as f32);
-    PictureFrame {
+    let mut frame = PictureFrame {
         at: [ORIGIN.0 + x as f32, ORIGIN.1 + y as f32 + if spinning { SIDE * 0.42 } else { 0.0 }],
         rotation: rot as f32 % (2.0 * PI),
         scale: [sx, sy],
@@ -156,7 +156,13 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
         foot,
         shadow: [122.0 - 28.0 * sx, 50.0, 60.0 * sx, 16.0],
         shadow_alpha: 33.0 / 255.0,
+    };
+    if s.act == Act::Idle {
+        if let Some(m) = s.idle_move {
+            m.picture(s.t, -left as f32, &mut frame);
+        }
     }
+    frame
 }
 
 impl PictureFrame {

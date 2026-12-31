@@ -456,6 +456,10 @@ fn follow_mouse(
                 })?;
                 scene.apply(store.settings(), false);
             }
+            tray::IDLE_MOVES => {
+                store.update(|s| s.idle_moves = !s.idle_moves)?;
+                scene.apply(store.settings(), false);
+            }
             tray::KEYBOARD => {
                 store.update(|s| s.keyboard_interact = !s.keyboard_interact)?;
                 scene.cat.keyboard_interact = store.settings().keyboard_interact;

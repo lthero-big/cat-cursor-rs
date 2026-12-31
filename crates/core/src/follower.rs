@@ -2,7 +2,7 @@ mod ball;
 mod bat;
 mod pet;
 mod recovery;
-use crate::{math::*, Act, Anchor, Body, Plaything, Rng, State};
+use crate::{math::*, Act, Anchor, Body, IdleMove, Plaything, Rng, State};
 pub use ball::Ball;
 pub use pet::{Food, Screen};
 
@@ -80,6 +80,8 @@ pub struct Follower {
     /// 醒后追赶速度上限，逻辑点/秒。
     pub chase_limit: f64,
     pub bat_cursor: bool,
+    /// 闲置小动作开关；默认在核心关闭以保持历史回归基线，应用设置里默认开启。
+    pub idle_moves: bool,
     chasing: bool,
     pause: Option<recovery::Pause>,
     recovery_rng: Rng,
@@ -88,6 +90,9 @@ pub struct Follower {
     /// 醒来途中点击或滚动过，醒后不再活动。
     hurry: bool,
     bat: bat::Bat,
+    idle_rng: Rng,
+    next_idle_move: f64,
+    last_idle_move: Option<IdleMove>,
     dir_x: f64,
     run_x: f64,
     run_start: f64,
@@ -157,12 +162,16 @@ impl Follower {
             sleep_wait: 2.5,
             chase_limit: 1600.,
             bat_cursor: true,
+            idle_moves: false,
             chasing: false,
             pause: None,
             recovery_rng: Rng::new(seed ^ 0x57414b45),
             last_kind: [None; 2],
             hurry: false,
             bat: bat::Bat::new(seed),
+            idle_rng: Rng::new(seed ^ 0x4944_4C45),
+            next_idle_move: 5.5,
+            last_idle_move: None,
             dir_x: 0.0,
             run_x: 0.0,
             run_start: 0.0,
@@ -293,6 +302,7 @@ impl Follower {
         }
         if self.idle < was_idle {
             self.next_stretch = self.rng.range(12.0, 17.0);
+            self.reset_idle_move_timer();
         }
         if self.idle == 0.0 || m.typed {
             if self.calm > 0.0 {
@@ -482,6 +492,10 @@ impl Follower {
         Some(if average > 1100.0 { Act::Fall } else { Act::Purr })
     }
 
+    pub(super) fn reset_idle_move_timer(&mut self) {
+        self.next_idle_move = self.idle_rng.range(4.5, 9.0);
+    }
+
     /// 选动作，越紧急越靠前。`act` 是这一帧开始时的动作。
     #[allow(clippy::too_many_arguments)]
     fn choose(
@@ -548,6 +562,32 @@ impl Follower {
                 self.play_from = self.calm + self.toy_rng.range(8.0, 14.0);
                 self.play_for = self.toy_rng.range(14.0, 20.0);
                 self.state.play(Act::Sit, false);
+            }
+        } else if self.state.bat.is_some() {
+            if self.state.idle_move.is_some() {
+                self.state.play(if self.idle > 6.0 { Act::Sit } else { Act::Idle }, true);
+            } else if self.idle > 6.0 {
+                self.state.play(Act::Sit, false);
+            } else {
+                self.state.play(Act::Idle, false);
+            }
+        } else if act == Act::Idle && self.state.idle_move.is_some() {
+            let m = self.state.idle_move.unwrap();
+            if !self.idle_moves || self.ball.is_some() || self.food.is_some() || self.state.t >= m.duration() {
+                self.state.play(if self.idle > 6.0 { Act::Sit } else { Act::Idle }, true);
+                self.next_idle_move = self.idle + self.idle_rng.range(10.0, 20.0);
+            }
+        } else if self.idle_moves
+            && self.ball.is_none()
+            && self.food.is_none()
+            && self.idle >= self.next_idle_move
+            && self.calm >= 3.0
+        {
+            if let Some(m) = IdleMove::pick(&mut self.idle_rng, self.last_idle_move, false, None) {
+                self.last_idle_move = Some(m);
+                self.state.play(Act::Idle, true);
+                self.state.idle_move = Some(m);
+                self.next_idle_move = self.idle + f64::from(m.duration()) + self.idle_rng.range(10.0, 20.0);
             }
         } else if self.idle > 6.0 {
             if self.idle > self.next_stretch {
