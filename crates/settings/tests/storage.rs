@@ -1,0 +1,172 @@
+use cat_settings::{Settings, Store};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{self, ErrorKind},
+};
+use tempfile::tempdir;
+
+#[test]
+fn defaults_and_limits() -> io::Result<()> {
+    let dir = tempdir()?;
+    let mut store = Store::open(&dir)?;
+    let s = store.settings();
+    assert_eq!(s.selected, "midnight");
+    assert!(s.enabled && s.hide_pointer && s.show_dot && s.hide_typing && s.naps && s.sounds);
+    assert_eq!(
+        (
+            s.size,
+            s.opacity,
+            s.follow_speed,
+            s.drag_speed(),
+            s.sound_volume
+        ),
+        (72., 1., 24., 40., 0.5)
+    );
+    store.update(|s| {
+        s.size = 0.;
+        s.opacity = -1.;
+        s.sound_volume = 0.;
+        s.follow_speed = 12.;
+    })?;
+    let s = store.settings();
+    assert_eq!(
+        (s.size, s.opacity, s.sound_volume, s.drag_speed()),
+        (36., 0.3, 0.05, 20.)
+    );
+    store.update(|s| {
+        s.size = 200.;
+        s.opacity = 2.;
+        s.sound_volume = 3.;
+        s.follow_speed = -1.;
+    })?;
+    let s = store.settings();
+    assert_eq!(
+        (s.size, s.opacity, s.sound_volume, s.drag_speed()),
+        (150., 1., 1., 40.)
+    );
+    Ok(())
+}
+
+#[test]
+fn partial_file_and_exit_flush() -> io::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"size":999,"future":{"k":[1,true]}}"#)?;
+    {
+        let mut store = Store::open(&dir)?;
+        assert_eq!(store.settings().size, 150.);
+        assert!(store.settings().enabled);
+        for size in 50..90 {
+            store.update(|s| s.size = size as f64)?;
+        }
+        assert!(fs::read_to_string(&path)?.contains("999"));
+    }
+    let value: Value = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(value["future"], json!({"k":[1,true]}));
+    assert_eq!(Store::open(dir.path())?.settings().size, 89.);
+    Ok(())
+}
+
+#[test]
+fn auto_save_and_retry() -> io::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("settings.json");
+    let mut store = Store::open(&dir)?;
+    fs::create_dir(&path)?;
+    store.update(|s| s.enabled = false)?;
+    assert!(store.flush().is_err());
+    fs::remove_dir(&path)?;
+    store.flush()?;
+    assert!(!serde_json::from_slice::<Settings>(&fs::read(&path)?)?.enabled);
+    store.update(|s| s.enabled = true)?;
+    for _ in 0..100 {
+        if serde_json::from_slice::<Settings>(&fs::read(&path)?)?.enabled {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("automatic save timed out")
+}
+
+#[test]
+fn recovery_preserves_original_bytes() -> io::Result<()> {
+    let dir = tempdir()?;
+    for name in ["settings.json", "characters.json"] {
+        fs::write(dir.path().join(name), [255, 0, 1])?;
+    }
+    let store = Store::open(&dir)?;
+    assert_eq!(store.settings(), &Settings::default());
+    assert!(store.characters().is_empty());
+    let mut count = 0;
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if path.extension().unwrap() == "bak" {
+            count += 1;
+            assert_eq!(fs::read(path)?, [255, 0, 1]);
+        } else {
+            serde_json::from_slice::<Value>(&fs::read(path)?)?;
+        }
+    }
+    assert_eq!(count, 2);
+    Ok(())
+}
+
+#[test]
+fn characters_and_images() -> io::Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path().join("存储 目录");
+    let mut store = Store::open(&root)?;
+    let source = dir.path().join("小 猫.png");
+    assert_eq!(
+        store.import_image(&source).unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    fs::write(&source, b"picture")?;
+    let key = store.import_image(&source)?;
+    fs::remove_file(source)?;
+    let data = json!({"image":key,"future":[{"unknown":null}]});
+    let id = store.add("小 猫", data.clone())?;
+    assert_eq!(
+        store.add("小 猫", Value::Null).unwrap_err().kind(),
+        ErrorKind::AlreadyExists
+    );
+    let copy = store.duplicate(&id, "副本")?;
+    assert_ne!(id, copy);
+    assert!(store.rename(&copy, "小 猫").is_err());
+    store.rename(&copy, "新 名")?;
+    for name in ["../escape", r"..\escape", r"C:\escape", "/escape", ".."] {
+        assert!(store.add(name, Value::Null).is_err());
+        assert!(store.rename(&copy, name).is_err());
+        assert!(store.image(name).is_err());
+    }
+    store.update(|s| s.selected = id.clone())?;
+    store.remove(&id)?;
+    assert_eq!(store.settings().selected, "midnight");
+    drop(store);
+    assert!(!dir.path().join("escape").exists());
+    let store = Store::open(&root)?;
+    assert_eq!(store.characters().len(), 1);
+    let c = &store.characters()[0];
+    assert_eq!(
+        (&c.id, c.name.as_str(), &c.content),
+        (&copy, "新 名", &data)
+    );
+    assert_eq!(store.image(&key)?, b"picture");
+    fs::remove_file(root.join(&key))?;
+    assert_eq!(store.image(&key).unwrap_err().kind(), ErrorKind::NotFound);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_symlink() -> io::Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path().join("data");
+    fs::create_dir(&root)?;
+    let outside = dir.path().join("outside");
+    fs::write(&outside, "{}")?;
+    std::os::unix::fs::symlink(outside, root.join("settings.json"))?;
+    assert!(Store::open(root).is_err());
+    Ok(())
+}

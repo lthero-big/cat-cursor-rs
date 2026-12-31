@@ -1,0 +1,287 @@
+//! Open one Store per private application directory. Call flush before exit
+//! to report write errors. Drop also attempts a synchronous flush.
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::{
+    fs,
+    io::{self, ErrorKind, Write},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::Duration,
+};
+use tempfile::NamedTempFile;
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub selected: String,
+    pub enabled: bool,
+    pub size: f64,
+    pub opacity: f64,
+    pub follow_speed: f64,
+    pub hide_pointer: bool,
+    pub show_dot: bool,
+    pub hide_typing: bool,
+    pub naps: bool,
+    pub sounds: bool,
+    pub sound_volume: f64,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            selected: "midnight".into(),
+            enabled: true,
+            size: 72.,
+            opacity: 1.,
+            follow_speed: 24.,
+            hide_pointer: true,
+            show_dot: true,
+            hide_typing: true,
+            naps: true,
+            sounds: true,
+            sound_volume: 0.5,
+            extra: Map::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn drag_speed(&self) -> f64 {
+        self.follow_speed * (40. / 24.)
+    }
+    fn normalize(&mut self) {
+        fn bounded(x: f64, min: f64, max: f64, default: f64) -> f64 {
+            if x.is_nan() {
+                default
+            } else {
+                x.clamp(min, max)
+            }
+        }
+        self.size = bounded(self.size, 36., 150., 72.);
+        self.opacity = bounded(self.opacity, 0.3, 1., 1.);
+        self.sound_volume = bounded(self.sound_volume, 0.05, 1., 0.5);
+        if self.follow_speed <= 0. || !self.drag_speed().is_finite() {
+            self.follow_speed = 24.;
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Character {
+    pub id: String,
+    pub name: String,
+    pub content: Value,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+const SETTINGS: &str = "settings.json";
+const CHARACTERS: &str = "characters.json";
+
+fn write_json(dir: &Path, file: &str, data: &impl Serialize) -> io::Result<()> {
+    let mut tmp = NamedTempFile::new_in(dir)?;
+    let bytes = serde_json::to_vec_pretty(data)?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join(file))?;
+    Ok(())
+}
+
+fn read_local(path: &Path) -> io::Result<Vec<u8>> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    fs::read(path)
+}
+
+fn load<T: Default + DeserializeOwned + Serialize>(dir: &Path, file: &str) -> io::Result<T> {
+    let path = dir.join(file);
+    let bytes = match read_local(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(T::default()),
+        result => result?,
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            let mut backup = tempfile::Builder::new()
+                .prefix(file)
+                .suffix(".bak")
+                .tempfile_in(dir)?;
+            backup.write_all(&bytes)?;
+            backup.as_file().sync_all()?;
+            backup.keep()?;
+            let value = T::default();
+            write_json(dir, file, &value)?;
+            Ok(value)
+        }
+    }
+}
+
+enum Change {
+    Settings(Settings),
+    Characters(Vec<Character>),
+    Flush(Sender<io::Result<()>>),
+}
+
+fn writer(dir: PathBuf, rx: Receiver<Change>) {
+    let mut settings = None;
+    let mut characters = None;
+    let mut dirty = false;
+    loop {
+        let event = if dirty {
+            rx.recv_timeout(Duration::from_millis(400))
+        } else {
+            rx.recv().map_err(Into::into)
+        };
+        dirty = true;
+        let reply = match event {
+            Ok(Change::Settings(s)) => {
+                settings = Some(s);
+                continue;
+            }
+            Ok(Change::Characters(c)) => {
+                characters = Some(c);
+                continue;
+            }
+            Ok(Change::Flush(reply)) => Some(reply),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+        };
+        dirty = false;
+        // Keep failed snapshots for the next explicit flush or change.
+        fn save<T: Serialize>(dir: &Path, file: &str, pending: &mut Option<T>) -> io::Result<()> {
+            if let Some(data) = pending.as_ref() {
+                write_json(dir, file, data)?;
+                *pending = None;
+            }
+            Ok(())
+        }
+        let result =
+            save(&dir, SETTINGS, &mut settings).and(save(&dir, CHARACTERS, &mut characters));
+        if let Some(reply) = reply {
+            let _ = reply.send(result);
+        }
+    }
+}
+
+pub struct Store {
+    dir: PathBuf,
+    settings: Settings,
+    characters: Vec<Character>,
+    tx: Sender<Change>,
+}
+
+impl Store {
+    pub fn open(dir: impl AsRef<Path>) -> io::Result<Self> {
+        fs::create_dir_all(&dir)?;
+        let dir = dir.as_ref().canonicalize()?;
+        let mut settings: Settings = load(&dir, SETTINGS)?;
+        settings.normalize();
+        let characters = load(&dir, CHARACTERS)?;
+        let (tx, rx) = mpsc::channel();
+        let root = dir.clone();
+        thread::Builder::new().spawn(move || writer(root, rx))?;
+        Ok(Self {
+            dir,
+            settings,
+            characters,
+            tx,
+        })
+    }
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    fn send(&self, msg: Change) -> io::Result<()> {
+        self.tx.send(msg).map_err(|_| ErrorKind::BrokenPipe.into())
+    }
+    pub fn update(&mut self, edit: impl FnOnce(&mut Settings)) -> io::Result<()> {
+        edit(&mut self.settings);
+        self.settings.normalize();
+        self.send(Change::Settings(self.settings.clone()))
+    }
+    pub fn flush(&self) -> io::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Change::Flush(tx))?;
+        rx.recv().map_err(|_| ErrorKind::BrokenPipe)?
+    }
+    pub fn characters(&self) -> &[Character] {
+        &self.characters
+    }
+    fn index(&self, id: &str) -> io::Result<usize> {
+        self.characters
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(ErrorKind::NotFound.into())
+    }
+    fn check_name(&self, name: &str, except: Option<&str>) -> io::Result<()> {
+        if name.trim().is_empty() || name.contains(['/', '\\', ':']) || matches!(name, "." | "..") {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        if self
+            .characters
+            .iter()
+            .any(|c| Some(c.id.as_str()) != except && c.name == name)
+        {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        Ok(())
+    }
+    fn changed(&self) -> io::Result<()> {
+        self.send(Change::Characters(self.characters.clone()))
+    }
+    pub fn add(&mut self, name: &str, content: Value) -> io::Result<String> {
+        self.check_name(name, None)?;
+        let id = Uuid::new_v4().to_string();
+        self.characters.push(Character {
+            id: id.clone(),
+            name: name.into(),
+            content,
+            extra: Map::new(),
+        });
+        self.changed()?;
+        Ok(id)
+    }
+    pub fn duplicate(&mut self, id: &str, name: &str) -> io::Result<String> {
+        self.add(name, self.characters[self.index(id)?].content.clone())
+    }
+    pub fn rename(&mut self, id: &str, name: &str) -> io::Result<()> {
+        let i = self.index(id)?;
+        self.check_name(name, Some(id))?;
+        self.characters[i].name = name.into();
+        self.changed()
+    }
+    pub fn remove(&mut self, id: &str) -> io::Result<()> {
+        let i = self.index(id)?;
+        self.characters.remove(i);
+        if self.settings.selected == id {
+            self.update(|s| s.selected = Settings::default().selected)?;
+        }
+        self.changed()
+    }
+
+    /// Only pass an explicit user selection here. Persist the returned key
+    /// in the opaque character content. Copies may share the same image.
+    pub fn import_image(&self, source: impl AsRef<Path>) -> io::Result<String> {
+        let mut input = fs::File::open(source)?;
+        let mut tmp = NamedTempFile::new_in(&self.dir)?;
+        io::copy(&mut input, &mut tmp)?;
+        tmp.as_file().sync_all()?;
+        let key = Uuid::new_v4().to_string();
+        tmp.persist_noclobber(self.dir.join(&key))?;
+        Ok(key)
+    }
+    pub fn image(&self, key: &str) -> io::Result<Vec<u8>> {
+        let id = key.parse::<Uuid>().map_err(|_| ErrorKind::InvalidInput)?;
+        read_local(&self.dir.join(id.to_string()))
+    }
+}
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
