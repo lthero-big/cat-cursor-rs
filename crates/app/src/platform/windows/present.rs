@@ -4,7 +4,7 @@ use super::Result;
 use crate::options::Display;
 use crate::render::{canvas_size, Gpu, Offscreen, FORMAT};
 use crate::scene::Shape;
-use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use std::ffi::c_void;
 use std::num::NonZeroIsize;
 use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
@@ -36,7 +36,7 @@ impl Presenter {
         // 安全性：窗口由调用者持有，且在 Presenter 之后才销毁。
         let surface = unsafe {
             instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: None,
+                raw_display_handle: Some(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
                 raw_window_handle: RawWindowHandle::Win32(Win32WindowHandle::new(hwnd)),
             })
         }?;
