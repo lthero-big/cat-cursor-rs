@@ -1,0 +1,11 @@
+[package]
+name = "cat-audio"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hound = "3.5"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rodio = { version = "0.20", default-features = false }
