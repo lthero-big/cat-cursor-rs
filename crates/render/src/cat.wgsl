@@ -110,11 +110,10 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
                 m = ramp(-0.05, 0.20, -dorsal + 0.14);
                 if u.p3.z > 0.5 { m = max(m, ramp(0.08, 0.26, 1.0 - abs(t - 0.50) * 1.55)); }
             }
-            if part == PAW { m = 1.0; }
+            if part == PAW || part == MUZZLE { m = 1.0; }
             if part == FORELOW || part == HINDLOW { m = ramp(0.20, 0.56, t); }
             if (part == FORELEG || part == HINDLEG) && u.p3.z > 0.5 { m = ramp(0.32, 0.72, t); }
             if part == TAIL { m = ramp(-0.05, 0.28, -dorsal); }
-            if part == MUZZLE { m = select(ramp(-0.15, 0.30, -dorsal + 0.18), 1.0, u.p3.z > 0.5); }
             if on_face && f > 0 {
                 let cheek = ramp(0.0, 0.08, 0.56 - length(vec2f(l * 0.82, up + 0.44)));
                 if u.p3.z > 0.5 {
@@ -131,7 +130,6 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
             if part == PAW { m = 1.0; }
             if part == FORELOW || part == HINDLOW { m = ramp(0.28, 0.62, t); }
             if u.p3.z > 0.5 {
-                // 边牧：环绕白领、白鼻道、白尾尖
                 if part == NECK { m = max(ramp(0.0, 0.18, -dorsal + 0.15), ramp(0.08, 0.26, 1.0 - abs(t - 0.52) * 1.65)); }
                 if part == TAIL { m = ramp(0.68, 0.78, t); }
                 if part == MUZZLE { m = ramp(-0.1, 0.2, -dorsal + 0.35); }
@@ -141,7 +139,6 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
                     m = max(jaw, blaze);
                 }
             } else {
-                // 哈士奇：白面罩 + M 形额纹 + 白四肢 + 白尾底
                 if part == NECK { m = ramp(-0.1, 0.18, -dorsal + 0.24); }
                 if part == FORELEG || part == HINDLEG { m = ramp(0.42, 0.84, t); }
                 if part == TAIL { m = ramp(-0.05, 0.26, -dorsal); }
@@ -155,42 +152,15 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
             }
         }
         case MASK: {
-            if part == EAR { m = 1.0; }
-            if part == MUZZLE { m = 1.0; }
-            if on_face && f > 0 {
-                let snout = 1.0 - ramp(0.30, 0.48, length(vec2f(l * 0.95, up + 0.30)));
-                let eyes = 1.0 - ramp(0.20, 0.34, length(vec2f(abs(l) - 0.42, up - 0.02)));
-                m = max(snout, eyes * 0.72);
-            }
+            if part == EAR || part == MUZZLE { m = 1.0; }
+            if on_face && f > 0 { m = 1.0 - ramp(0.24, 0.40, length(vec2f(l * 1.05, up + 0.34))); }
         }
         case FEATHER: {
-            if u.p3.z > 0.5 {
-                // 卷毛纹理（泰迪）：各向同性柔和毛团，避免出现条纹感
-                var g = vec2f(t * 5.2 + f32(part) * 1.7, dorsal * 3.2 + 4.0);
-                if part == HEAD { g = vec2f(l, up) * 4.4 + 3.0; }
-                let cell = floor(g);
-                let r = hash(cell);
-                let puff = 1.0 - ramp(0.18, 0.46, length(fract(g) - 0.5 - (r - 0.5) * 0.22));
-                let g2 = g * 1.35 + vec2f(2.7, 5.1);
-                let r2 = hash(floor(g2));
-                let puff2 = 1.0 - ramp(0.20, 0.48, length(fract(g2) - 0.5 - (r2 - 0.5) * 0.20));
-                m = max(puff, puff2 * 0.75) * 0.32;
-                if part == HEAD && f > 0 {
-                    m = max(m, 0.26 * (1.0 - ramp(0.22, 0.52, length(vec2f(l * 0.9, up + 0.30)))));
-                } else if part == MUZZLE {
-                    m = max(m, 0.28);
-                }
-            } else {
-                // 羽状浅色饰毛（金毛、萨摩耶）
-                if part == BODY { m = ramp(-0.25, 0.45, -dorsal) * 0.65; }
-                if part == NECK { m = ramp(-0.20, 0.40, -dorsal + 0.2) * 0.75; }
-                if part == TAIL { m = ramp(-0.15, 0.45, -dorsal + 0.15) * 0.80; }
-                if part == FORELOW || part == HINDLOW || part == PAW { m = 0.50; }
-                if part == MUZZLE { m = 0.35; }
-                if on_face && f > 0 {
-                    m = 0.24 * ramp(0.0, 0.4, 0.55 - length(vec2f(l * 0.9, up + 0.32)));
-                }
-            }
+            if part == BODY { m = ramp(-0.25, 0.45, -dorsal) * 0.65; }
+            if part == NECK { m = ramp(-0.20, 0.40, -dorsal + 0.2) * 0.75; }
+            if part == TAIL { m = ramp(-0.15, 0.40, -dorsal + 0.15) * 0.85; }
+            if part == FORELOW || part == HINDLOW || part == PAW { m = 0.45; }
+            if part == MUZZLE { m = 0.30; }
         }
         default: {}
     }
@@ -235,10 +205,11 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, aa: f32) -> vec3f {
         col = mix(col, vec3f(0.95, 0.50, 0.52), cover(max(mouth, tongue), fa));
         let tooth = max(abs(abs(l) - 0.09) - 0.035 * clamp((g.y + 0.02) / (0.12 * k), 0.0, 1.0), -g.y - 0.02);
         col = mix(col, vec3f(1), cover(max(tooth, mouth), fa) * step(0.4, k));
-    } else if u.p4.w > 0.5 { // 微笑嘴角（如萨摩耶）
+    } else if u.p4.w > 0.5 { // 微笑嘴角：转到侧面时平滑淡出，避免边缘碎成黑点
         let sg = vec2f(abs(l) - 0.125, up + 0.43);
         let arc = max(abs(length(sg) - 0.13) - 0.022, sg.y - 0.03);
-        col = mix(col, u.nose.rgb, cover(arc, fa * 1.15) * step(abs(l), 0.28));
+        let show = ramp(0.30, 0.60, u.head_f.z) * step(abs(l), 0.28);
+        col = mix(col, u.nose.rgb, cover(arc, fa * 1.15) * show);
     }
     if u.p2.y >= 0 { // 额头上的等待圆圈
         let g = vec2f(l, up - 0.52);
@@ -323,10 +294,11 @@ fn shade(at: vec2f) -> vec4f {
         col = mix(col, u.fur2.rgb, m);
         if part == PAW { col = mix(col, u.socks.rgb, u.socks.w); }
         if part == MUZZLE { col = mix(col, u.muzzle.rgb, u.muzzle.w); }
-        if part == EAR { // 耳朵内侧
+        if part == EAR { // 耳朵内侧；FEATHER/MASK 且 both_marked 时染整只耳面以与头部区分
             let d = select(ear_b, ear_a, w.info.w > 0);
             let low = max(u.p3.y, ramp(0.12, 0.5, T));
-            col = mix(col, u.inner.rgb, cover(d + 2.9, aa * 2) * ramp(0.15, 0.4, F.z) * low * u.inner.w);
+            let k = select(cover(d + 2.9, aa * 2) * ramp(0.15, 0.4, F.z) * low, 1.0, u.p3.w > 0.5 && u.p1.x >= 8.0);
+            col = mix(col, u.inner.rgb, k * u.inner.w);
         }
         if (part == BODY || part == HINDLEG) && u.butt.w > 0.0 { // 屁股上的小「x」，画在衣服染色之前，穿背带裤时会被盖住
             let b = pr[0]; let bq = (p - b.a.xy) / b.a.w; let bh = 1.0 - dot(bq, bq);

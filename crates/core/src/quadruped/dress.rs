@@ -75,7 +75,7 @@ impl Rig<'_> {
         let left = v3(0.0, 1.0, 0.0);
         match slot {
             Slot::Head => {
-                let shift = self.u * (1.4 * spec.fluff * self.hs);
+                let shift = self.u * ((1.4 * spec.fluff + 5.2 * spec.crown_puff) * self.hs);
                 vec![Mount {
                     origin: pose.head + shift,
                     center: pose.head + shift,
@@ -99,11 +99,12 @@ impl Rig<'_> {
                 }]
             }
             Slot::Ears => {
-                let s = self.hs * (1.0 + 0.09 * spec.fluff);
+                let s = self.hs * (1.0 + 0.09 * spec.fluff + 0.14 * spec.crown_puff);
+                let hw = 1.0 + (spec.head_width - 1.0) * 0.95;
                 vec![Mount {
                     origin: pose.head,
                     center: pose.head,
-                    axes: [self.f, self.l, self.u],
+                    axes: [self.f, self.l * hw, self.u],
                     scale: s,
                     thick: spec.head,
                     ring: s,
@@ -114,7 +115,7 @@ impl Rig<'_> {
                 let center = V3::mix(pose.chest, pose.head, 0.42);
                 let up = (pose.head - pose.chest).unit();
                 let front = (v3(up.z, 0.0, -up.x) + v3(0.001, 0.0, 0.0)).unit();
-                let r = 12.6 * spec.chub.max(self.hs * (1.0 + 0.12 * spec.fluff));
+                let r = 12.6 * spec.chub.max(self.hs * (1.0 + 0.22 * spec.fluff));
                 vec![Mount {
                     origin: center + front * r,
                     center,

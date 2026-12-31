@@ -6,12 +6,12 @@
   "word": "WOOF!",
   "accent": "E68A5C",
   "anchor": { "reach": 33, "scale": 0.94 },
-  "body": { "chub": 1.1, "head": 1.08, "body_length": 0.92, "leg_length": 0.96, "fluff": 0.85 },
-  "coat": { "pattern": "feather", "fur": "C46A34", "fur2": "E49B63", "blaze": true },
+  "body": { "chub": 1.08, "head": 1.04, "body_length": 0.92, "leg_length": 0.98, "fluff": 0.45, "leg_fluff": 0.85, "crown_puff": 0.95 },
+  "coat": { "pattern": "feather", "fur": "C86F36", "fur2": "DC884E" },
   "eyes": { "color": "1D120C", "pupil": "0E0805", "pupil_size": 0.9, "size": 0.96 },
-  "ears": { "shape": "floppy", "size": 0.98 },
-  "muzzle": { "base_radius": 9.8, "length": 13.5, "tip_radius": 7.2, "drop": 6, "blend": 5.5 },
-  "nose": { "reach": 1.1, "drop": 0.22, "width": 0.14, "height": 0.1, "color": "140F0D", "smile": true },
-  "tail": { "shape": "puff", "size": 0.95 },
+  "ears": { "shape": "floppy", "size": 0.98, "inner": "9C4B1D", "both_marked": true },
+  "muzzle": { "base_radius": 10.5, "length": 14.5, "tip_radius": 8.5, "drop": 6, "blend": 4.5, "color": "F4C89A" },
+  "nose": { "reach": 1.14, "drop": 0.22, "width": 0.14, "height": 0.1, "color": "140F0D", "smile": true },
+  "tail": { "shape": "puff", "size": 1.05 },
   "outline": { "color": "FAFAF7", "width": 1 }
 }
