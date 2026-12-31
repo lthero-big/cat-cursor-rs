@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "cape",
+  "name": "披风",
+  "slot": "back",
+  "colors": ["8A5CC2", "F2C53D"],
+  "shapes": [
+    { "type": "capsule", "from": [13, 0, 0], "to": [-22, 0, 0.8], "radii": [4, 5], "sway": [0, 1], "color": 1 },
+    { "type": "capsule", "from": [13, 3.4, -0.5], "to": [-21.32, 4.59, -1.1], "radii": [4, 4.8], "sway": [0, 1], "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [13, 6.7, -1.9], "to": [-20.66, 9.045000000000002, -2.5], "radii": [4, 4.8], "sway": [0, 1], "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [13, 9.6, -4.2], "to": [-20.08, 12.96, -4.8], "radii": [4, 4.8], "sway": [0, 1], "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [13, 12, -7.2], "to": [-19.6, 16.200000000000003, -7.8], "radii": [4, 4.8], "sway": [0, 1], "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [14, 0, 2], "to": [15, 11, -3.5], "radii": [2.8, 2.6], "mirror": true, "color": 2 }
+  ]
+}

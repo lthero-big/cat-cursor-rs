@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "rain-boots",
+  "name": "雨靴",
+  "slot": "feet",
+  "colors": ["F2C53D", "B98A1D"],
+  "shapes": [
+    { "type": "paint", "on": "forearm", "from": 0.3, "to": 1, "color": 1 },
+    { "type": "paint", "on": "shin", "from": 0.3, "to": 1, "color": 1 },
+    { "type": "capsule", "from": [-0.5, 0, 0.6], "to": [4.4, 0, -0.2], "radii": [7, 6.9], "color": 1 },
+    { "type": "capsule", "from": [-1.4, 0, -2.6], "to": [5.6, 0, -2.8], "radii": [6.1, 6.1], "color": 2 }
+  ]
+}

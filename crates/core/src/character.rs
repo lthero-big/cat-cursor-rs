@@ -1,9 +1,10 @@
 use crate::{
     picture::{PictureSpec, Placement},
     quadruped::*,
-    reader::{LoadError, Obj},
+    reader::{self, hex, number, LoadError, Obj},
+    Outfit,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{cell::RefCell, path::Path};
 
 mod files {
@@ -24,6 +25,8 @@ pub struct Character {
     pub accent: Rgb,
     pub anchor: Anchor,
     pub look: Look,
+    /// 默认穿戴。
+    pub outfit: Outfit,
 }
 
 /// 角色怎么对准鼠标。
@@ -49,50 +52,123 @@ impl Character {
         json: &[u8],
         image: impl FnOnce(&str) -> Result<Vec<u8>, String>,
     ) -> Result<Character, LoadError> {
-        let json = json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json); // 记事本会加的 BOM
-        let value: Value = serde_json::from_slice(json).map_err(|e| {
-            LoadError::one(file, format!("第 {} 行第 {} 列附近不是正确的 JSON（{e}）", e.line(), e.column()))
-        })?;
-        let Value::Object(map) = &value else {
-            return Err(LoadError::one(file, "最外层应为一组字段 { … }"));
-        };
-        // 先认版本，免得对新版文件报出一堆不相干的错误
-        match map.get("schema_version") {
-            None => return Err(LoadError::one(file, "schema_version 缺少这个字段")),
-            Some(v) if v.as_u64() != Some(SCHEMA_VERSION) => {
-                let text = format!("schema_version 应为 {SCHEMA_VERSION}，实际是 {v}");
-                return Err(LoadError::one(file, text));
-            }
-            _ => {}
-        }
-        let problems = RefCell::new(Vec::new());
-        let o = Obj::new(map, &problems);
-        o.num("schema_version", 0.0, f32::MAX);
-        let read = o.choice("kind", &[("quadruped", quadruped as ReadLook), ("picture", picture)]);
-        if let Some(p) = problems.borrow().first() {
-            return Err(LoadError::one(file, p.clone())); // 类型都不对，其余字段无从检查
+        let map = reader::document(file, json, SCHEMA_VERSION)?;
+        // 类型都不对时，其余字段无从检查，只报告这一条
+        const KINDS: [(&str, ReadLook); 2] = [("quadruped", quadruped), ("picture", picture)];
+        if !KINDS.iter().any(|k| map.get("kind").and_then(Value::as_str) == Some(k.0)) {
+            let problems = RefCell::new(Vec::new());
+            Obj::new(&map, &problems).choice("kind", &KINDS);
+            return Err(LoadError::one(file, problems.into_inner().remove(0)));
         }
         let mut image = Some(image);
-        let c = Character {
-            id: o.text("id"),
-            name: o.text("name"),
-            word: o.text("word"),
-            accent: o.color("accent"),
-            anchor: o
-                .group("anchor", |o| Anchor { reach: o.num("reach", 0.0, 100.0), scale: o.num("scale", 0.2, 3.0) }),
-            look: read(&o, &mut |name: &str| match image.take() {
-                Some(f) => f(name),
-                None => Err("只能用一张图片".into()),
-            }),
-        };
-        o.finish();
-        let problems = problems.into_inner();
-        if problems.is_empty() {
-            Ok(c)
-        } else {
-            Err(LoadError { file: file.into(), problems })
-        }
+        reader::read(file, &map, |o| {
+            let read = o.choice("kind", &KINDS);
+            Character {
+                id: o.text("id"),
+                name: o.text("name"),
+                word: o.text("word"),
+                accent: o.color("accent"),
+                anchor: o
+                    .group("anchor", |o| Anchor { reach: o.num("reach", 0.0, 100.0), scale: o.num("scale", 0.2, 3.0) }),
+                look: read(o, &mut |name: &str| match image.take() {
+                    Some(f) => f(name),
+                    None => Err("只能用一张图片".into()),
+                }),
+                outfit: o.maybe_group("outfit", Outfit::read).unwrap_or_default(),
+            }
+        })
     }
+
+    /// 写成角色文件的内容，能用 [`Character::parse`] 原样读回。图片角色的图片要另外保存。
+    pub fn to_json(&self) -> Value {
+        let mut v = json!({
+            "schema_version": SCHEMA_VERSION,
+            "id": self.id,
+            "name": self.name,
+            "word": self.word,
+            "accent": hex(self.accent),
+            "anchor": { "reach": number(self.anchor.reach), "scale": number(self.anchor.scale) },
+        });
+        if !self.outfit.is_empty() {
+            v["outfit"] = self.outfit.slots_json().into();
+        }
+        match &self.look {
+            Look::Quadruped(s) => quadruped_json(s, &mut v),
+            Look::Picture(s) => {
+                v["kind"] = "picture".into();
+                v["outline"] = json!({ "color": hex(s.outline), "width": number(s.outline_width) });
+                v["picture"] = json!({ "file": s.file, "placement": name_of(&PLACEMENTS, s.placement) });
+            }
+        }
+        v
+    }
+}
+
+const PLACEMENTS: [(&str, Placement); 2] = [("centered", Placement::Centered), ("standing", Placement::Standing)];
+const PATTERNS: [(&str, Pattern); 6] = [
+    ("solid", Pattern::Solid),
+    ("tabby", Pattern::Tabby),
+    ("tuxedo", Pattern::Tuxedo),
+    ("patches", Pattern::Patches),
+    ("points", Pattern::Points),
+    ("spots", Pattern::Spots),
+];
+const EAR_SHAPES: [(&str, EarShape); 4] = [
+    ("pointed", EarShape::Pointed),
+    ("long", EarShape::Long),
+    ("round", EarShape::Round),
+    ("floppy", EarShape::Floppy),
+];
+fn name_of<T: PartialEq>(names: &[(&'static str, T)], value: T) -> &'static str {
+    names.iter().find(|n| n.1 == value).expect("每个选项都有名字").0
+}
+
+fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
+    v["kind"] = "quadruped".into();
+    v["body"] = json!({ "chub": number(s.chub), "head": number(s.head) });
+    v["coat"] = json!({
+        "pattern": name_of(&PATTERNS, s.coat.pattern),
+        "fur": hex(s.coat.fur),
+        "fur2": hex(s.coat.fur2),
+        "socks": s.coat.socks.map(hex),
+        "blaze": s.coat.blaze,
+    });
+    v["eyes"] = json!({
+        "color": hex(s.eyes.color),
+        "pupil": hex(s.eyes.pupil),
+        "pupil_size": number(s.eyes.pupil_size),
+        "size": number(s.eyes.size),
+    });
+    v["ears"] = json!({
+        "shape": name_of(&EAR_SHAPES, s.ears.shape),
+        "size": number(s.ears.size),
+        "inner": s.ears.inner.map(hex),
+        "both_marked": s.ears.both_marked,
+    });
+    if let Some(m) = &s.muzzle {
+        v["muzzle"] = json!({
+            "base_radius": number(m.base_radius),
+            "length": number(m.length),
+            "tip_radius": number(m.tip_radius),
+            "drop": number(m.drop),
+            "blend": number(m.blend),
+            "color": m.color.map(hex),
+        });
+    }
+    if let Some(n) = &s.nose {
+        v["nose"] = json!({
+            "reach": number(n.reach),
+            "drop": number(n.drop),
+            "width": number(n.width),
+            "height": number(n.height),
+            "color": hex(n.color),
+        });
+    }
+    v["tail"] = match s.tail {
+        Tail::Long { length, fluff } => json!({ "shape": "long", "length": number(length), "fluff": number(fluff) }),
+        Tail::Puff { size, white } => json!({ "shape": "puff", "size": number(size), "white": white }),
+    };
+    v["outline"] = json!({ "color": hex(s.outline), "width": number(s.outline_width) });
 }
 
 type ImageSource<'a> = &'a mut dyn FnMut(&str) -> Result<Vec<u8>, String>;
@@ -105,17 +181,7 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
         chub,
         head,
         coat: o.group("coat", |o| Coat {
-            pattern: o.choice(
-                "pattern",
-                &[
-                    ("solid", Pattern::Solid),
-                    ("tabby", Pattern::Tabby),
-                    ("tuxedo", Pattern::Tuxedo),
-                    ("patches", Pattern::Patches),
-                    ("points", Pattern::Points),
-                    ("spots", Pattern::Spots),
-                ],
-            ),
+            pattern: o.choice("pattern", &PATTERNS),
             fur: o.color("fur"),
             fur2: o.color("fur2"),
             socks: o.maybe_color("socks"),
@@ -128,15 +194,7 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
             size: o.num("size", 0.3, 2.0),
         }),
         ears: o.group("ears", |o| Ears {
-            shape: o.choice(
-                "shape",
-                &[
-                    ("pointed", EarShape::Pointed),
-                    ("long", EarShape::Long),
-                    ("round", EarShape::Round),
-                    ("floppy", EarShape::Floppy),
-                ],
-            ),
+            shape: o.choice("shape", &EAR_SHAPES),
             size: o.num("size", 0.2, 2.0),
             inner: o.maybe_color("inner"),
             both_marked: o.flag("both_marked"),
@@ -165,19 +223,12 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
         }),
         outline,
         outline_width,
-        accessory: o.maybe_group("accessory", |o| Accessory {
-            kind: o.choice(
-                "kind",
-                &[("collar", AccessoryKind::Collar), ("bow", AccessoryKind::Bow), ("santa", AccessoryKind::Santa)],
-            ),
-            color: o.color("color"),
-        }),
     }))
 }
 
 fn picture(o: &Obj, image: ImageSource) -> Look {
     let (outline, outline_width) = o.group("outline", |o| (o.color("color"), o.num("width", 0.0, 4.0)));
-    let (png, placement) = o.group("picture", |o| {
+    let (file, png, placement) = o.group("picture", |o| {
         let file = o.text("file");
         let mut png = Vec::new();
         if file.contains(['/', '\\', ':']) || file.starts_with('.') {
@@ -189,10 +240,10 @@ fn picture(o: &Obj, image: ImageSource) -> Look {
                 Err(e) => o.problem("file", format!("读不到图片 {file}（{e}）")),
             }
         }
-        let placement = o.choice("placement", &[("centered", Placement::Centered), ("standing", Placement::Standing)]);
-        (png, placement)
+        let placement = o.choice("placement", &PLACEMENTS);
+        (file, png, placement)
     });
-    Look::Picture(PictureSpec { png, placement, outline, outline_width })
+    Look::Picture(PictureSpec { file, png, placement, outline, outline_width })
 }
 
 /// 内置角色，按文件名排序。
@@ -208,15 +259,10 @@ pub fn builtins() -> Vec<Character> {
 
 /// 读取一个目录里的全部角色文件，按文件名排序。坏文件只报告，不影响其他角色。
 pub fn load_dir(dir: &Path) -> std::io::Result<(Vec<Character>, Vec<LoadError>)> {
-    let mut paths: Vec<_> = std::fs::read_dir(dir)?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
-    paths.retain(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")));
-    paths.sort();
     let (mut good, mut bad) = (Vec::<Character>::new(), Vec::new());
-    for p in paths {
-        let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let read = std::fs::read(&p).map_err(|e| LoadError::one(&file, format!("读不了文件（{e}）")));
+    for (file, json) in reader::json_files(dir)? {
         let image = |n: &str| std::fs::read(dir.join(n)).map_err(|e| e.to_string());
-        match read.and_then(|b| Character::parse(&file, &b, image)) {
+        match json.and_then(|b| Character::parse(&file, &b, image)) {
             Ok(c) if good.iter().any(|g| g.id == c.id) => {
                 bad.push(LoadError::one(&file, format!("id \"{}\" 与另一个角色重复", c.id)))
             }

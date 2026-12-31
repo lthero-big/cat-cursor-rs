@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "bow",
+  "name": "蝴蝶结",
+  "slot": "neck",
+  "colors": ["D8392F", "FBFAF5"],
+  "shapes": [
+    { "type": "ring", "at": [0, 0, 0], "size": [0.9, 1], "thickness": 2.6, "color": 1 },
+    { "type": "capsule", "from": [2.5, 1, -1], "to": [2.5, 8.5, -0.5], "radii": [1.6, 5], "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [4.5, 0, -1], "to": [4.5, 0, -1], "radii": [2.6, 2.5], "color": 2 }
+  ]
+}

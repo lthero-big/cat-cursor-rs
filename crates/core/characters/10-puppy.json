@@ -14,5 +14,5 @@
   "nose": { "reach": 1.36, "drop": 0.24, "width": 0.15, "height": 0.11, "color": "1A1212" },
   "tail": { "shape": "long", "length": 1, "fluff": 1 },
   "outline": { "color": "CDB79C", "width": 1 },
-  "accessory": { "kind": "collar", "color": "3E8EDE" }
+  "outfit": { "neck": { "item": "collar", "colors": ["3E8EDE"] } }
 }

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "backpack",
+  "name": "小背包",
+  "slot": "back",
+  "colors": ["2F8F83", "F2C53D"],
+  "shapes": [
+    { "type": "capsule", "from": [-7, 4, 5], "to": [6, 4, 5], "radii": [7, 6.5], "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [-8, 2.5, 10], "to": [-1, 2.5, 10.5], "radii": [3.6, 3.6], "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [7, 7, -0.5], "to": [17, 9, -5], "radii": [1.8, 1.8], "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [17, 9, -5], "to": [10, 13, -14], "radii": [1.8, 1.8], "mirror": true, "color": 2 }
+  ]
+}

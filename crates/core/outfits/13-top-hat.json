@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "top-hat",
+  "name": "礼帽",
+  "slot": "head",
+  "colors": ["34323F", "D8392F"],
+  "shapes": [
+    { "type": "ring", "at": [-1, 0, 18], "size": [13.5, 14.5], "thickness": 2.4, "segments": 8, "color": 1 },
+    { "type": "capsule", "from": [-1, 0, 21], "to": [-1, 0, 23], "radii": [10.8, 10.8], "color": 2 },
+    { "type": "capsule", "from": [-1.5, 0, 25], "to": [-2, 0, 30], "radii": [10.6, 10], "color": 1 },
+    { "type": "ring", "at": [-2, 0, 34], "size": [6.5, 6.5], "thickness": 3.6, "segments": 5, "color": 1 }
+  ]
+}

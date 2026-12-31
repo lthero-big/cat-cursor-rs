@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "round-glasses",
+  "name": "圆框眼镜",
+  "slot": "eyes",
+  "colors": ["3B2A20"],
+  "shapes": [
+    { "type": "ring", "at": [18, 8.2, 0.6], "size": [6.4, 6.4], "thickness": 0.9, "segments": 7, "facing": "front", "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [19.3, -2, 1.5], "to": [19.3, 2, 1.5], "radii": [0.9, 0.9], "color": 1 },
+    { "type": "capsule", "from": [16, 14.3, 1.5], "to": [4, 18.5, 2.5], "radii": [0.9, 0.9], "mirror": true, "color": 1 }
+  ]
+}

@@ -1,19 +1,21 @@
 // 画四足角色：每个像素算出到各段圆头骨头的距离，再上色。移植自上游的 cat.hlsl。
 // 这里没有物种判断，不同动物的差别都来自 U 里的参数。
 
-struct Prim { a: vec4f, b: vec4f, sh: vec4f, up: vec4f, info: vec4f }
+struct Prim { a: vec4f, b: vec4f, sh: vec4f, up: vec4f, info: vec4f, color: vec4f }
+struct Paint { color: vec4f, stripe: vec4f, range: vec4f }
 // 布局与 cat-core 的 Uniforms 一致，字段含义见那里。
 struct U {
     view: vec4f, head_c: vec4f, head_f: vec4f, head_l: vec4f, head_u: vec4f,
     fur: vec4f, fur2: vec4f, eye: vec4f, pupil: vec4f, outline: vec4f, line: vec4f,
-    inner: vec4f, acc: vec4f, socks: vec4f, muzzle: vec4f, nose: vec4f,
+    inner: vec4f, socks: vec4f, muzzle: vec4f, nose: vec4f,
     p1: vec4f, p2: vec4f, p3: vec4f, p4: vec4f,
+    paint: array<Paint, 14>,
 }
 @group(0) @binding(0) var<uniform> u: U;
-@group(0) @binding(1) var<uniform> pr: array<Prim, 100>;
+@group(0) @binding(1) var<uniform> pr: array<Prim, 128>;
 
 const BODY = 0; const NECK = 1; const HEAD = 2; const FORELOW = 4; const HINDLEG = 5; const HINDLOW = 6;
-const PAW = 7; const EAR = 8; const TAIL = 9; const ACC = 10; const WHITE = 11; const MUZZLE = 12;
+const PAW = 7; const EAR = 8; const TAIL = 9; const CLOTH = 10; const TRIM = 11; const MUZZLE = 12;
 const TABBY = 1; const TUXEDO = 2; const PATCHES = 3; const POINTS = 4; const SPOTS = 5;
 const TURN = 6.28318;
 
@@ -153,6 +155,22 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, aa: f32) -> vec3f {
     return col;
 }
 
+// 给身体染上一段颜色。along 是沿骨头走了多远；从 0 开始或到 1 结束时，把圆头也染上。
+fn wear(cloth: Paint, base: vec3f, along: f32, len: f32, light: f32, aa: f32) -> vec3f {
+    if cloth.color.w == 0 { return base; }
+    let low = select(cloth.range.x * len - along, -99.0, cloth.range.x <= 0);
+    let high = select(along - cloth.range.y * len, -99.0, cloth.range.y >= 1);
+    let d = max(low, high);
+    var col = cloth.color.rgb;
+    if cloth.stripe.w > 0 {
+        let gap = len / cloth.stripe.w;
+        col = mix(col, cloth.stripe.rgb, cover((0.5 - stripes(along / gap)) * gap * 0.5, aa));
+    }
+    col *= mix(0.86, 1.0, clamp(light + 0.7, 0.0, 1.0));
+    col *= mix(1.0, 0.8, cover(-d - 1.1, aa)); // 衣边
+    return mix(base, col, cover(d, aa));
+}
+
 fn shade(at: vec2f) -> vec4f {
     let s = u.view.x; let aa = 1.3 / s;
     let p = vec2f(at.x, u.view.y - at.y) / s;
@@ -194,10 +212,10 @@ fn shade(at: vec2f) -> vec4f {
     let is_head = part == HEAD || part == MUZZLE;
 
     var col = u.fur.rgb;
-    if part == ACC {
-        col = u.acc.rgb * mix(0.86, 1.0, clamp(nrm.y + 0.7, 0.0, 1.0));
-    } else if part == WHITE {
-        col = vec3f(0.985, 0.98, 0.96) * mix(0.9, 1.0, clamp(nrm.y + 0.8, 0.0, 1.0));
+    if part == CLOTH {
+        col = w.color.rgb * mix(0.86, 1.0, clamp(nrm.y + 0.7, 0.0, 1.0));
+    } else if part == TRIM {
+        col = w.color.rgb * mix(0.9, 1.0, clamp(nrm.y + 0.8, 0.0, 1.0));
     } else {
         let m = marking(part, w.info.w, T, dorsal, vec3f(l, up, f), part == HEAD && hh > 0);
         col = mix(col, u.fur2.rgb, m);
@@ -208,13 +226,20 @@ fn shade(at: vec2f) -> vec4f {
             let low = max(u.p3.y, ramp(0.12, 0.5, T));
             col = mix(col, u.inner.rgb, cover(d + 2.9, aa * 2) * ramp(0.15, 0.4, F.z) * low * u.inner.w);
         }
+        if part < PAW && part != HEAD { // 染在身上的衣服，然后是鞋子
+            // 用立体的位置计算，骨头正对镜头时边缘也不会乱
+            let bone = w.b.xyz - w.a.xyz; let len = max(length(bone), 1e-3);
+            let along = dot(vec3f(p, best) - w.a.xyz, bone) / len;
+            col = wear(u.paint[part], col, along, len, nrm.y, aa);
+            col = wear(u.paint[part + 7], col, along, len, nrm.y, aa);
+        }
     }
 
     // 越靠近地面略暗，浅色的毛才有体积感
     col *= mix(vec3f(0.945, 0.925, 0.90), vec3f(1), ramp(-3.0, -0.6, (p.y - u.head_c.y) / radius));
 
     // 头或腿盖住身体处的细线
-    if !is_head && part != EAR && part < ACC && head_z > best && head_d > 0 {
+    if !is_head && part != EAR && part < CLOTH && head_z > best && head_d > 0 {
         let side = dot(normalize(p - u.head_c.xy), normalize(vec2f(-F.x, -0.45)));
         let k = cover(abs(head_d - 0.5) - 0.3, aa) * 0.85 * ramp(0.12, 0.4, F.z) * ramp(-0.35, 0.75, side);
         col = mix(col, u.line.rgb, k);

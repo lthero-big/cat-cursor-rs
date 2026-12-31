@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "scarf",
+  "name": "围巾",
+  "slot": "neck",
+  "colors": ["5FAE57", "F2C53D"],
+  "shapes": [
+    { "type": "ring", "at": [0, 0, 0], "size": [0.92, 1.02], "thickness": 4.2, "color": 1 },
+    { "type": "capsule", "from": [1.5, 4, -3], "to": [5, 7, -17], "radii": [4, 4.2], "sway": [0, 1], "color": 1 },
+    { "type": "capsule", "from": [5, 7, -18], "to": [5.4, 7.3, -21], "radii": [4.2, 3.8], "sway": [1, 1.2], "color": 2 },
+    { "type": "capsule", "from": [2.5, 4, -1], "to": [2.5, 4.5, -2], "radii": [4.8, 4.8], "color": 1 }
+  ]
+}
