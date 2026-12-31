@@ -1,8 +1,28 @@
 # 自动更新
 
-`crates/update` 负责检查、下载、校验、替换和换回旧版。它不碰托盘、设置和重启，由调用方安排。
+`crates/update` 负责检查、下载、校验、替换和换回旧版。它不碰托盘、设置和重启，由程序安排：何时检查、看护新版本在 `crates/app/src/update.rs`，重启在 `platform/windows/update.rs`。
 
-## 接入
+## 程序里的做法
+
+- 启动 30 秒后检查，之后每天一次；失败一小时后再试，不弹提示。下载在后台低优先级线程进行，主循环只收结果。
+- 下载好后弹一次提示，托盘菜单里也有“点此重启”。不点就在下次启动时换上。下载好之后不再检查，直到重启。
+- 关闭“自动更新”后没有自动的请求，进行中的自动下载也会停下，下次启动时也不会自动换上。手动检查不受影响。
+- 换上新版本后，**旧版本的进程**负责看护：先恢复箭头、放开单实例锁，再用 `--updated` 启动新版本。
+  新版本正常运行 10 秒后确认，旧进程随即退出。
+- 新版本启动不了、出错退出、90 秒内没有确认，或版本号与发布的不符时，旧进程换回旧版并重新打开，这个版本不再安装。
+- 确认之前用户正常退出，或电脑关机，不算失败；下次启动时重新看护。
+- `--updated` 是新旧版本之间的约定，以后的版本都必须认识它，否则会被当作启动失败。
+
+## 正式启用前
+
+`crates/app/src/update.rs` 开头的 `PUBLIC_KEY` 目前为空，此时程序没有更新功能，也不联网。正式密钥确定后把公钥填进去。
+下载地址 `BASE_URL` 也在那里，GitHub 仓库改名后的跳转会自动跟随。
+
+第一个带公钥的版本需要用户手动安装，从下一个版本开始才能自动更新。
+
+版本号取自 `Cargo.toml`。编译时可用环境变量 `DESKPAW_UPDATE_KEY`、`DESKPAW_UPDATE_URL`、`DESKPAW_VERSION` 改写这三项，仅供测试。
+
+## 接口
 
 ```rust
 use cat_update::{Check, Config, Error, Startup, Updater, Version, WinHttp};
@@ -80,5 +100,8 @@ cargo test -p cat-update
 cargo run -p cat-update --bin update-test-server -- dist            # 正常
 cargo run -p cat-update --bin update-test-server -- dist 8765 stall # 也可以是 truncate、tamper、drip
 ```
+
+CI 的 `update` 作业用一次性密钥编译 0.1.0 和 0.2.0，在真实桌面上走完升级、启动失败换回和关闭自动更新，
+并生成试玩包 `deskpaw-update-trial`（内含测试服务器和 `升级试玩.txt`）。
 
 测试服务器只监听本机，启动后输出可以填进 `base_url` 的网址。

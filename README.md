@@ -16,7 +16,7 @@
 | `crates/core` | 共用核心：动作、骨骼、跟随逻辑、角色定义。不依赖任何操作系统 API，可在 Linux 上测试 |
 | `crates/render` | 用 `wgpu` 把角色画到贴图或 PNG 上，不管窗口 |
 | `crates/app` | 程序入口与系统层：透明窗口、指针替换、输入监听、托盘。各系统的代码放在 `src/platform/<系统>/` |
-| `crates/update` | 自动更新：检查、下载、验签、替换和换回旧版，尚未接入程序 |
+| `crates/update` | 自动更新：检查、下载、验签、替换和换回旧版 |
 
 ## 常用命令
 
@@ -51,7 +51,8 @@ deskpaw.exe --restore    退出程序并强制恢复系统箭头
 - 跟随速度默认 24，拖动时按 40/24 倍换算。键盘互动默认关闭。
 - 设置保存在 `%LOCALAPPDATA%\DeskPaw`；首次启动时若存在旧版 `%LOCALAPPDATA%\CatCursorRs`，会自动复制迁移并保留旧目录。
 - 设置窗口使用系统中文字体。Linux 安装 Noto Sans CJK 后，设置环境变量 `STUDIO_SHOTS` 为输出目录，运行 `cargo test --locked -p cat-cursor studio::tests::screenshots` 可离屏输出三档缩放预览。
+- 程序只在检查和下载更新时联网，不上传任何数据。托盘可以手动检查、查看版本号和关闭“自动更新”，见 [自动更新](docs/update.md)。
 - 日志在 `%TEMP%\deskpaw.log`，只有启动信息和错误。
 - 性能记录默认关闭，见 [性能](docs/performance.md)。
 - `cargo test` 不会动桌面。完整的桌面测试会控制鼠标，需手动运行：
-  `cargo test -p cat-cursor --test desktop -- --ignored`
+  `cargo test -p cat-cursor --test desktop -- --ignored --exact works_on_a_real_desktop`

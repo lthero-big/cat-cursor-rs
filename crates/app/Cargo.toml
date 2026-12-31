@@ -17,9 +17,15 @@ cat-render = { path = "../render" }
 cat-audio = { path = "../audio" }
 cat-effects = { path = "../effects" }
 cat-settings = { path = "../settings" }
+cat-update = { path = "../update" }
 pollster = "0.4"
 serde_json = "1"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
+
+[dev-dependencies]
+ed25519-dalek = { version = "2.2", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

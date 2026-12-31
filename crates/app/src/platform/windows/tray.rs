@@ -1,4 +1,5 @@
 use super::{window::Overlay, Result};
+use crate::update::{Status, VERSION};
 use cat_core::Character;
 use cat_settings::Settings;
 use windows::core::{w, HSTRING};
@@ -24,7 +25,9 @@ pub const SPEED: usize = FALL + WAITS.len();
 pub const WAITS: [f64; 6] = [0., 1., 1.5, 2.5, 3.5, 5.];
 pub use crate::studio::LIMITS;
 pub const STUDIO: usize = SPEED + LIMITS.len();
-pub const FIRST: usize = STUDIO + 1;
+pub const UPDATE: usize = STUDIO + 1;
+pub const AUTO_UPDATE: usize = STUDIO + 2;
+pub const FIRST: usize = STUDIO + 3;
 
 pub struct Tray {
     data: NOTIFYICONDATAW,
@@ -63,7 +66,29 @@ impl Tray {
         }
         Ok(())
     }
-    pub fn menu(&self, at: POINT, settings: &Settings, all: &[Character], ball: bool, feeding: bool) -> Result<usize> {
+    /// 在托盘旁弹出一条提示。全屏或勿扰时由系统决定是否显示。
+    pub fn notify(&self, text: &str) {
+        let mut data = self.data;
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        // 末尾留一个 0
+        let fill = |slots: &mut [u16], text: &str| {
+            let last = slots.len() - 1;
+            slots[..last].iter_mut().zip(text.encode_utf16()).for_each(|(slot, c)| *slot = c);
+        };
+        fill(&mut data.szInfoTitle, crate::studio::NAME);
+        fill(&mut data.szInfo, text);
+        let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+    }
+    pub fn menu(
+        &self,
+        at: POINT,
+        settings: &Settings,
+        all: &[Character],
+        ball: bool,
+        feeding: bool,
+        update: &Status,
+    ) -> Result<usize> {
         let item = |menu: HMENU, id: usize, label: &str, on: bool| unsafe {
             AppendMenuW(menu, if on { MF_CHECKED } else { MF_STRING }, id, &HSTRING::from(label))
         };
@@ -110,6 +135,14 @@ impl Tray {
             }
             AppendMenuW(root.0, MF_POPUP, speed.0 .0 as usize, w!("醒后追光标速度"))?;
             std::mem::forget(speed);
+            AppendMenuW(root.0, MF_SEPARATOR, 0, None)?;
+            let (label, enabled) = update.menu();
+            let state = if enabled { MF_STRING } else { MF_GRAYED };
+            AppendMenuW(root.0, state, UPDATE, &HSTRING::from(label))?;
+            if *update != Status::Off {
+                item(root.0, AUTO_UPDATE, "自动更新", settings.auto_update)?;
+            }
+            AppendMenuW(root.0, MF_GRAYED, 0, &HSTRING::from(format!("当前版本 {VERSION}")))?;
             AppendMenuW(root.0, MF_SEPARATOR, 0, None)?;
             item(root.0, EXIT, "退出", false)?;
             let hwnd = self.data.hWnd;
