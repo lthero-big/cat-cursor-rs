@@ -14,6 +14,7 @@ pub struct Gpu {
     renderer: Renderer,
     skin: Option<(String, Skin)>,
     blend: wgpu::util::TextureBlitter,
+    blend_behind: wgpu::util::TextureBlitter,
     effect: Option<wgpu::Texture>,
     fonts: FontSet,
     failed: Arc<AtomicBool>,
@@ -57,6 +58,14 @@ impl Gpu {
         let blend = wgpu::util::TextureBlitterBuilder::new(&device, FORMAT)
             .blend_state(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
             .build();
+        const DST_OVER: wgpu::BlendComponent = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let blend_behind = wgpu::util::TextureBlitterBuilder::new(&device, FORMAT)
+            .blend_state(wgpu::BlendState { color: DST_OVER, alpha: DST_OVER })
+            .build();
         let mut fonts = FontSet::new();
         if let Some(dir) = std::env::var_os("WINDIR") {
             for name in ["arialbd.ttf", "msyhbd.ttc"] {
@@ -67,7 +76,7 @@ impl Gpu {
         }
         let info = adapter.get_info();
         let name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
-        Ok((Self { device, queue, renderer, blend, skin: None, effect: None, fonts, failed, name }, adapter))
+        Ok((Self { device, queue, renderer, blend, blend_behind, skin: None, effect: None, fonts, failed, name }, adapter))
     }
 
     /// 设备已丢失或出错，需要整个重建。
@@ -92,11 +101,12 @@ impl Gpu {
         let input = scene.effect(&drawing);
         let size = target.size();
         let viewport = cat_effects::RenderTarget::new(scale).with_size(size.width, size.height);
-        let toy = scene.toy().map(|toy| cat_effects::render_toy(&toy, viewport));
-        let effect =
-            cat_effects::is_effect_visible(&input).then(|| cat_effects::render_effect(&input, &self.fonts, viewport));
-        // 中断玩耍时玩具仍在淡出，落爪等特效应能同时显示。
-        for image in toy.into_iter().chain(effect) {
+        let keyboard = scene.keyboard().map(|kb| (true, cat_effects::render_keyboard(&kb, viewport)));
+        let toy = scene.toy().map(|toy| (false, cat_effects::render_toy(&toy, viewport)));
+        let effect = cat_effects::is_effect_visible(&input)
+            .then(|| (false, cat_effects::render_effect(&input, &self.fonts, viewport)));
+        // 小键盘用 DST_OVER 画在角色下层（前爪压在键帽上）；玩具与特效画在上层。
+        for (behind, image) in keyboard.into_iter().chain(toy).chain(effect) {
             if self.effect.as_ref().is_none_or(|tex| tex.size() != size) {
                 self.effect = Some(self.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("effects"),
@@ -118,7 +128,8 @@ impl Gpu {
                 size,
             );
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            self.blend.copy(&self.device, &mut encoder, &tex.create_view(&Default::default()), &view);
+            let blitter = if behind { &self.blend_behind } else { &self.blend };
+            blitter.copy(&self.device, &mut encoder, &tex.create_view(&Default::default()), &view);
             self.queue.submit([encoder.finish()]);
         }
         Ok(())

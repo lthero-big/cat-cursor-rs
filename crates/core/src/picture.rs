@@ -108,6 +108,15 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
             y = sin(time * 4.0).abs() * 7.0;
             tall(1.0 + sin(time * 8.0) * 0.05)
         }
+        Act::Type => {
+            let (lp, rp) = (s.key_left_press as f64, s.key_right_press as f64);
+            let tempo = s.key_tempo as f64;
+            let show = s.key_show as f64;
+            let energy = lp.max(rp);
+            y = energy * (6.0 + 3.0 * tempo) + sin(time * (6.0 + 5.0 * tempo)).abs() * 1.6 * show;
+            rot = (lp - rp) * 0.11;
+            tall(1.0 + energy * 0.09 - (1.0 - energy) * 0.03 * show)
+        }
         Act::Idle | Act::Sit => tall(1.0 + sin(time * 2.4) * 0.025),
     };
     const SIDE: f32 = 78.0;

@@ -1,7 +1,7 @@
 //! 真正画出来检查。需要显卡或软件渲染器（Linux 上是 `mesa-vulkan-drivers`）。
 
 use cat_core::{builtins, math::*, Act, Character, Look, Outfit, Slot, State, Toy, Wardrobe, Worn};
-use cat_effects::{render_toy, RenderTarget, ToyInput, ToyKind};
+use cat_effects::{render_keyboard, render_toy, KeyboardInput, RenderTarget, Rgb, ToyInput, ToyKind};
 use cat_render::Offscreen;
 use image::RgbaImage;
 
@@ -201,5 +201,58 @@ fn colours_do_not_leak_between_slots() {
             }
         }
         assert!(count > 25, "{slot:?} 只有 {count} 个像素");
+    }
+}
+
+/// 键盘画在角色下层（DST_OVER）时，在左、右、正、背四种朝向下都清晰可见且不越界。
+#[test]
+fn keyboard_visible_under_character_in_all_four_orientations() {
+    let gpu = Offscreen::new().unwrap();
+    let orientations = [
+        ("left", PI),
+        ("left-front", -2.35),
+        ("right", 0.0),
+        ("right-front", -0.8),
+        ("front", -PI / 2.0),
+        ("back", PI / 2.0),
+    ];
+    for c in builtins() {
+        let skin = gpu.load(&c).unwrap();
+        let [r, g, b] = c.accent.map(|v| (255.0 * v).round() as u8);
+        for (name, heading) in orientations {
+            let s = State::still(Act::Type, 0.30, heading, 1.6);
+            let body = gpu.still(&c, &skin, &s, 1.0).unwrap();
+            let kb = render_keyboard(
+                &KeyboardInput {
+                    heading: s.heading,
+                    show: s.key_show,
+                    left_press: s.key_left_press,
+                    right_press: s.key_right_press,
+                    taps: s.key_taps,
+                    accent: Rgb::new(r, g, b),
+                },
+                RenderTarget::new(1.0),
+            );
+            let (min_x, min_y, max_x, max_y) = kb.opaque_bounds().unwrap();
+            assert!(
+                min_x > 0 && min_y > 0 && max_x < kb.width - 1 && max_y < kb.height - 1,
+                "{} {name} 小键盘被画布裁切",
+                c.id
+            );
+            // 统计小键盘未被角色完全盖住（body alpha < 220）的可见像素数
+            let mut visible_kb_pixels = 0usize;
+            for y in 0..kb.height {
+                for x in 0..kb.width {
+                    if kb.pixel(x, y)[3] >= 128 && body.get_pixel(x, y)[3] < 220 {
+                        visible_kb_pixels += 1;
+                    }
+                }
+            }
+            assert!(
+                visible_kb_pixels >= 120,
+                "{} {name} 朝向下小键盘被遮挡过多，仅剩 {visible_kb_pixels} 可见像素",
+                c.id
+            );
+        }
     }
 }

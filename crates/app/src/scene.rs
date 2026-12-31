@@ -5,7 +5,7 @@ use cat_core::{
     math::{p2, P2},
     Act, Character, Drawing, Follower, MouseSample, Outfit, Plaything, Puppet, State, Toy, Wardrobe,
 };
-use cat_effects::{Anchors, EffectInput, EffectKind, ToyInput, ToyKind, Vec2};
+use cat_effects::{Anchors, EffectInput, EffectKind, KeyboardInput, ToyInput, ToyKind, Vec2};
 
 /// 静止的小鱼干只提交一次。进食、出现和消失期间逐帧画。
 #[derive(Default)]
@@ -34,6 +34,7 @@ impl<'a> Scene<'a> {
         let mut cat = Follower::new(character.anchor, seed);
         cat.size = settings.size / 100.;
         cat.allow_sleep = settings.naps;
+        cat.keyboard_interact = settings.keyboard_interact;
         use cat_settings::Plaything as Setting;
         cat.toy = match settings.toy {
             Setting::None => Plaything::None,
@@ -117,6 +118,22 @@ impl<'a> Scene<'a> {
     }
     pub fn scale(&self) -> f64 {
         self.cat.scale() * self.dpi
+    }
+
+    pub fn keyboard(&self) -> Option<KeyboardInput> {
+        let state = &self.cat.state;
+        if state.key_show <= cat_effects::KEYBOARD_SHOW_EPSILON {
+            return None;
+        }
+        let [r, g, b] = self.character.accent.map(|v| (255. * v).round() as u8);
+        Some(KeyboardInput {
+            heading: state.heading,
+            show: state.key_show,
+            left_press: state.key_left_press,
+            right_press: state.key_right_press,
+            taps: state.key_taps,
+            accent: cat_effects::Rgb::new(r, g, b),
+        })
     }
 
     pub fn toy(&self) -> Option<ToyInput> {
@@ -331,6 +348,36 @@ mod tests {
             assert_eq!(scene.cat.toy, Plaything::Fish);
         }
     }
+    #[test]
+    fn keyboard_setting_defaults_off_and_drives_rendering() {
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let all = cat_core::builtins();
+        let default_settings = cat_settings::Settings::default();
+        assert!(!default_settings.keyboard_interact);
+        let mut off = Scene::new(&all[0], 1, &default_settings);
+        off.cat.jump(p2(500., 500.));
+        for i in 0..30 {
+            off.step(1. / 60., &MouseSample { p: p2(500., 500.), typed: i % 5 == 0, ..Default::default() }, options);
+        }
+        assert!(off.keyboard().is_none());
+
+        let mut on_settings = default_settings;
+        on_settings.keyboard_interact = true;
+        for c in &all {
+            let scene = Scene::new(c, 1, &on_settings);
+            assert!(scene.cat.keyboard_interact);
+            assert!(scene.keyboard().is_none());
+        }
+        let mut on = Scene::new(&all[0], 1, &on_settings);
+        on.cat.jump(p2(500., 500.));
+        for i in 0..40 {
+            on.step(1. / 60., &MouseSample { p: p2(500., 500.), typed: i % 6 == 0, ..Default::default() }, options);
+        }
+        assert_eq!(on.cat.state.act, Act::Type);
+        let kb = on.keyboard().expect("打字时应输出小键盘渲染输入");
+        assert!(cat_effects::render_keyboard(&kb, cat_effects::RenderTarget::new(1.0)).non_empty_pixel_count() > 0);
+    }
+
     #[test]
     fn resting_food_skips_3600_window_updates() {
         let mut cache = FoodCache::default();

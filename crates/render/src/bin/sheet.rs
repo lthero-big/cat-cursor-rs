@@ -29,6 +29,7 @@ fn moment(act: Act) -> f32 {
         Act::Play => 0.35,
         Act::Lift => 0.4,
         Act::Eat => 0.5,
+        Act::Type => 0.35,
     }
 }
 

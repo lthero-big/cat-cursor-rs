@@ -16,6 +16,7 @@ pub const FOLLOW: usize = 5;
 pub const RANDOM: usize = 6;
 pub const RESET: usize = 7;
 pub const FEED: usize = 8;
+pub const KEYBOARD: usize = 9;
 pub const FIRST: usize = 10;
 
 pub struct Tray {
@@ -109,6 +110,7 @@ impl Tray {
                 if ball { w!("收起毛线球") } else { w!("扔出毛线球") },
             )?;
             item(root.0, AUDIO, "音效", settings.sounds)?;
+            item(root.0, KEYBOARD, "键盘互动", settings.keyboard_interact)?;
             AppendMenuW(root.0, MF_SEPARATOR, 0, None)?;
             item(root.0, EXIT, "退出", false)?;
             let hwnd = self.data.hWnd;

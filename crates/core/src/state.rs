@@ -34,6 +34,16 @@ pub struct State {
     pub toy_time: f32,
     /// 玩具的显现比例，0..1；开始玩时放大出现，停止后缩小消失。
     pub toy_show: f32,
+    /// 小键盘的显现比例，0..1；开始打字时放大出现，停止后缩小收起。
+    pub key_show: f32,
+    /// 左前爪踩键盘的按压强度，0..1；每次落左爪抬升并平滑回弹。
+    pub key_left_press: f32,
+    /// 右前爪踩键盘的按压强度，0..1；每次落右爪抬升并平滑回弹。
+    pub key_right_press: f32,
+    /// 当前打字节奏快慢，0..1；打得越快数值越高。
+    pub key_tempo: f32,
+    /// 累计落爪拍数，供小键盘轮换按压位置（纯视觉，不涉及按键内容）。
+    pub key_taps: u32,
     /// 上一个动作。
     pub from: Act,
     /// 动作每开始一次加一，画法靠它发现“换动作”或“同一动作重来”。
@@ -63,6 +73,11 @@ impl Default for State {
             toy: Toy::Yarn,
             toy_time: 0.0,
             toy_show: 0.0,
+            key_show: 0.0,
+            key_left_press: 0.0,
+            key_right_press: 0.0,
+            key_tempo: 0.0,
+            key_taps: 0,
             from: Act::Idle,
             starts: 0,
             spin_offset: 0.0,
@@ -81,6 +96,23 @@ impl State {
         s.t = t;
         s.toy_time = t;
         s.toy_show = if act == Act::Play { 1.0 } else { 0.0 };
+        if act == Act::Type {
+            s.key_show = 1.0;
+            s.key_tempo = 0.55;
+            let beats = (t / 0.24).max(0.0);
+            let step = beats.floor() as u32;
+            let q = frac(beats);
+            let cur = libm::expf(-4.5 * q);
+            let prev = libm::expf(-4.5 * (q + 1.0));
+            if step.is_multiple_of(2) {
+                s.key_left_press = cur;
+                s.key_right_press = prev;
+            } else {
+                s.key_left_press = prev;
+                s.key_right_press = cur;
+            }
+            s.key_taps = step + 1;
+        }
         s.time = t;
         s.phase = t * gait;
         if act == Act::Roll {
@@ -133,6 +165,16 @@ impl State {
         self.toy.spot(self.toy_time)
     }
 
+    /// 触发一次落爪踩键（左右爪交替由上层状态机决定）。
+    pub fn tap_key(&mut self, left: bool) {
+        if left {
+            self.key_left_press = 1.0;
+        } else {
+            self.key_right_press = 1.0;
+        }
+        self.key_taps = self.key_taps.wrapping_add(1);
+    }
+
     fn spin_return(&self, dt: f32) -> f32 {
         self.spin_offset.clamp(-8.0 * dt, 8.0 * dt)
     }
@@ -159,6 +201,15 @@ impl State {
         let target_show = if self.act == Act::Play { 1.0 } else { 0.0 };
         let show_rate = if self.act == Act::Play { 9.0 } else { 16.0 };
         self.toy_show += (target_show - self.toy_show) * (1.0 - libm::expf(-show_rate * dt));
+        let target_key = if self.act == Act::Type { 1.0 } else { 0.0 };
+        let key_rate = if self.act == Act::Type { 10.0 } else { 14.0 };
+        self.key_show += (target_key - self.key_show) * (1.0 - libm::expf(-key_rate * dt));
+        let press_decay = libm::expf(-(8.5 + 6.5 * self.key_tempo) * dt);
+        self.key_left_press *= press_decay;
+        self.key_right_press *= press_decay;
+        if self.act != Act::Type {
+            self.key_tempo *= libm::expf(-6.0 * dt);
+        }
         self.phase = frac(self.phase + self.gait * dt);
         if self.act == Act::Roll {
             self.roll_angle = wrap_angle(self.roll_angle + self.roll_speed * dt);

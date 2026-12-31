@@ -61,6 +61,7 @@ impl Follower {
         self.run_x = 0.0;
         self.idle = 0.0;
         self.calm = 0.0;
+        self.clear_typing();
         self.state.held = false;
         self.state.push = 0.0;
         self.state.turn_rate = 0.0;
@@ -171,6 +172,7 @@ impl Follower {
         let k = self.scale();
         self.gap = hypot(m.p.x - self.pos.x, m.p.y - self.pos.y);
         if self.eating() {
+            self.clear_typing();
             return;
         }
         let over = self.hit_test(m.p);
@@ -180,6 +182,7 @@ impl Follower {
         if let Some((start, origin)) = self.grab {
             self.idle = 0.0;
             self.calm = 0.0;
+            self.clear_typing();
             let dx = m.p.x - start.x;
             let dy = m.p.y - start.y;
             if self.state.act == Act::Lift || hypot(dx, dy) > 6.0 {
@@ -197,12 +200,14 @@ impl Follower {
             return;
         }
         if let Some(f) = self.food {
+            self.clear_typing();
             if !self.try_bite(dt) {
                 self.walk_to(f.pos, dt);
             }
             return;
         }
         if self.pos != home {
+            self.clear_typing();
             self.walk_to(home, dt);
             return;
         }
@@ -224,7 +229,16 @@ impl Follower {
             self.idle += dt;
             self.calm += dt;
         }
-        // 仅复用闲置和抚摸逻辑，不把桌面上其他窗口的输入传给角色。
+        self.update_typing(dt, m.typed, shake.is_some());
+        if self.typing_active {
+            self.calm = 0.0;
+            if self.gap >= 160.0 * k && sin(self.state.heading) > 0.0 {
+                let front = if cos(self.state.heading) <= 0.0 { -2.35 } else { -0.8 };
+                self.face(front, dt);
+            }
+        }
+        // 仅复用闲置、抚摸与键盘互动逻辑，不把桌面上其他窗口的鼠标输入传给角色。
         self.choose(&MouseSample::default(), self.state.act, shake, false, 0.0, 0.0, k, body);
+        self.fire_key_tap();
     }
 }

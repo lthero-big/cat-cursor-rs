@@ -25,10 +25,12 @@ pub enum Act {
     Play,
     Lift,
     Eat,
+    /// 用户打字时坐下跟着踩小键盘。
+    Type,
 }
 
 impl Act {
-    pub const ALL: [Act; 19] = [
+    pub const ALL: [Act; 20] = [
         Act::Idle,
         Act::Walk,
         Act::Run,
@@ -48,6 +50,7 @@ impl Act {
         Act::Play,
         Act::Lift,
         Act::Eat,
+        Act::Type,
     ];
 
     /// 播放一次的秒数；`None` 表示情况持续多久就做多久。

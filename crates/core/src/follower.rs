@@ -38,6 +38,8 @@ pub struct Follower {
     pub size: f64,
     pub anchor: Anchor,
     pub allow_sleep: bool,
+    /// 键盘互动开关；默认关闭。关闭时完全不触发打字动作。
+    pub keyboard_interact: bool,
     /// 闲置时玩什么玩具；默认不玩，由上层按用户设置填入。
     pub toy: Plaything,
     /// 既无鼠标操作也无打字的安静时长，秒。
@@ -73,6 +75,13 @@ pub struct Follower {
     wanted: f32,
     /// 最近的左右折返：时刻与速度。
     reversals: Vec<(f64, f64)>,
+    /// 近期键盘输入相对时刻（仅内存 1 秒窗口，用于防误触和估算节奏）。
+    typing_hits: Vec<f64>,
+    typing_active: bool,
+    typing_idle: f64,
+    last_key_tap: f64,
+    next_key_left: bool,
+    pending_key_tap: bool,
 }
 
 /// 不开启玩具时，闲置多少秒后睡觉。
@@ -81,6 +90,13 @@ const SLEEP_AFTER: f64 = 40.0;
 const SLEEP_AFTER_WITH_TOY: f64 = 80.0;
 /// 派生玩具随机流用的固定混洗常量，避免扰动主随机流（眨眼、抖耳、伸懒腰）。
 const TOY_RNG_SALT: u64 = 0x544F_5953_5F52_4E47;
+/// 键盘互动防误触窗口（秒）：窗口内至少两次输入才开始。
+const TYPING_WINDOW: f64 = 1.0;
+const TYPING_START_HITS: usize = 2;
+/// 停止输入后自然收起前的等待时长（秒）。
+const TYPING_TIMEOUT: f64 = 1.5;
+/// 两次落爪之间的最小间隔（秒），限制最高频率让动作看得清。
+const TYPING_MIN_INTERVAL: f64 = 0.095;
 
 impl Follower {
     pub fn new(anchor: Anchor, seed: u64) -> Self {
@@ -93,6 +109,7 @@ impl Follower {
             size: 1.0,
             anchor,
             allow_sleep: true,
+            keyboard_interact: false,
             toy: Plaything::None,
             calm: 0.0,
             shrink: 1.0,
@@ -120,6 +137,12 @@ impl Follower {
             next_stretch: 14.0,
             wanted: -2.3,
             reversals: Vec::new(),
+            typing_hits: Vec::new(),
+            typing_active: false,
+            typing_idle: TYPING_TIMEOUT + 1.0,
+            last_key_tap: -1.0,
+            next_key_left: true,
+            pending_key_tap: false,
         }
     }
 
@@ -137,6 +160,67 @@ impl Follower {
     /// 醒来后按距离限速，平台层不要再乘跟随倍率。
     pub fn catching_up(&self) -> bool {
         self.chase_speed > 0.0
+    }
+
+    /// 键盘互动开启期间不让开（预留给上游 `hide_typing` 接入时判断）。
+    pub fn suppresses_hide_typing(&self) -> bool {
+        self.keyboard_interact
+    }
+
+    pub(super) fn clear_typing(&mut self) {
+        self.typing_hits.clear();
+        self.typing_active = false;
+        self.typing_idle = TYPING_TIMEOUT + 1.0;
+        self.pending_key_tap = false;
+    }
+
+    pub(super) fn update_typing(&mut self, dt: f64, typed: bool, interrupted: bool) {
+        if !self.keyboard_interact {
+            if self.typing_active || !self.typing_hits.is_empty() || self.pending_key_tap {
+                self.clear_typing();
+            }
+            return;
+        }
+        if interrupted {
+            self.clear_typing();
+            return;
+        }
+        let now = self.clock;
+        self.typing_hits.retain(|&t| now - t <= TYPING_WINDOW);
+        if typed {
+            self.typing_hits.push(now);
+            self.typing_idle = 0.0;
+            if !self.typing_active && self.typing_hits.len() >= TYPING_START_HITS {
+                self.typing_active = true;
+                self.pending_key_tap = true;
+            } else if self.typing_active {
+                self.pending_key_tap = true;
+            }
+        } else if self.typing_active {
+            self.typing_idle += dt;
+            // 从睡眠醒来（Act::Wake 约 0.9 秒）期间保持打字意图，醒后顺利衔接打字。
+            if self.typing_idle >= TYPING_TIMEOUT && self.state.act != Act::Wake {
+                self.clear_typing();
+                return;
+            }
+        }
+        if self.typing_active {
+            let rate = self.typing_hits.len() as f32 / TYPING_WINDOW as f32;
+            let target_tempo = ((rate - 1.0) / 9.0).clamp(0.0, 1.0);
+            self.state.key_tempo += (target_tempo - self.state.key_tempo) * ease(7.0, dt) as f32;
+        }
+    }
+
+    pub(super) fn fire_key_tap(&mut self) {
+        if self.state.act == Act::Type
+            && self.pending_key_tap
+            && (self.clock - self.last_key_tap) >= TYPING_MIN_INTERVAL
+        {
+            self.state.tap_key(self.next_key_left);
+            self.next_key_left = !self.next_key_left;
+            self.last_key_tap = self.clock;
+            self.pending_key_tap = false;
+        }
     }
 
     fn hit(&mut self, act: Act) {
@@ -157,6 +241,7 @@ impl Follower {
             return;
         }
         if self.eating() {
+            self.clear_typing();
             self.advance(dt as f32, body);
             return;
         }
@@ -186,6 +271,7 @@ impl Follower {
         let falling = act == Act::Fall && !self.state.finished();
         let shake = if falling { None } else { self.shake(dt, dx, m.left) };
         if falling || shake == Some(Act::Fall) {
+            self.clear_typing();
             if !falling {
                 self.hit(Act::Fall);
                 self.run_x = 0.0;
@@ -219,8 +305,8 @@ impl Follower {
         if leash > reach {
             self.trail = Some(p2(m.p.x - px / leash * reach, m.p.y - py / leash * reach));
             self.wanted = libm::atan2(py / 0.62, px) as f32;
-        } else if self.idle > 0.35 && !m.left && act != Act::Fall && act != Act::Purr {
-            // 停下后转回来面向人，身体不会一直挡住指针下的东西。
+        } else if (self.idle > 0.35 || self.typing_active) && !m.left && act != Act::Fall && act != Act::Purr {
+            // 停下或打字时转回来面向人，身体不会挡住指针和小键盘。
             self.wanted = if cos(self.wanted) <= 0.0 { -2.35 } else { -0.8 };
         }
         let locked = act == Act::Purr && !self.state.finished();
@@ -278,10 +364,15 @@ impl Follower {
         }
         self.scroll_idle = if m.scroll != 0.0 { 0.0 } else { self.scroll_idle + dt };
         let moving = unit > 26.0 || err > 9.0 * k;
+        let mouse_interrupt = self.idle == 0.0 || m.left || m.right || m.other || shake.is_some() || moving;
+        self.update_typing(dt, m.typed, mouse_interrupt);
 
-        if !self.try_bite(dt) {
+        if self.try_bite(dt) {
+            self.clear_typing();
+        } else {
             self.choose(m, act, shake, moving, unit, dist, k, body);
         }
+        self.fire_key_tap();
 
         let st = &mut self.state;
         st.gait = if st.act == Act::Run {
@@ -349,7 +440,8 @@ impl Follower {
         body: &mut impl Body,
     ) {
         let sleep_after = if self.toy == Plaything::None { SLEEP_AFTER } else { SLEEP_AFTER_WITH_TOY };
-        let interruptible = matches!(act, Act::Stretch | Act::Wake) && moving && dist > 70.0 * k;
+        let interruptible = (matches!(act, Act::Stretch | Act::Wake) && moving && dist > 70.0 * k)
+            || (act == Act::Stretch && self.typing_active);
         if let Some(s) = shake {
             self.hit(s);
         } else if m.left_clicks > 0 {
@@ -385,6 +477,12 @@ impl Follower {
             self.state.play(next, false);
         } else if m.busy {
             self.state.play(Act::Loading, false);
+        } else if self.typing_active {
+            if act == Act::Sleep {
+                self.state.play(Act::Wake, false);
+            } else {
+                self.state.play(Act::Type, false);
+            }
         } else if act == Act::Sleep && self.idle < 0.1 {
             self.state.play(Act::Wake, false);
         } else if self.idle > sleep_after && self.allow_sleep {
