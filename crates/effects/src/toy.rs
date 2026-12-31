@@ -179,6 +179,20 @@ fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform) {
     paint_toy(pixmap, input.toy, input.elapsed, input.accent, toy_tx);
 }
 
+/// 设置页的静态玩具，不带地面投影和羽毛挂绳。保留白边，供高分屏缩放。
+pub fn render_toy_icon(toy: ToyKind) -> RgbaImage {
+    let mut image = Pixmap::new(192, 144).unwrap();
+    let (x, y, scale) = match toy {
+        ToyKind::Mouse => (114., 84., 4.),
+        ToyKind::Feather => (96., 36., 4.8),
+        ToyKind::Fish => (96., 72., 4.),
+        ToyKind::Yarn => (80., 72., 5.5),
+    };
+    let tx = Transform::from_row(scale, 0., 0., -scale, x, y);
+    paint_toy(&mut image, toy, 0., DEFAULT_TOY_ACCENT, tx);
+    pixmap_to_rgba(image)
+}
+
 fn paint_toy(pixmap: &mut Pixmap, toy: ToyKind, t: f32, accent: Rgb, tx: Transform) {
     match toy {
         ToyKind::Mouse => paint_mouse(pixmap, t, tx),

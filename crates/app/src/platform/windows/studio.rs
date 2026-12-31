@@ -23,11 +23,14 @@ use windows::{
     },
 };
 
+use crate::update::Status;
 enum Request {
+    Status(Status),
     Focus,
     Sync(Settings),
 }
 struct Session {
+    status: Option<Status>,
     send: Sender<Request>,
     events: Receiver<Edit>,
 }
@@ -42,7 +45,7 @@ impl Host {
         let (tx, events) = channel();
         let settings = settings.clone();
         let icon = icon.0 as usize;
-        self.0 = Some(Session { send, events });
+        self.0 = Some(Session { send, events, status: None });
         let thread = std::thread::Builder::new().name("studio".into()).spawn(move || {
             let run = || run(settings, at, HICON(icon as _), requests, tx).map_err(|e| e.to_string());
             // 出错时只结束设置窗口，小猫照常运行。panic 的原因已由 panic 钩子写进日志。
@@ -57,6 +60,14 @@ impl Host {
         });
         if let Err(e) = thread {
             step(&format!("线程无法启动（{e}）"));
+        }
+    }
+    pub fn status(&mut self, status: &Status) {
+        if let Some(session) = &mut self.0 {
+            if session.status.as_ref() != Some(status) {
+                let _ = session.send.send(Request::Status(status.clone()));
+                session.status = Some(status.clone());
+            }
         }
     }
     pub fn sync(&self, s: &Settings) {
@@ -201,6 +212,7 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                             let _ = ShowWindow(hwnd, SW_RESTORE);
                             let _ = SetForegroundWindow(hwnd);
                         }
+                        Request::Status(status) => ui.update_status(status),
                         Request::Sync(s) => ui.sync(s),
                     },
                 }

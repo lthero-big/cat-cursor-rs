@@ -29,7 +29,7 @@ pub use picture::{PictureFrame, PictureSpec, Placement};
 pub use puppet::{Body, Drawing, Puppet};
 pub use reader::LoadError;
 pub use rng::Rng;
-pub use state::State;
+pub use state::{Gaze, State};
 pub use toy::{Plaything, Toy, ToySpot};
 
 /// 角色画布的大小，单位与骨骼相同。

@@ -18,10 +18,11 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
     ),
     ("声音", &[(Audio, "音效"), (Volume, "音量"), (ClickSound, "点击声")]),
     ("启动", &[(Startup, "启动时打开设置")]),
+    ("更新", &[(AutoUpdate, "自动更新"), (Version, "当前版本")]),
 ];
 const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
 pub fn overflow() -> i32 {
-    (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() - 10).max(0)
+    (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() + 1 - 10).max(0)
 }
 impl Studio {
     pub(super) fn paint(&mut self, i: usize, o: &Outfit) {
@@ -129,19 +130,9 @@ impl Studio {
                 p.text(-640, 356, &format!("{}是图片角色，没有可穿戴服饰的部位。", name(c)), 16, MUTED, false);
                 p.button(580, 388, 120, "选择角色", Page(0), true);
             }
-            _ => preferences(p, s, self.scroll),
+            _ => preferences(p, s, self.scroll, &self.status),
         }
         match self.popup {
-            Some(ToyMenu) => {
-                // 跟着按钮走，下面放不下就放到上面
-                let Some(y) = p.hits.iter().find(|(_, a)| *a == ToyMenu).map(|(r, _)| r.y) else { return };
-                let y = if y + 36 + 270 <= 632 { y + 36 } else { y - 272 };
-                p.hit(0, 0, 960, 640, Cancel);
-                p.panel(744, y, 182, 270, false);
-                for (i, t) in TOYS.iter().enumerate() {
-                    p.button(754, y + 11 + 43 * i as i32, 162, t, ToyPick(i), false)
-                }
-            }
             Some(a) => wardrobe::popup(p, c, s, o, a, self.hsv, (&self.typing, self.fresh)),
             None => (),
         }
@@ -196,7 +187,7 @@ fn preview(p: &mut Canvas, c: &Character, follow: bool) {
     p.line(&pointer, brown);
     p.text(-180, 567, if follow { "跟随光标" } else { "桌面宠物" }, 14, brown, true)
 }
-fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
+fn preferences(p: &mut Canvas, s: &Settings, scroll: i32, status: &crate::update::Status) {
     p.rect(683, 93, 253, 42, 12, EDGE);
     for (j, label) in ["跟随光标", "桌面宠物"].iter().enumerate() {
         let x = 687 + 124 * j as i32;
@@ -216,18 +207,23 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
         row += 1;
         for &(f, label) in fields {
             let y = 172 + row * 46;
-            row += 1;
+            // 玩具卡片占两行，只在完整可见时接受点击。
+            row += if f == Toy { 2 } else { 1 };
+            if f == Toy && y > 563 {
+                continue;
+            }
             if !(150..610).contains(&y) {
                 continue;
             }
             let enabled = match f {
+                AutoUpdate => *status != crate::update::Status::Off,
                 Dot => s.hide_pointer,
                 Volume | ClickSound => s.sounds,
                 _ => true,
             };
             let col = if enabled { INK } else { 0xb6aca5 };
-            p.rect(344, y - 22, 592, 44, 10, WHITE);
-            p.text(365, y, label, 15, col, false);
+            p.rect(344, y - 22, 592, if f == Toy { 90 } else { 44 }, 10, WHITE);
+            p.text(365, if f == Toy { y + 23 } else { y }, label, 15, col, false);
             match f {
                 Size | Opacity | Volume => {
                     let (v, t) = match f {
@@ -270,12 +266,41 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
                     }
                 }
                 Toy => {
-                    let i = Plaything::ALL.iter().position(|v| v == &s.toy).unwrap();
-                    p.button(755, y - 17, 161, TOYS[i], ToyMenu, false);
-                    p.line(&[(892, y - 2), (897, y + 3), (902, y - 2)], MUTED)
+                    for (i, t) in TOYS.iter().enumerate() {
+                        let x = 454 + 78 * i as i32;
+                        let on = Plaything::ALL[i] == s.toy;
+                        p.panel(x, y - 16, 72, 78, on);
+                        match i {
+                            0 => p.none(x + 36, y + 11, 14),
+                            1 => {
+                                p.rect(x + 21, y - 4, 30, 30, 7, RED);
+                                for (a, b) in [(29, 4), (43, 4), (36, 11), (29, 18), (43, 18)] {
+                                    p.dot(x + a, y + b, 2, WHITE)
+                                }
+                            }
+                            _ => p.toy(i - 2, x + 36, y + 11),
+                        }
+                        p.text(-x - 36, y + 45, t, 13, if on { RED } else { INK }, on);
+                        if on {
+                            p.check(x + 63, y - 7)
+                        }
+                        p.hit(x, y - 16, 72, 78, ToyPick(i));
+                    }
+                }
+                Version => {
+                    p.text(446, y, crate::update::VERSION, 15, MUTED, false);
+                    let (text, active) = status.menu();
+                    if active {
+                        let action =
+                            if matches!(status, crate::update::Status::Ready(_)) { InstallUpdate } else { CheckUpdate };
+                        p.button(609, y - 17, 307, &text, action, true)
+                    } else {
+                        p.text(-762, y, &text, 14, MUTED, false)
+                    }
                 }
                 _ => {
                     let on = match f {
+                        AutoUpdate => s.auto_update,
                         Nap => s.naps,
                         Hide => s.hide_pointer,
                         Dot => s.show_dot,

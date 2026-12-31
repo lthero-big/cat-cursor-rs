@@ -349,3 +349,40 @@ fn idle_moves_stay_whole_and_in_bounds() {
         }
     }
 }
+
+/// 桌宠抬头看上方：各种服装都不断开、不出画布，脸也看得见。可用 GAZE_PREVIEW 存图。
+#[test]
+fn looking_up_stays_whole_and_in_bounds() {
+    let _gpu = one_at_a_time();
+    let gpu = Offscreen::new().unwrap();
+    let mut outfits = vec![Outfit::default()];
+    outfits.extend(full_outfits());
+    let all = builtins();
+    let mut sheet = RgbaImage::from_pixel(240 * 4, 220 * all.len() as u32, image::Rgba([244, 244, 242, 255]));
+    for (row, c) in all.iter().enumerate() {
+        let skin = gpu.load(c).unwrap();
+        for (i, outfit) in outfits.iter().enumerate() {
+            let mut puppet = cat_core::Puppet::new(c);
+            puppet.wear(outfit, Wardrobe::builtin());
+            for (j, (act, side)) in [(Act::Idle, 1.), (Act::Sit, -1.)].into_iter().enumerate() {
+                let mut s = State::still(act, 1., -PI / 2. + side * 0.85, 1.6);
+                s.gaze = cat_core::Gaze { yaw: 0.5 * side, up: 0.45, weight: 1. };
+                puppet.snap(&s);
+                let img = gpu.image(&puppet.draw(&s), &skin, 1.).unwrap();
+                let what = format!("{} {act:?} 第 {i} 套", c.id);
+                assert_eq!(pieces(&img), 1, "{what}");
+                for (x, y, p) in img.enumerate_pixels() {
+                    if x == 0 || y == 0 || x + 1 == img.width() || y + 1 == img.height() {
+                        assert!(p[3] < 128, "{what} {x},{y}");
+                    }
+                }
+                if i < 2 {
+                    image::imageops::overlay(&mut sheet, &img, ((i * 2 + j) * 240) as i64, row as i64 * 220);
+                }
+            }
+        }
+    }
+    if let Some(path) = std::env::var_os("GAZE_PREVIEW") {
+        sheet.save(path).unwrap();
+    }
+}

@@ -670,3 +670,26 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
         }
     }
 }
+
+/// 桌宠看着光标绕圈、跳到对侧，以及走回原位后转身，画面都不跳。
+#[test]
+fn pet_turns_without_jumps() {
+    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "puppy" | "frog")) {
+        let mut cat = Follower::new(c.anchor, 7);
+        cat.size = 0.72;
+        cat.idle_moves = true;
+        cat.set_home(Some(cat.pos));
+        let home = cat.pos;
+        let mut body = Puppet::new(c);
+        body.snap(&cat.state);
+        for n in 0..5400 {
+            let t = n as f64 * DT;
+            let a = if t < 30. { t * 1.3 } else { (t / 1.7).floor() * 2.4 };
+            if n % 900 == 600 {
+                cat.feed(p2(home.x + 90. * libm::cos(a), home.y + 150.));
+            }
+            let p = p2(home.x + 90. * libm::cos(a), home.y + 30. + 80. * libm::sin(a));
+            check(&mut cat, &mut body, MouseSample { p, ..Default::default() }, "pet", n);
+        }
+    }
+}
