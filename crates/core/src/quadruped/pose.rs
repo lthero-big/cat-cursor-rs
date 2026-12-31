@@ -1,5 +1,5 @@
-use super::{rig, Eyes, QuadrupedSpec, RigFrame};
-use crate::{math::*, Act, Body, State};
+use super::{dress::Dressed, rig, Eyes, QuadrupedSpec, Rgb, RigFrame};
+use crate::{math::*, Act, Body, Garment, State};
 use bytemuck::{Pod, Zeroable};
 
 /// 各关节的位置：x 向前，y 向左，z 向上。全是 f32，弹簧可以逐个数处理。
@@ -151,11 +151,15 @@ pub struct Quadruped {
     pub pose: Pose,
     motion: Pose,
     starts: u32,
+    worn: Dressed,
 }
 
 impl Quadruped {
     pub fn new(spec: QuadrupedSpec) -> Self {
-        Quadruped { spec, pose: REST, motion: Pose::default(), starts: 0 }
+        Quadruped { spec, pose: REST, motion: Pose::default(), starts: 0, worn: Dressed::default() }
+    }
+    pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
+        self.worn = Dressed::new(on);
     }
     pub(crate) fn snap(&mut self, s: &State) {
         self.pose = target(s);
@@ -163,7 +167,7 @@ impl Quadruped {
         self.starts = s.starts;
     }
     pub(crate) fn draw(&self, s: &State) -> RigFrame {
-        rig::build(&self.pose, &self.spec, s, eyes(s))
+        rig::build(&self.pose, &self.spec, &self.worn, s, eyes(s))
     }
 
     /// 换动作时给一下压扁或拉长，看起来才有力。
@@ -190,6 +194,7 @@ impl Body for Quadruped {
             Act::LeftPaw | Act::RightPaw | Act::BothPaws => 46.0,
             Act::Walk | Act::Run | Act::Drag | Act::Roll => 34.0,
             Act::Sleep | Act::Sit | Act::Loading => 11.0,
+            Act::Play => 24.0,
             _ => 19.0,
         };
         // 整个身体转过的圈数先收回来，再过渡到别的动作。
@@ -220,6 +225,7 @@ fn eyes(s: &State) -> Eyes {
         Act::Sleep if s.t > 0.8 => Eyes::Closed,
         Act::Purr | Act::Meow => Eyes::Happy,
         Act::Fall => Eyes::Dizzy,
+        Act::Play if s.toy.happy(s.t) => Eyes::Happy,
         Act::Wake if s.t < 0.55 => Eyes::Closed,
         Act::Stretch if s.t > 0.35 && s.t < 0.95 => Eyes::Closed,
         _ => Eyes::Open,
@@ -253,6 +259,7 @@ fn target(s: &State) -> Pose {
         Act::Walk => walk(&mut p, s.phase),
         Act::Run => run(&mut p, s.phase),
         Act::Sit => sit(&mut p, time),
+        Act::Play => super::play::pose(&mut p, s.toy, t),
         Act::Loading => {
             sit(&mut p, time);
             p.head_roll = sin(time * 2.6) * 0.2;
@@ -412,7 +419,7 @@ fn target(s: &State) -> Pose {
         p.head.y += bend * 3.0;
         p.hip.y -= bend * 2.0;
     }
-    if matches!(s.act, Act::Idle | Act::Sit | Act::Walk | Act::Loading) {
+    if matches!(s.act, Act::Idle | Act::Sit | Act::Walk | Act::Loading | Act::Play) {
         if s.blinking() {
             p.eye_open = 0.0;
         }

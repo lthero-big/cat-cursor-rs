@@ -12,5 +12,5 @@
   "ears": { "shape": "pointed", "size": 1, "inner": "161616" },
   "tail": { "shape": "long", "length": 1, "fluff": 1 },
   "outline": { "color": "FAFAF7", "width": 1 },
-  "accessory": { "kind": "santa", "color": "D8392F" }
+  "outfit": { "head": { "item": "santa-hat", "colors": ["D8392F"] } }
 }

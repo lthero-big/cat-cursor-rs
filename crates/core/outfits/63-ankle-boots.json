@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "ankle-boots",
+  "name": "短靴",
+  "slot": "feet",
+  "colors": ["8A5A3A", "F1E3CF"],
+  "shapes": [
+    { "type": "capsule", "from": [-0.5, 0, 0.6], "to": [4.4, 0, -0.2], "radii": [7, 6.9], "color": 1 },
+    { "type": "capsule", "from": [-0.8, 0, -2.8], "to": [5, 0, -3], "radii": [6, 6], "color": 1 },
+    { "type": "capsule", "from": [-1, 0, 5.6], "to": [-0.4, 0, 5.8], "radii": [6.9, 6.9], "color": 2 }
+  ]
+}

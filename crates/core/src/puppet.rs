@@ -1,7 +1,7 @@
 use crate::{
     picture::{self, PictureFrame, PictureSpec},
     quadruped::{Quadruped, RigFrame},
-    Character, Look, State,
+    Character, Look, Outfit, State, Wardrobe,
 };
 
 /// 跟着状态机一起动的身体。
@@ -27,9 +27,22 @@ pub enum Drawing {
 
 impl Puppet {
     pub fn new(c: &Character) -> Self {
-        match &c.look {
+        let mut p = match &c.look {
             Look::Quadruped(s) => Puppet::Quadruped(Box::new(Quadruped::new((**s).clone()))),
             Look::Picture(s) => Puppet::Picture(s.clone()),
+        };
+        p.wear(&c.outfit, Wardrobe::builtin());
+        p
+    }
+    /// 换上一整套，替换身上原有的。返回穿不上的服装和原因；图片角色不能换装，什么也不做。
+    pub fn wear(&mut self, outfit: &Outfit, wardrobe: &Wardrobe) -> Vec<String> {
+        match self {
+            Puppet::Quadruped(q) => {
+                let (on, problems) = outfit.dress(wardrobe);
+                q.wear(&on);
+                problems
+            }
+            Puppet::Picture(_) => Vec::new(),
         }
     }
     /// 跳过过渡，直接摆成 `state` 的样子，用来出静态图。

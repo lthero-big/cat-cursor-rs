@@ -227,6 +227,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cat-core",
+ "cat-effects",
  "image",
  "pollster 1.0.3",
  "wgpu",

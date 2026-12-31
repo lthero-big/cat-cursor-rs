@@ -7,11 +7,13 @@
 
 mod effects;
 mod font;
+mod toy;
 mod types;
 mod yarn;
 
 pub use effects::{is_effect_visible, render_effect};
 pub use font::{FontData, FontError, FontSet};
+pub use toy::{is_toy_visible, render_toy, ToyInput, ToyKind, DEFAULT_TOY_ACCENT, TOY_SHOW_EPSILON};
 pub use types::{
     Anchors, EffectInput, EffectKind, PngError, RenderTarget, Rgb, RgbaImage, Vec2, CANVAS,
     DEFAULT_ACCENT, HALO_WHITE, ORIGIN,

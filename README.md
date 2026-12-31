@@ -19,9 +19,11 @@
 ```sh
 cargo test                                              # 渲染测试需要显卡，或 Linux 上的 mesa-vulkan-drivers
 cargo run -p cat-render --bin sheet -- sheet.png        # 输出全部角色 × 全部动作的总览图
+cargo run -p cat-render --bin outfits                     # 输出单件服装和混搭两张总览图
 ```
 
 - [如何添加新角色](docs/add-character.md)
+- [如何添加一件服装](docs/add-outfit.md)
 - [与上游的关系、差异和未移植的检查](docs/porting.md)
 
 ## 原型

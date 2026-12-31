@@ -1,0 +1,387 @@
+//! 换装：服装（[`Garment`]）、衣柜（[`Wardrobe`]）和穿法（[`Outfit`]）。
+//!
+//! 部位的名字不涉及任何骨骼。每种角色自己决定各部位在身上的位置，四足角色见 `quadruped/dress.rs`。
+
+use crate::{
+    quadruped::Rgb,
+    reader::{self, LoadError, Obj},
+    Rng,
+};
+use serde_json::{json, Map, Value};
+use std::{path::Path, sync::OnceLock};
+
+mod files {
+    include!(concat!(env!("OUT_DIR"), "/outfits.rs"));
+}
+
+/// 穿在哪里。每个部位最多一件。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Slot {
+    Head,
+    Eyes,
+    Neck,
+    Body,
+    Back,
+    Feet,
+}
+
+impl Slot {
+    pub const ALL: [Slot; 6] = [Slot::Head, Slot::Eyes, Slot::Neck, Slot::Body, Slot::Back, Slot::Feet];
+
+    /// 数据文件里的名字。
+    pub const fn key(self) -> &'static str {
+        match self {
+            Slot::Head => "head",
+            Slot::Eyes => "eyes",
+            Slot::Neck => "neck",
+            Slot::Body => "body",
+            Slot::Back => "back",
+            Slot::Feet => "feet",
+        }
+    }
+    /// 一件服装最多占多少个形状。脚部是每只脚的数量。
+    pub const fn budget(self) -> usize {
+        match self {
+            Slot::Head | Slot::Neck => 16,
+            Slot::Eyes => 18,
+            Slot::Body => 10,
+            Slot::Back => 14,
+            Slot::Feet => 4,
+        }
+    }
+}
+
+/// 一件服装，来自一个数据文件。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Garment {
+    pub id: String,
+    pub name: String,
+    pub slot: Slot,
+    /// 默认颜色：主色，以及可能有的辅色。
+    pub colors: Vec<Rgb>,
+    pub shapes: Vec<Shape>,
+}
+
+/// 圆环朝哪边。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Facing {
+    /// 平放，像帽檐和项圈。
+    Up,
+    /// 竖着朝前，像镜框。
+    Front,
+}
+
+/// 可以直接染色的身体部位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limb {
+    Torso,
+    Neck,
+    UpperArm,
+    Forearm,
+    Thigh,
+    Shin,
+}
+
+/// 服装的一部分。点的三个数是前、左、上；`color` 从 0 数起。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Capsule {
+        from: [f32; 3],
+        to: [f32; 3],
+        radii: [f32; 2],
+        /// 两端左右飘动的幅度。
+        sway: [f32; 2],
+        /// 与相邻形状融合得多圆滑。
+        blend: f32,
+        mirror: bool,
+        color: usize,
+    },
+    Ring {
+        at: [f32; 3],
+        /// 前后（竖着时为上下）和左右的半径。
+        size: [f32; 2],
+        thickness: f32,
+        segments: usize,
+        facing: Facing,
+        mirror: bool,
+        color: usize,
+    },
+    /// 直接给身体染色，不占形状数量。
+    Paint {
+        on: Limb,
+        /// 从哪里染到哪里，0 是靠近臀部或肩膀的一端，1 是另一端。
+        from: f32,
+        to: f32,
+        /// 辅色条纹的条数，0 为没有。
+        stripes: f32,
+        color: usize,
+    },
+}
+
+impl Shape {
+    /// 要占多少个形状。
+    pub fn cost(&self) -> usize {
+        match *self {
+            Shape::Capsule { mirror, .. } => 1 + mirror as usize,
+            Shape::Ring { segments, mirror, .. } => segments * (1 + mirror as usize),
+            Shape::Paint { .. } => 0,
+        }
+    }
+}
+
+const SCHEMA_VERSION: u64 = 1;
+
+impl Garment {
+    /// 读取一件服装。`file` 只用于错误信息。
+    pub fn parse(file: &str, json: &[u8]) -> Result<Garment, LoadError> {
+        let value = reader::document(file, json, SCHEMA_VERSION)?;
+        reader::read(file, &value, |o| {
+            let slot = o.choice("slot", &Slot::ALL.map(|s| (s.key(), s)));
+            let colors = o.colors("colors", 1, 2);
+            let count = colors.len();
+            let shapes = o.list("shapes", |o| shape(o, slot, count));
+            let cost: usize = shapes.iter().map(Shape::cost).sum();
+            if cost > slot.budget() {
+                o.problem(
+                    "shapes",
+                    format!(
+                        "共占 {cost} 个形状，{} 部位最多 {} 个（圆环按 segments 计，mirror 算两份）",
+                        slot.key(),
+                        slot.budget()
+                    ),
+                );
+            }
+            let mut painted: Vec<Limb> = Vec::new();
+            for s in &shapes {
+                if let Shape::Paint { on, .. } = s {
+                    if painted.contains(on) {
+                        o.problem("shapes", "里同一个身体部位只能染一次");
+                    }
+                    painted.push(*on);
+                }
+            }
+            Garment { id: o.text("id"), name: o.text("name"), slot, colors, shapes }
+        })
+    }
+}
+
+fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
+    const FAR: f32 = 60.0;
+    let color = o.num("color", 1.0, 2.0);
+    let color = if color == 1.0 || color == 2.0 { color as usize } else { 0 };
+    if color == 0 {
+        o.problem("color", "应为 1（主色）或 2（辅色）");
+    } else if color > colors.max(1) {
+        o.problem("color", "用了辅色，但 colors 里只有一种颜色");
+    }
+    let color = color.saturating_sub(1);
+    match o.choice("type", &[("capsule", 0), ("ring", 1), ("paint", 2)]) {
+        0 => Shape::Capsule {
+            from: o.nums("from", -FAR, FAR),
+            to: o.nums("to", -FAR, FAR),
+            radii: o.nums("radii", 0.3, 20.0),
+            sway: o.nums_or("sway", -10.0, 10.0, [0.0; 2]),
+            blend: o.num_or("blend", 0.0, 10.0, 0.0),
+            mirror: o.flag("mirror"),
+            color,
+        },
+        1 => {
+            let segments = o.num_or("segments", 4.0, 12.0, 10.0);
+            if segments.fract() != 0.0 {
+                o.problem("segments", "应为整数");
+            }
+            Shape::Ring {
+                at: o.nums("at", -FAR, FAR),
+                size: o.nums("size", 0.1, 30.0),
+                thickness: o.num("thickness", 0.3, 10.0),
+                segments: segments as usize,
+                facing: o.choice_or("facing", &[("up", Facing::Up), ("front", Facing::Front)]),
+                mirror: o.flag("mirror"),
+                color,
+            }
+        }
+        _ => {
+            if !matches!(slot, Slot::Body | Slot::Feet) {
+                o.problem("type", "为 paint 时，slot 只能是 body 或 feet");
+            }
+            let (from, to) = (o.num("from", 0.0, 1.0), o.num("to", 0.0, 1.0));
+            if from >= to {
+                o.problem("from", "应小于 to");
+            }
+            let stripes = o.num_or("stripes", 0.0, 12.0, 0.0);
+            if stripes > 0.0 && colors < 2 {
+                o.problem("stripes", "要用辅色，但 colors 里只有一种颜色");
+            }
+            let on = o.choice(
+                "on",
+                &[
+                    ("torso", Limb::Torso),
+                    ("neck", Limb::Neck),
+                    ("upper_arm", Limb::UpperArm),
+                    ("forearm", Limb::Forearm),
+                    ("thigh", Limb::Thigh),
+                    ("shin", Limb::Shin),
+                ],
+            );
+            Shape::Paint { on, from, to, stripes, color }
+        }
+    }
+}
+
+/// 可以穿的全部服装。
+#[derive(Clone, Debug, Default)]
+pub struct Wardrobe {
+    items: Vec<Garment>,
+}
+
+impl Wardrobe {
+    /// 内置服装，按文件名排序。
+    pub fn builtin() -> &'static Wardrobe {
+        static ALL: OnceLock<Wardrobe> = OnceLock::new();
+        ALL.get_or_init(|| {
+            let mut w = Wardrobe::default();
+            for (file, json) in files::FILES {
+                let read = Garment::parse(file, json).and_then(|g| w.add(file, g));
+                read.unwrap_or_else(|e| panic!("{e}")); // 内置文件由测试保证正确
+            }
+            w
+        })
+    }
+    /// 加上一个目录里的全部服装文件。坏文件只报告，不影响其他服装。
+    pub fn load_dir(&mut self, dir: &Path) -> std::io::Result<Vec<LoadError>> {
+        let mut bad = Vec::new();
+        for (file, json) in reader::json_files(dir)? {
+            if let Err(e) = json.and_then(|b| Garment::parse(&file, &b)).and_then(|g| self.add(&file, g)) {
+                bad.push(e);
+            }
+        }
+        Ok(bad)
+    }
+    fn add(&mut self, file: &str, g: Garment) -> Result<(), LoadError> {
+        if self.get(&g.id).is_some() {
+            return Err(LoadError::one(file, format!("id \"{}\" 与另一件服装重复", g.id)));
+        }
+        self.items.push(g);
+        Ok(())
+    }
+    pub fn items(&self) -> &[Garment] {
+        &self.items
+    }
+    pub fn get(&self, id: &str) -> Option<&Garment> {
+        self.items.iter().find(|g| g.id == id)
+    }
+    /// 能穿在某个部位的服装。
+    pub fn in_slot(&self, slot: Slot) -> impl Iterator<Item = &Garment> {
+        self.items.iter().filter(move |g| g.slot == slot)
+    }
+}
+
+/// 身上的一件服装。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Worn {
+    /// 服装的 `id`。
+    pub item: String,
+    /// 改过的颜色，依次为主色、辅色。没写的用服装自己的颜色。
+    pub colors: Vec<Rgb>,
+}
+impl Worn {
+    pub fn new(item: impl Into<String>) -> Self {
+        Worn { item: item.into(), colors: Vec::new() }
+    }
+}
+
+/// 一套搭配：每个部位穿什么。与角色无关，可以换到别的角色身上。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outfit([Option<Worn>; 6]);
+
+impl Outfit {
+    pub fn get(&self, slot: Slot) -> Option<&Worn> {
+        self.0[slot as usize].as_ref()
+    }
+    /// 穿上或脱下（`None`）。
+    pub fn set(&mut self, slot: Slot, worn: Option<Worn>) {
+        self.0[slot as usize] = worn;
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+
+    /// 随机搭配。同样的种子和衣柜得到同样的结果；至少会穿一件。
+    pub fn random(wardrobe: &Wardrobe, seed: u64) -> Outfit {
+        const PALETTE: [u32; 14] = [
+            0xD8392F, 0xF08C2E, 0xF2C53D, 0x5FAE57, 0x2F8F83, 0x3E8EDE, 0x2F4B8F, 0x8A5CC2, 0xEE7FA8, 0xF6B8BE,
+            0x8A5A3A, 0xFBFAF5, 0x8E99A3, 0x2B2D33,
+        ];
+        let mut rng = Rng::new(seed);
+        let mut pick = |n: usize| (rng.range(0.0, n as f64) as usize).min(n - 1);
+        let mut out = Outfit::default();
+        let slots = Slot::ALL.map(|s| (s, wardrobe.in_slot(s).collect::<Vec<_>>()));
+        let filled: Vec<_> = slots.iter().filter(|s| !s.1.is_empty()).collect();
+        if filled.is_empty() {
+            return out;
+        }
+        let always = pick(filled.len());
+        for (i, (slot, items)) in filled.into_iter().enumerate() {
+            if pick(10) >= 7 && i != always {
+                continue;
+            }
+            let item = items[pick(items.len())];
+            // 辅色从剩下的颜色里选，不会与主色相同
+            let first = pick(PALETTE.len());
+            let second = (first + 1 + pick(PALETTE.len() - 1)) % PALETTE.len();
+            let colors = [first, second].iter().take(item.colors.len()).map(|&c| reader::rgb(PALETTE[c])).collect();
+            out.set(*slot, Some(Worn { item: item.id.clone(), colors }));
+        }
+        out
+    }
+
+    /// 读取 [`Outfit::to_json`] 写出的内容。`file` 只用于错误信息。
+    pub fn parse(file: &str, json: &[u8]) -> Result<Outfit, LoadError> {
+        let value = reader::document(file, json, SCHEMA_VERSION)?;
+        reader::read(file, &value, Outfit::read)
+    }
+    pub(crate) fn read(o: &Obj) -> Outfit {
+        Outfit(
+            Slot::ALL.map(|s| {
+                o.maybe_group(s.key(), |o| Worn { item: o.text("item"), colors: o.colors_or_none("colors", 2) })
+            }),
+        )
+    }
+    pub(crate) fn slots_json(&self) -> Map<String, Value> {
+        let mut m = Map::new();
+        for s in Slot::ALL {
+            let Some(w) = self.get(s) else { continue };
+            let mut v = json!({ "item": w.item });
+            if !w.colors.is_empty() {
+                v["colors"] = w.colors.iter().map(|c| reader::hex(*c)).collect();
+            }
+            m.insert(s.key().into(), v);
+        }
+        m
+    }
+    pub fn to_json(&self) -> Value {
+        let mut m = self.slots_json();
+        m.insert("schema_version".into(), SCHEMA_VERSION.into());
+        Value::Object(m)
+    }
+
+    /// 找出每个部位要穿的服装和颜色。衣柜里没有的、部位不对的不穿，并说明原因。
+    pub(crate) fn dress<'a>(&self, wardrobe: &'a Wardrobe) -> (Vec<(&'a Garment, [Rgb; 2])>, Vec<String>) {
+        let (mut on, mut problems) = (Vec::new(), Vec::new());
+        for slot in Slot::ALL {
+            let Some(w) = self.get(slot) else { continue };
+            match wardrobe.get(&w.item) {
+                None => problems.push(format!("没有叫 \"{}\" 的服装", w.item)),
+                Some(g) if g.slot != slot => {
+                    problems.push(format!("\"{}\" 应穿在 {}，不能穿在 {}", w.item, g.slot.key(), slot.key()))
+                }
+                Some(g) => {
+                    let color = |i: usize| w.colors.get(i).or(g.colors.get(i)).copied();
+                    let first = color(0).unwrap_or_default();
+                    on.push((g, [first, color(1).unwrap_or(first)]));
+                }
+            }
+        }
+        (on, problems)
+    }
+}

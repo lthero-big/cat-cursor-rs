@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "overalls",
+  "name": "背带裤",
+  "slot": "body",
+  "colors": ["3F6FA8", "F2C53D"],
+  "shapes": [
+    { "type": "paint", "on": "torso", "from": 0, "to": 0.6, "color": 1 },
+    { "type": "paint", "on": "thigh", "from": 0, "to": 1, "color": 1 },
+    { "type": "paint", "on": "shin", "from": 0, "to": 0.5, "color": 1 },
+    { "type": "capsule", "from": [0, 6, -1.2], "to": [12, 7, -1.2], "radii": [2, 2], "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [12, 7, -1.2], "to": [23, 6, -9], "radii": [2, 2], "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [1.5, 6.2, 0.8], "to": [1.5, 6.2, 0.9], "radii": [2, 2], "mirror": true, "color": 2 }
+  ]
+}

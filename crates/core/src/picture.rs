@@ -4,6 +4,8 @@ use crate::{math::PI, Act, State, ORIGIN};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureSpec {
+    /// 图片的文件名。
+    pub file: String,
     /// 图片文件的内容（PNG）。
     pub png: Vec<u8>,
     pub placement: Placement,
@@ -94,6 +96,11 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
         Act::Loading => {
             rot = sin(time * 3.0) * 0.15;
             (1.0, 1.0)
+        }
+        Act::Play => {
+            rot = left * 0.08 + sin(time * 8.0) * 0.1;
+            y = sin(time * 4.0).abs() * 7.0;
+            tall(1.0 + sin(time * 8.0) * 0.05)
         }
         Act::Idle | Act::Sit => tall(1.0 + sin(time * 2.4) * 0.025),
     };

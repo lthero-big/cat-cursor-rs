@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "sweater",
+  "name": "毛衣",
+  "slot": "body",
+  "colors": ["5FAE57", "FBE6C8"],
+  "shapes": [
+    { "type": "paint", "on": "torso", "from": 0.1, "to": 1, "color": 1 },
+    { "type": "paint", "on": "neck", "from": 0, "to": 0.45, "color": 2 },
+    { "type": "paint", "on": "upper_arm", "from": 0, "to": 1, "color": 1 },
+    { "type": "paint", "on": "forearm", "from": 0, "to": 0.4, "color": 2 }
+  ]
+}

@@ -10,21 +10,25 @@ mod act;
 mod character;
 mod follower;
 pub mod math;
+mod outfit;
 mod picture;
 mod puppet;
 pub mod quadruped;
 mod reader;
 mod rng;
 mod state;
+mod toy;
 
 pub use act::Act;
 pub use character::{builtins, load_dir, Anchor, Character, Look};
 pub use follower::{Follower, MouseSample};
+pub use outfit::{Facing, Garment, Limb, Outfit, Shape, Slot, Wardrobe, Worn};
 pub use picture::{PictureFrame, PictureSpec, Placement};
 pub use puppet::{Body, Drawing, Puppet};
 pub use reader::LoadError;
 pub use rng::Rng;
 pub use state::State;
+pub use toy::{Plaything, Toy, ToySpot};
 
 /// 角色画布的大小，单位与骨骼相同。
 pub const CANVAS: (f32, f32) = (240.0, 220.0);

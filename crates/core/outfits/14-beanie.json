@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "beanie",
+  "name": "毛线帽",
+  "slot": "head",
+  "colors": ["2F8F83", "F2C53D"],
+  "shapes": [
+    { "type": "ring", "at": [-1, 0, 15], "size": [12, 13], "thickness": 3.8, "color": 2 },
+    { "type": "capsule", "from": [-1, 0, 17], "to": [-2, 0, 22], "radii": [12.5, 9.5], "color": 1 },
+    { "type": "capsule", "from": [-3, 0, 34], "to": [-3, 0, 34.2], "radii": [5, 5], "color": 2 }
+  ]
+}

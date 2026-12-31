@@ -13,5 +13,5 @@
   "nose": { "reach": 0.97, "drop": 0.26, "width": 0.085, "height": 0.06, "color": "ED808C" },
   "tail": { "shape": "long", "length": 1, "fluff": 1 },
   "outline": { "color": "D9DCE3", "width": 1 },
-  "accessory": { "kind": "bow", "color": "D8392F" }
+  "outfit": { "neck": { "item": "bow", "colors": ["D8392F"] } }
 }
