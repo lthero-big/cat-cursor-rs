@@ -1,0 +1,147 @@
+use cat_core::*;
+use serde_json::{json, Value};
+
+const FOX: &str = include_str!("../characters/07-fox.json");
+const FROG: &str = include_str!("../characters/12-frog.json");
+
+fn load(json: &str) -> Result<Character, String> {
+    Character::parse("test.json", json.as_bytes(), |_| Err("没有这个文件".into())).map_err(|e| e.to_string())
+}
+/// 改动狐狸文件后读取，返回错误文字。
+fn broken(change: impl FnOnce(&mut Value)) -> String {
+    let mut v: Value = serde_json::from_str(FOX).unwrap();
+    change(&mut v);
+    load(&v.to_string()).expect_err("应当报错")
+}
+
+#[test]
+fn builtins_load() {
+    let all = builtins();
+    let ids: Vec<_> = all.iter().map(|c| c.id.as_str()).collect();
+    let upstream = [
+        "midnight",
+        "marmalade",
+        "tuxedo",
+        "calico",
+        "siamese",
+        "smoke",
+        "fox",
+        "bunny",
+        "bear",
+        "puppy",
+        "santa",
+        "frog",
+    ];
+    assert_eq!(ids[..12], upstream);
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len(), "id 重复");
+}
+
+#[test]
+fn folder_and_builtins_agree() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("characters");
+    let (good, bad) = load_dir(&dir).unwrap();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(good, builtins());
+}
+
+#[test]
+fn errors_name_the_field_and_what_is_expected() {
+    let cases: [(String, &[&str]); 12] = [
+        (broken(|v| drop(v.as_object_mut().unwrap().remove("name"))), &["name 缺少这个字段"]),
+        (broken(|v| drop(v["ears"].as_object_mut().unwrap().remove("size"))), &["ears.size 缺少这个字段"]),
+        (broken(|v| drop(v.as_object_mut().unwrap().remove("tail"))), &["tail 缺少这个字段"]),
+        (broken(|v| v["ears"]["size"] = json!("big")), &["ears.size", "0.2 到 2", "\"big\""]),
+        (broken(|v| v["body"]["chub"] = json!(99)), &["body.chub", "0.5 到 2", "99"]),
+        (broken(|v| v["ears"]["shape"] = json!("square")), &["ears.shape", "pointed、long、round、floppy"]),
+        (broken(|v| v["coat"]["fur"] = json!("#E2642B")), &["coat.fur", "六位颜色"]),
+        (broken(|v| v["eyes"] = json!(3)), &["eyes 应为一组字段"]),
+        (broken(|v| v["ears"]["colour"] = json!("000000")), &["ears.colour 是不认识的字段"]),
+        (broken(|v| v["kind"] = json!("biped")), &["kind", "quadruped、picture", "biped"]),
+        (broken(|v| v["schema_version"] = json!(2)), &["schema_version 应为 1，实际是 2"]),
+        (broken(|v| drop(v.as_object_mut().unwrap().remove("schema_version"))), &["schema_version 缺少"]),
+    ];
+    for (error, wants) in cases {
+        for want in wants {
+            assert!(error.contains(want), "“{error}”里没有“{want}”");
+        }
+        assert!(error.contains("test.json"));
+    }
+}
+
+#[test]
+fn reports_every_problem_at_once_without_noise() {
+    let e = broken(|v| {
+        v["ears"]["size"] = json!(-1);
+        v["name"] = json!("");
+        v.as_object_mut().unwrap().remove("eyes");
+    });
+    assert_eq!(e.matches('；').count(), 2, "{e}");
+}
+
+#[test]
+fn garbage_never_panics() {
+    for text in ["", "{", "[]", "null", "\"x\"", "{\"schema_version\":1}", "{\"schema_version\":\"1\"}", "\u{0}"] {
+        assert!(load(text).is_err(), "{text:?}");
+    }
+    assert!(load("{\n  \"kind\": oops\n}").unwrap_err().contains("第 2 行"));
+    // 逐个截断和逐个换值
+    for i in 0..FOX.trim_end().len() {
+        assert!(load(&FOX[..i]).is_err());
+    }
+    let v: Value = serde_json::from_str(FOX).unwrap();
+    for key in v.as_object().unwrap().keys() {
+        for bad in [json!(null), json!([]), json!({}), json!(1e300), json!(true)] {
+            let mut w = v.clone();
+            w[key] = bad;
+            let _ = load(&w.to_string());
+        }
+    }
+}
+
+#[test]
+fn picture_problems_are_explained() {
+    assert!(load(FROG).unwrap_err().contains("picture.file 读不到图片 frog.png"));
+    let not_png = Character::parse("test.json", FROG.as_bytes(), |_| Ok(b"GIF89a".to_vec()));
+    assert!(not_png.unwrap_err().to_string().contains("应为 PNG 图片"));
+    assert!(load(&FROG.replace("frog.png", "../frog.png")).unwrap_err().contains("只能写文件名"));
+}
+
+#[test]
+fn a_file_saved_by_notepad_opens() {
+    assert_eq!(load(&format!("\u{feff}{FOX}")).unwrap().id, "fox");
+}
+
+#[test]
+fn a_new_animal_only_needs_a_file() {
+    let dir = std::env::temp_dir().join(format!("cat-core-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tiger = FOX.replace("\"fox\"", "\"tiger\"").replace("tuxedo", "tabby").replace("pointed", "round");
+    std::fs::write(dir.join("a.json"), &tiger).unwrap();
+    std::fs::write(dir.join("b.json"), "{").unwrap();
+    std::fs::write(dir.join("c.json"), &tiger).unwrap();
+    let (good, bad) = load_dir(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(good.len(), 1);
+    assert_eq!(good[0].id, "tiger");
+    assert_eq!(bad.len(), 2, "坏文件和重复的 id 都要报告：{bad:?}");
+}
+
+/// 落脚点和大小由角色决定：同一个指针，角色站的位置不同。
+#[test]
+fn anchor_moves_where_it_stands() {
+    let stand = |anchor| {
+        let mut f = Follower::new(anchor, 1);
+        f.jump(math::p2(0.0, 0.0));
+        for _ in 0..240 {
+            f.step(1.0 / 60.0, &MouseSample::default(), &mut ());
+        }
+        (f.pos.x, f.pos.y)
+    };
+    let (x, y) = stand(Anchor { reach: 0.0, scale: 1.0 });
+    assert!(x.abs() < 0.1 && (y - 1.0).abs() < 0.1, "reach 为 0 时脚就在指针下：{x} {y}");
+    let (near, far) = (stand(Anchor { reach: 33.0, scale: 1.0 }).0, stand(Anchor { reach: 33.0, scale: 2.0 }).0);
+    assert!((far / near - 2.0).abs() < 0.01);
+}

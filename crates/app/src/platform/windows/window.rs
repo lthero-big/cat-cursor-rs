@@ -1,0 +1,150 @@
+//! 透明、置顶、点击穿透、不抢焦点、不进任务栏的窗口；同时负责接收鼠标输入和快捷键。
+use super::Result;
+use crate::options::Display;
+use std::cell::Cell;
+use std::ffi::c_void;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+};
+use windows::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
+    RID_INPUT, RIM_TYPEMOUSE,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub const CLASS: PCWSTR = w!("CatCursorRsOverlay");
+
+/// 窗口过程收到、等待主循环处理的消息。
+#[derive(Clone, Copy, Default)]
+pub struct Inbox {
+    /// 物理按键新按下的次数：左、右、中。
+    pub clicks: [u32; 3],
+    pub scroll: f64,
+    pub toggles: u32,
+    pub settings_changed: bool,
+    pub quit: bool,
+}
+
+thread_local! {
+    pub static INBOX: Cell<Inbox> = const { Cell::new(Inbox { clicks: [0; 3], scroll: 0.0, toggles: 0, settings_changed: false, quit: false }) };
+}
+
+fn note(change: impl FnOnce(&mut Inbox)) {
+    let mut inbox = INBOX.get();
+    change(&mut inbox);
+    INBOX.set(inbox);
+}
+
+pub struct Overlay {
+    pub hwnd: HWND,
+}
+
+impl Overlay {
+    /// 创建窗口，但不显示。
+    pub fn new(display: Display, (width, height): (u32, u32)) -> Result<Self> {
+        let mut style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if display == Display::Wgpu {
+            // 画面由 DirectComposition 提供，不要系统再准备一张不透明的底图。
+            style |= WS_EX_NOREDIRECTIONBITMAP;
+        }
+        unsafe {
+            let instance = GetModuleHandleW(None)?.into();
+            let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: CLASS, ..Default::default() };
+            if RegisterClassW(&class) == 0 {
+                return Err(windows::core::Error::from_thread().into());
+            }
+            let hwnd = CreateWindowExW(
+                style, CLASS, w!("Cat Cursor"), WS_POPUP, 0, 0, width as i32, height as i32, None, None, Some(instance), None,
+            )?;
+            let overlay = Self { hwnd };
+            if display == Display::Wgpu {
+                // 分层窗口在设置透明度之前不会显示。贴图方式由 UpdateLayeredWindow 设置，两者不能混用。
+                SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+            }
+            Ok(overlay)
+        }
+    }
+
+    pub fn show(&self, on: bool) {
+        let _ = unsafe { ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+    }
+
+    pub fn raise(&self) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+    }
+
+    pub fn place(&self, at: POINT, (width, height): (u32, u32)) -> Result<()> {
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW;
+        Ok(unsafe { SetWindowPos(self.hwnd, None, at.x, at.y, width as i32, height as i32, flags) }?)
+    }
+
+    /// 在后台接收鼠标输入。只注册鼠标（用途页 1、用途 2），不注册键盘。
+    pub fn listen(&self) -> Result<()> {
+        let mouse = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK, hwndTarget: self.hwnd };
+        Ok(unsafe { RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32) }?)
+    }
+
+    pub fn register_hotkey(&self) -> Result<()> {
+        let keys = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+        Ok(unsafe { RegisterHotKey(Some(self.hwnd), 1, keys, u32::from(b'C')) }?)
+    }
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_INPUT => read_mouse(lparam),
+        WM_HOTKEY => note(|i| i.toggles += 1),
+        WM_SETTINGCHANGE | WM_THEMECHANGED => note(|i| i.settings_changed = true),
+        WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
+        // 大小由主循环按猫所在的屏幕计算，不用系统建议的大小。
+        WM_DPICHANGED => return LRESULT(0),
+        WM_CLOSE => {
+            note(|i| i.quit = true);
+            return LRESULT(0);
+        }
+        // 注销或关机：这条消息返回后进程随时会被结束，所以立即恢复。
+        WM_ENDSESSION if wparam.0 != 0 => {
+            super::pointer::restore();
+            note(|i| i.quit = true);
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+fn read_mouse(lparam: LPARAM) {
+    let mut raw = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    let read = unsafe {
+        GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut c_void),
+            RID_INPUT,
+            Some((&raw mut raw).cast()),
+            &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        )
+    };
+    if read == u32::MAX || read == 0 || raw.header.dwType != RIM_TYPEMOUSE.0 {
+        return;
+    }
+    let buttons = unsafe { raw.data.mouse.Anonymous.Anonymous };
+    let has = |flag: u32| u32::from(buttons.usButtonFlags) & flag != 0;
+    note(|i| {
+        for (count, flag) in i.clicks.iter_mut().zip([RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN]) {
+            *count += u32::from(has(flag));
+        }
+        if has(RI_MOUSE_WHEEL) {
+            i.scroll += f64::from(buttons.usButtonData as i16) / f64::from(WHEEL_DELTA);
+        }
+    });
+}

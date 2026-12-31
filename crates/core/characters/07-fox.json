@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "fox",
+  "name": "Fox",
+  "word": "YIP!",
+  "accent": "E5B437",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1, "head": 1 },
+  "coat": { "pattern": "tuxedo", "fur": "E2642B", "fur2": "FFF6EA", "socks": "3A2019" },
+  "eyes": { "color": "2A1712", "pupil": "1A0E0A", "pupil_size": 0.9, "size": 0.85 },
+  "ears": { "shape": "pointed", "size": 1.05, "inner": "3A2019" },
+  "muzzle": { "base_radius": 10, "length": 23, "tip_radius": 3.2, "drop": 7, "blend": 5 },
+  "nose": { "reach": 1.34, "drop": 0.24, "width": 0.15, "height": 0.11, "color": "1A1212" },
+  "tail": { "shape": "long", "length": 1.05, "fluff": 2.6 },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}
