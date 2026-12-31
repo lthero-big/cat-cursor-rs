@@ -152,7 +152,15 @@ impl Shot {
             BitBlt(dc, 0, 0, width, height, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT).unwrap();
             ReleaseDC(None, screen);
         });
-        let shot = Self { width: width as usize, height: height as usize, data };
+        let mut shot = Self { width: width as usize, height: height as usize, data };
+        // 小猫的窗口比小猫大，可能有一截在屏幕外面。那里截到的是黑色，不能当成小猫
+        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        for (i, p) in (0..).zip(&mut shot.data) {
+            let (x, y) = (r.left + i % width, r.top + i / width);
+            if x < 0 || y < 0 || x >= screen.0 || y >= screen.1 {
+                *p = [255; 4];
+            }
+        }
         shot.save(name);
         shot
     }
@@ -169,13 +177,13 @@ impl Shot {
     fn dark(&self) -> usize {
         self.count(|p| p[0] < 60 && p[1] < 60 && p[2] < 60)
     }
-    /// 白底上有一只黑猫，且四角透明、没有黑框。
+    /// 白底上有一只默认大小的黑猫，且四角透明、没有黑框。窗口可能比小猫大很多，所以不按面积的比例算。
     fn assert_cat(&self, when: &str) {
         let dark = self.dark();
         let white = self.count(|p| p[0] > 250 && p[1] > 250 && p[2] > 250);
         let area = self.data.len();
-        assert!(dark > area / 55, "{when}：看不到猫，深色像素 {dark}/{area}");
-        assert!(white > area / 2, "{when}：背景不透明，白色像素 {white}/{area}");
+        assert!(dark > 500, "{when}：看不到猫，深色像素 {dark}/{area}");
+        assert!(area - white < 13_750, "{when}：背景不透明，白色像素 {white}/{area}");
         let (w, h) = (self.width, self.height);
         for i in [0, w - 1, w * (h - 1), w * h - 1] {
             assert!(self.data[i][..3].iter().all(|c| *c > 250), "{when}：角落不透明 {:?}", self.data[i]);
@@ -252,9 +260,15 @@ fn test_dir() -> std::path::PathBuf {
 }
 
 /// 启动 30 秒后会自动检查更新，测试时关掉，避免访问外网。
-fn turn_off_auto_update() {
+/// 也不自动打开设置窗口，以免挡住其他检查；这一项由 `opens_settings_on_start` 单独检查。
+fn quiet_settings() {
     let mut store = cat_settings::Store::open(test_dir().join("DeskPaw")).unwrap();
-    store.update(|s| s.auto_update = false).unwrap();
+    store
+        .update(|s| {
+            s.auto_update = false;
+            s.open_settings_on_start = false;
+        })
+        .unwrap();
     store.flush().unwrap();
 }
 
@@ -353,6 +367,7 @@ fn plays_back_and_logs(own: &[[u8; 4]]) {
     let mut child = exe(&["--perf-log", file.to_str().unwrap(), "--playback", "ci"]);
     wait_for("播放结束", 60, || {
         assert!(arrow() == own, "播放时替换了系统箭头");
+        assert!(studio().is_none(), "播放时打开了设置窗口");
         child.try_wait().unwrap().is_some()
     });
     assert!(child.wait().unwrap().success());
@@ -554,6 +569,7 @@ fn resizes_smoothly(display: &str, own: &[[u8; 4]]) {
             s.naps = false;
             s.bat_cursor = false;
             s.idle_moves = false;
+            s.open_settings_on_start = false;
             s.size = 36.;
         })
         .unwrap();
@@ -660,6 +676,85 @@ fn resizes_smoothly(display: &str, own: &[[u8; 4]]) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 手动打开时带出设置窗口；再次打开只是把它叫出来；可以在设置里关掉。
+fn opens_settings_on_start(own: &[[u8; 4]]) {
+    let root = std::env::temp_dir().join(format!("deskpaw-open-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("DeskPaw")).unwrap();
+    // 旧设置文件里没有这个开关，按打开处理
+    std::fs::write(root.join("DeskPaw").join("settings.json"), r#"{"autoUpdate": false}"#).unwrap();
+    let start = |args: &[&str]| {
+        let child = exe_in(&root, args);
+        wait_for("程序启动", 30, || overlay().is_some() && arrow() != own);
+        child
+    };
+    // 与再次双击程序相同：新进程自己退出，原来的继续运行
+    let open_again = |child: &mut Child| {
+        let mut second = exe_in(&root, &[]);
+        wait_for("第二个进程退出", 10, || second.try_wait().unwrap().is_some());
+        assert!(second.wait().unwrap().success());
+        assert_running(child);
+        assert_eq!((overlays(), copies()), (1, 2), "应只有原来的小猫和它的守护进程");
+    };
+    let close = |child: &mut Child| {
+        click_studio(922, 34);
+        wait_for("设置窗口关闭", 10, || studio().is_none());
+        assert_running(child);
+    };
+
+    let mut child = start(&[]);
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    let log = log_of(&child);
+    assert!(log.find("已启动").unwrap() < log.find("设置窗口：").unwrap(), "设置窗口抢在小猫前面：\n{log}");
+    studio_shown(&mut child, "open-on-start");
+    close(&mut child);
+    assert_follows(&mut child);
+
+    // 窗口关着：重新打开。窗口开着但最小化了：恢复，不另开一个
+    open_again(&mut child);
+    wait_log(&mut child, "设置窗口：已显示", 2);
+    studio_shown(&mut child, "open-again");
+    let _ = unsafe { ShowWindow(studio().unwrap(), SW_MINIMIZE) };
+    wait_for("设置窗口最小化", 10, || unsafe { IsIconic(studio().unwrap()) }.as_bool());
+    open_again(&mut child);
+    wait_for("设置窗口恢复", 10, || !unsafe { IsIconic(studio().unwrap()) }.as_bool());
+    assert_eq!(log_of(&child).matches("设置窗口：已显示").count(), 2);
+
+    // 在设置页最下面关掉开关
+    let page = studio_shown(&mut child, "open-restored");
+    click_studio(592, 34);
+    wait_for("换到设置页", 60, || differs(&studio_page("open-settings"), &page) > 10);
+    let top = studio_page("open-settings");
+    let down = WPARAM(((-120 * 20i32) << 16) as u32 as usize);
+    unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
+    wait_for("滚到底部", 60, || differs(&studio_page("open-settings"), &top) > 2);
+    click_studio(890, 586);
+    pump(Duration::from_millis(500));
+    Shot::take(studio().unwrap(), "open-switched-off");
+    close(&mut child);
+    quit(child, own, "关掉开关后退出");
+    assert!(!cat_settings::Store::open(root.join("DeskPaw")).unwrap().settings().open_settings_on_start);
+
+    // 关掉后启动时不弹，再次打开仍会打开设置
+    let mut child = start(&[]);
+    pump(Duration::from_secs(3));
+    assert!(studio().is_none() && !log_of(&child).contains("设置窗口"), "关掉开关后仍然弹出设置");
+    open_again(&mut child);
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    quit(child, own, "开着设置窗口时退出");
+
+    // 开关打开，但不是手动打开的
+    let mut store = cat_settings::Store::open(root.join("DeskPaw")).unwrap();
+    store.update(|s| s.open_settings_on_start = true).unwrap();
+    store.flush().unwrap();
+    drop(store);
+    let child = start(&["--background"]);
+    pump(Duration::from_secs(3));
+    assert!(studio().is_none() && !log_of(&child).contains("设置窗口"), "后台启动时弹出了设置");
+    quit(child, own, "后台启动后退出");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// 人为制造故障，见 `platform/windows/fault.rs`。
 fn launch_with_fault(fault: &str, own: &[[u8; 4]]) -> Child {
     std::env::set_var("DESKPAW_FAULT", fault);
@@ -736,6 +831,7 @@ fn migrates_legacy_settings_on_desktop(own: &[[u8; 4]]) {
         store
             .update(|s| {
                 s.auto_update = false;
+                s.open_settings_on_start = false;
                 s.selected = "marmalade".into();
                 s.size = 96.;
                 s.outfits.insert(
@@ -922,6 +1018,8 @@ fn upgrades_when_the_balloon_is_clicked(trial: &Path, site: &Path, own: &[[u8; 4
     wait_for("旧版启动", 30, || overlay().is_some() && arrow() != own);
     wait_for("自动检查并下载", 60, || run.state("new.manifest").exists());
     assert!(run.is_old(), "重启之前不应替换");
+    // 手动打开的旧版带着设置窗口，换新版时要一起关掉，新版也不再弹
+    wait_for("旧版打开设置窗口", 60, || studio().is_some());
     assert!(old.try_wait().unwrap().is_none(), "不应自己重启");
 
     // 相当于点了托盘弹出的提示。旧版确认新版本正常后才退出
@@ -945,6 +1043,7 @@ fn upgrades_when_the_balloon_is_clicked(trial: &Path, site: &Path, own: &[[u8; 4
     assert_eq!(most, 1, "同时出现了两只");
     assert!(restored, "重启期间没有恢复系统箭头");
     assert!(arrow() != own && overlays() == 1, "升级后没有正常显示");
+    assert!(studio().is_none(), "更新后的重启弹出了设置窗口，或旧版的没有关掉");
     wait_for("只剩新程序和它的守护进程", 5, || copies() == 2);
 
     let store = cat_settings::Store::open(&settings).unwrap();
@@ -965,6 +1064,8 @@ fn returns_to_the_old_version(trial: &Path, site: &Path, base_url: &str, kind: &
     wait_for(&format!("{kind}：换回旧版"), 90, || first.try_wait().unwrap().is_some());
     wait_for(&format!("{kind}：旧版重新启动"), 30, || overlays() == 1 && arrow() != own);
     assert!(run.is_old(), "{kind}：没有换回旧版\n{}", app_log());
+    pump(Duration::from_secs(3));
+    assert!(studio().is_none(), "{kind}：换回旧版后弹出了设置窗口");
     let state = std::fs::read_to_string(run.state("state.json")).unwrap();
     assert!(state.contains("0.9.0") && state.contains("\"pending\":null"), "{kind}：{state}");
     wait_for("只剩旧程序和它的守护进程", 5, || copies() == 2);
@@ -1025,7 +1126,7 @@ fn works_on_a_real_desktop() {
     let backdrop = Backdrop::new();
     pump(Duration::from_millis(300));
     assert!(unsafe { IsWindowVisible(backdrop.0) }.as_bool());
-    turn_off_auto_update();
+    quiet_settings();
 
     migrates_legacy_settings_on_desktop(&own);
     takes_over_from_legacy_instance(&own);
@@ -1036,6 +1137,7 @@ fn works_on_a_real_desktop() {
     for display in ["wgpu", "layered"] {
         resizes_smoothly(display, &own);
     }
+    opens_settings_on_start(&own);
     survives_faults(&own);
 
     // 新启动的程序接替旧的，且旧程序的守护进程不会撤掉新的圆点

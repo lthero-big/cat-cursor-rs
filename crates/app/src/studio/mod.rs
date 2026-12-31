@@ -89,6 +89,8 @@ pub enum Field {
     SleepWait,
     FallWait,
     Chase,
+    /// 启动时打开设置。
+    Startup,
 }
 /// 醒后追光标速度的慢、中、快三档。
 pub const LIMITS: [f64; 3] = [1200., 1600., 2400.];
@@ -143,6 +145,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Slide(Size) => s.size = (36. + 114. * value).round(),
         Slide(Opacity) => s.opacity = (30. + 70. * value).round() / 100.,
         Slide(Volume) if s.sounds => s.sound_volume = (5. + 95. * value).round() / 100.,
+        Toggle(Startup) => s.open_settings_on_start = !s.open_settings_on_start,
         Toggle(Bat) => s.bat_cursor = !s.bat_cursor,
         Toggle(IdleMoves) => s.idle_moves = !s.idle_moves,
         Step(Speed, d) => s.follow_speed = (s.follow_speed + d as f64).clamp(1., 120.),
@@ -415,6 +418,7 @@ mod tests {
             Step(Speed, 1),
             Toggle(Bat),
             Toggle(IdleMoves),
+            Toggle(Startup),
             Step(SleepWait, 1),
             Step(FallWait, -1),
             Limit(2),
@@ -441,6 +445,7 @@ mod tests {
             (s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor, s.idle_moves),
             (3., 1., 2400., false, false)
         );
+        assert!(!s.open_settings_on_start);
         assert_eq!(s.toy, Plaything::Mouse);
         assert_eq!(s.selected, "marmalade");
         assert_eq!(s.presets.len(), 1);
@@ -637,7 +642,7 @@ mod tests {
             ui.frame(0.6);
         }
         assert!(menus > 5);
-        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Slide(Volume)), "滚到底能看到最后一项");
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Startup)), "滚到底能看到最后一项");
         press(&mut ui, Toggle(Bat));
         press(&mut ui, Toggle(IdleMoves));
         press(&mut ui, Step(SleepWait, 1));
@@ -758,13 +763,15 @@ mod tests {
             assert!(ui.settings.show_dot);
             ui.wheel(10);
             shot(&mut ui, "11-sound");
-            click(&mut ui, 890, 540);
+            click(&mut ui, 890, 448);
             assert!(!ui.settings.sounds);
-            click(&mut ui, 790, 586);
+            click(&mut ui, 790, 494);
             assert_eq!(ui.settings.sound_volume, 0.5);
-            click(&mut ui, 890, 540);
-            click(&mut ui, 813, 586);
+            click(&mut ui, 890, 448);
+            click(&mut ui, 813, 494);
             assert_eq!(ui.settings.sound_volume, 1.);
+            click(&mut ui, 890, 586);
+            assert!(!ui.settings.open_settings_on_start);
             let mut ui = studio(z, "frog").unwrap();
             press(&mut ui, Page(1));
             shot(&mut ui, "12-picture");

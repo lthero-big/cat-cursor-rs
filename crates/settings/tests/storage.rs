@@ -270,6 +270,7 @@ fn motion_defaults_limits_and_reload() -> io::Result<()> {
         (old.sleep_wait, old.fall_wait, old.chase_limit, old.bat_cursor, old.idle_moves),
         (2.5, 1.5, 1600., true, true)
     );
+    assert!(old.open_settings_on_start);
     fs::write(dir.path().join("settings.json"), r#"{"sleepWait":9,"fallWait":-1,"chaseLimit":-3.5,"selected":"fox"}"#)?;
     {
         let mut store = Store::open(&dir)?;

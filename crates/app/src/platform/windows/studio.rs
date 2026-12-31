@@ -4,7 +4,7 @@ use crate::studio::{Action, Edit, Studio, NAME};
 use cat_render::Offscreen;
 use cat_settings::Settings;
 use std::{
-    sync::mpsc::{channel, Receiver, Sender},
+    sync::mpsc::{channel, Receiver, Sender, TryRecvError},
     time::{Duration, Instant},
 };
 use windows::{
@@ -67,7 +67,7 @@ impl Host {
     pub fn next(&mut self) -> Option<Edit> {
         match self.0.as_ref()?.events.try_recv() {
             Ok(e) => Some(e),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            Err(TryRecvError::Disconnected) => {
                 self.0 = None;
                 None
             }
@@ -191,13 +191,18 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
         loop {
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as u32 + 1;
             MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            for request in requests.try_iter() {
-                match request {
-                    Request::Focus => {
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
-                        let _ = SetForegroundWindow(hwnd);
-                    }
-                    Request::Sync(s) => ui.sync(s),
+            loop {
+                match requests.try_recv() {
+                    Err(TryRecvError::Empty) => break,
+                    // 小猫已经结束。更新后旧进程还要看护新版本一会儿，窗口不能留着
+                    Err(TryRecvError::Disconnected) => return Ok(()),
+                    Ok(request) => match request {
+                        Request::Focus => {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                            let _ = SetForegroundWindow(hwnd);
+                        }
+                        Request::Sync(s) => ui.sync(s),
+                    },
                 }
                 dirty = true;
             }

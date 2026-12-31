@@ -32,7 +32,7 @@ use usage::{Meter, Play};
 use window::{Overlay, INBOX};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, POINT, WAIT_ABANDONED, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, POINT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
@@ -44,9 +44,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetCursorPos, GetSystemMetrics, MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW,
-    TranslateMessage, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
-    SM_SWAPBUTTON, WM_QUIT,
+    AllowSetForegroundWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId,
+    MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW, SendMessageTimeoutW, TranslateMessage, MB_ICONWARNING,
+    MB_OK, MB_SETFOREGROUND, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SMTO_NORMAL, SM_SWAPBUTTON, WM_QUIT,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -81,11 +81,14 @@ enum Exit {
 pub fn run(command: Command) -> Result<()> {
     exe()?;
     match command {
-        Command::Run(options) => update::launch(options, update::Entry::Usual),
+        Command::Open if open_running()? => Ok(()),
+        Command::Open => update::launch(Options::default(), update::Entry::Manual),
+        Command::Run(options) => update::launch(options, update::Entry::Manual),
+        Command::Background(options) => update::launch(options, update::Entry::Background),
         Command::Updated(options) => update::launch(options, update::Entry::Updated),
         Command::RolledBack(options, version) => update::launch(options, update::Entry::RolledBack(version)),
-        // 测量时不检查更新，结果才可比
-        Command::Measure(options, perf) => start(options, Some(perf), &update::Entry::Usual).map(drop),
+        // 测量时不检查更新，也不打开设置窗口，结果才可比
+        Command::Measure(options, perf) => start(options, Some(perf), &update::Entry::Background).map(drop),
         Command::Quit => quit_running(),
         Command::Restore => {
             let quit = quit_running();
@@ -186,6 +189,37 @@ fn quit_running() -> Result<()> {
     Ok(())
 }
 
+/// 同一个程序已在运行时，请它打开设置窗口并返回 `true`。
+/// 没有在运行、是别的版本或者没有响应时返回 `false`，由新程序照常启动或接替。
+fn open_running() -> Result<bool> {
+    let message = window::open_message();
+    let deadline = Instant::now() + Duration::from_millis(TAKEOVER_MS.into());
+    loop {
+        // 旧名称的程序没有这个事件。正在退出的程序很快就会放开它
+        let Ok(event) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, QUIT) }) else { return Ok(false) };
+        drop(Handle(event));
+        let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
+        if left == 0 {
+            return Ok(false);
+        }
+        // 刚启动的程序可能还没有窗口，等一等
+        if let Ok(hwnd) = unsafe { FindWindowW(window::CLASS, None) } {
+            let mut answer = 0;
+            let sent = unsafe {
+                // 用户刚打开的是本进程，由它把“可以到最前面”转让给正在运行的程序
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let _ = AllowSetForegroundWindow(pid);
+                SendMessageTimeoutW(hwnd, message, WPARAM(0), LPARAM(0), SMTO_NORMAL, left, Some(&mut answer))
+            };
+            if sent.0 != 0 {
+                return Ok(answer as isize == window::OPENED);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn start(options: Options, perf: Option<Perf>, entry: &update::Entry) -> Result<Exit> {
     let quit = Handle(unsafe { CreateEventW(None, false, false, QUIT) }?);
     // 已有一个在运行：请它退出，由新的接替，这样切换显示方式时不用先手动关闭。
@@ -233,6 +267,10 @@ fn follow_mouse(
     let meter = perf.map(Meter::new);
     let origin = meter.as_ref().and_then(Meter::origin);
     let mut at = origin.or_else(cursor).unwrap_or_default();
+    // 播放内置操作时用的是临时设置，不让人改
+    if origin.is_none() {
+        window::OPEN.set(window::open_message());
+    }
     // 窗口按最大的角色准备，调大小和换屏幕时都不用重建。
     let mut largest = desktop::largest_scale();
     let overlay = Overlay::new(options.display, Frame::new(largest).size)?;
@@ -294,6 +332,10 @@ fn follow_mouse(
     log(&format!("已启动：{:?}，{}，跟随 {}/{}", options.display, gpu_name, options.follow, options.follow_dragging));
 
     let mut studio = studio::Host::default();
+    // 小猫的第一帧已经显示，这时再打开设置窗口。它在自己的线程里运行，打不开也不影响小猫。
+    if *entry == update::Entry::Manual && store.settings().open_settings_on_start {
+        studio.open(store.settings(), at, tray.icon());
+    }
     // 比显示部分后声明，所以先释放：写最后一段时显卡资源还在，占用才读得准。
     let mut meter = meter;
     if let Some(meter) = &mut meter {
