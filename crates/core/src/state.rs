@@ -6,6 +6,8 @@ use crate::{math::*, Act, Plaything, Rng, Toy, ToySpot};
 #[derive(Clone, Debug)]
 pub struct State {
     pub act: Act,
+    /// 轻碰光标的画布相对坐标、是否左爪、伸出比例。独立于点击动作。
+    pub bat: Option<(V2, bool, f32)>,
     /// 当前动作已进行的秒数。按住鼠标时，拍击会停在落爪的一刻。
     pub t: f32,
     /// 总时钟，用于呼吸这类不随动作重来的细节。
@@ -58,6 +60,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             act: Act::Idle,
+            bat: None,
             t: 0.0,
             time: 0.0,
             heading: -2.3,
@@ -135,6 +138,9 @@ impl State {
             return;
         }
         self.spin_offset = wrap_angle(self.spin());
+        if !matches!(act, Act::Idle | Act::Sit) {
+            self.bat = None;
+        }
         self.from = self.act;
         self.act = act;
         self.t = 0.0;

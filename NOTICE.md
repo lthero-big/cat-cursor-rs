@@ -8,7 +8,8 @@
 该项目没有声明许可证，相关权利归原作者所有，本仓库无权对这些部分授予任何许可。使用或分发前请自行取得原作者同意。
 
 - 移植的代码、动作、绘制和内置角色：对应关系见 [docs/porting.md](docs/porting.md)。
-- `crates/audio/sounds/` 中的声音文件：直接取自该项目，将替换为自制声音。
+
+注：`crates/audio/sounds/` 中的声音文件已全部替换为本项目由 `crates/audio/scripts/generate_sounds.py` 从零合成的自制音频，不再包含上游音频，适用本仓库 [LICENSE](LICENSE)。
 
 如果你是原作者，希望调整署名或移除内容，请提交 issue。
 

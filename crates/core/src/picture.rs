@@ -119,6 +119,11 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
         }
         Act::Idle | Act::Sit => tall(1.0 + sin(time * 2.4) * 0.025),
     };
+    if let Some((dot, _, w)) = s.bat {
+        x += dot.x as f64 * 0.70 * w as f64;
+        y += (dot.y as f64 - 9.) * w as f64;
+        rot -= dot.x as f64 * 0.007 * w as f64;
+    }
     const SIDE: f32 = 78.0;
     let spinning = matches!(s.act, Act::Roll | Act::Fall);
     let foot = match (spinning, spec.placement) {

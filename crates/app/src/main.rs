@@ -2,8 +2,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod fonts;
 mod options;
+mod perf;
 mod platform;
+mod playback;
+mod redraw;
 mod render;
 mod scene;
 

@@ -163,6 +163,7 @@ impl Quadruped {
     }
     pub(crate) fn snap(&mut self, s: &State) {
         self.pose = target(s);
+        bat(&mut self.pose, s);
         self.motion = Pose::default();
         self.starts = s.starts;
     }
@@ -195,13 +196,15 @@ impl Body for Quadruped {
             _ if matches!(s.from, Act::Roll | Act::Fall) && s.t <= dt && s.act.is_tap() => 34.0,
             Act::LeftPaw | Act::RightPaw | Act::BothPaws => 46.0,
             Act::Walk | Act::Run | Act::Drag | Act::Roll => 34.0,
+            _ if s.bat.is_some() => 36.,
             Act::Sleep | Act::Sit | Act::Loading => 11.0,
             Act::Play => 24.0,
             Act::Type => 26.0,
             Act::Fall if s.t >= 0.8 => 14.0,
             _ => 19.0,
         };
-        let goal = target(s);
+        let mut goal = target(s);
+        bat(&mut goal, s);
         spring(&mut self.pose, &mut self.motion, &goal, rate, dt.min(0.05));
         let p = &mut self.pose;
         // 状态机已按最短路径收回翻滚角，避免弹簧跨过 ±π。
@@ -565,4 +568,19 @@ fn typing(p: &mut Pose, s: &State) {
     p.hl = v3(3.0, 11.5, 5.0);
     p.hr = v3(3.0, -11.5, 5.0);
     p.tail_side = 0.85 + sin(s.time * (2.2 + 3.6 * tempo)) * (0.12 + 0.14 * tempo);
+}
+
+// 反解 rig::world 和 project，将爪尖投到圆点。鞋和腿共用同一个关节。
+fn bat(p: &mut Pose, s: &State) {
+    let Some((dot, left, w)) = s.bat else { return };
+    let angle = s.heading + s.spin();
+    let (a, b) = (sin(angle), cos(angle));
+    let z = 4. + (1. - w) * 10.;
+    let y = (dot.y - ((z - 4.) * (1. + p.squash) + p.lift) * CAM_COS) / CAM_SIN;
+    let scale = 1. - p.squash * 0.5;
+    let tip = v3((b * dot.x + a * y) / scale - 5., (b * y - a * dot.x) / scale, z);
+    let paw = if left { &mut p.fl } else { &mut p.fr };
+    *paw = V3::mix(*paw, tip, w);
+    p.head_pitch -= 0.17 * w;
+    p.head_roll += if left { 0.09 * w } else { -0.09 * w };
 }

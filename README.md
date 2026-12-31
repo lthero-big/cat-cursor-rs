@@ -7,7 +7,7 @@
 ## 许可证
 
 本项目自己编写的部分采用 [MITNC-1.1](LICENSE)（MIT + No Capture，源码可见，不属于 OSI 开源许可证）。
-源自上游的代码、形象和音效不在此许可范围内，上游没有声明许可证，详见 [NOTICE.md](NOTICE.md)。
+源自上游的代码和形象不在此许可范围内，上游没有声明许可证，详见 [NOTICE.md](NOTICE.md)。
 
 ## 结构
 
@@ -16,6 +16,7 @@
 | `crates/core` | 共用核心：动作、骨骼、跟随逻辑、角色定义。不依赖任何操作系统 API，可在 Linux 上测试 |
 | `crates/render` | 用 `wgpu` 把角色画到贴图或 PNG 上，不管窗口 |
 | `crates/app` | 程序入口与系统层：透明窗口、指针替换、输入监听、托盘。各系统的代码放在 `src/platform/<系统>/` |
+| `crates/update` | 自动更新：检查、下载、验签、替换和换回旧版，尚未接入程序 |
 
 ## 常用命令
 
@@ -27,7 +28,9 @@ cargo run -p cat-render --bin outfits                     # 输出单件服装�
 
 - [如何添加新角色](docs/add-character.md)
 - [如何添加一件服装](docs/add-outfit.md)
+- [自动更新的接入、打包和测试](docs/update.md)
 - [与上游的关系、差异和未移植的检查](docs/porting.md)
+- [性能：怎么测量，以及防止变慢的检查](docs/performance.md)
 
 ## 原型
 
@@ -40,9 +43,11 @@ cat-cursor.exe --restore    退出程序并强制恢复系统箭头
 - 右击托盘黑猫，取消“跟随光标”后拖动角色即可放置桌宠。重启保留位置，重新勾选后角色跑回光标。
 - “随机换装”按角色记住服装和配色，毛色保持原样。“脱下全部”恢复角色自带装扮。青蛙无法换装。
 - “喂食”一次放一份小鱼干。跟随时把光标移到鱼旁，桌宠会自己去吃，吃完回到原处。
+- 睡醒或晕倒后，角色先在原地活动，再跑回光标。等待时间和追赶速度在托盘调整。光标不动时偶尔伸爪扒拉，可在托盘关闭。
 - 快捷键 `Ctrl+Alt+Shift+C` 开关。再次启动时，新的程序会接替旧的。
 - `--display wgpu`（默认，红色项圈）由显卡直接显示；`--display layered`（绿色项圈）是上游的贴图方式。
 - 默认跟随速率在 `crates/app/src/follow.rs` 开头。
 - 日志在 `%TEMP%\cat-cursor.log`，只有启动信息和错误。
+- 性能记录默认关闭，见 [性能](docs/performance.md)。
 - `cargo test` 不会动桌面。完整的桌面测试会控制鼠标，需手动运行：
   `cargo test -p cat-cursor --test desktop -- --ignored`

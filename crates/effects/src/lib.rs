@@ -5,6 +5,7 @@
 //! - 输出透明背景的预乘 RGBA8888 像素，任意缩放比例均保持锐利边缘；
 //! - 确定性计算（`libm` + 显式输入），同样输入保证逐字节相同输出。
 
+mod canvas;
 mod effects;
 mod font;
 mod food;
@@ -14,6 +15,7 @@ mod toy;
 mod types;
 mod yarn;
 
+pub use canvas::{Canvas, Painted};
 pub use effects::{is_effect_visible, render_effect};
 pub use font::{FontData, FontError, FontSet};
 pub use keyboard::{is_keyboard_visible, render_keyboard, KeyboardInput, KEYBOARD_SHOW_EPSILON};

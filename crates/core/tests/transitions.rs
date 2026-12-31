@@ -168,13 +168,13 @@ fn interruptions_chase_and_food() {
                 }
             }
             if act == Act::Fall {
-                for n in 0..60 {
+                for n in 0..450 {
                     let old = cat.pos;
                     check(&mut cat, &mut body, far, "chase", n);
                     if n == 0 {
-                        assert_eq!(cat.state.act, Act::Run);
+                        assert!(matches!(cat.state.act, Act::Walk | Act::Sit));
                     }
-                    assert!(hypot(cat.pos.x - old.x, cat.pos.y - old.y) < 220.);
+                    assert!(hypot(cat.pos.x - old.x, cat.pos.y - old.y) <= 1600. * DT + 1e-6);
                 }
                 assert!(cat.gap < 40.);
             }
@@ -260,6 +260,78 @@ fn typing_transitions_are_smooth() {
         for n in 0..240 {
             let input = MouseSample { typed: n < 120 && n % 6 == 0, ..at(900., 900.) };
             check(&mut cat, &mut body, input, &format!("typing-wake-desktop-{}", c.id), n);
+        }
+    }
+}
+
+#[test]
+fn sleep_pause_run_and_bat() {
+    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "frog")) {
+        run("sleep and chase", c, 91., &|t, _| MouseSample {
+            p: if t < 82. { p2(0., 0.) } else { p2(1920., 1080.) },
+            ..Default::default()
+        });
+    }
+}
+
+/// 睡醒和晕倒后的每种活动，直到追上光标。
+#[test]
+fn every_wake_activity_is_smooth() {
+    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+        for (from, waits) in [(Act::Sleep, [0., 1., 1.5, 2.5, 3.5, 5.]), (Act::Fall, [0., 1., 1.5, 2.5, 3.5, 5.])] {
+            for (wait, toy) in waits.iter().flat_map(|w| [(w, Plaything::Any), (w, Plaything::None)]) {
+                let mut cat = Follower::new(c.anchor, 5);
+                cat.size = 0.72;
+                cat.toy = toy;
+                (cat.sleep_wait, cat.fall_wait) = (*wait, *wait);
+                let mut body = Puppet::new(c);
+                for round in 0..6 {
+                    let to = if round % 2 == 0 { p2(900., 500.) } else { p2(0., 0.) };
+                    cat.state.play(from, true);
+                    cat.state.t = 2.59;
+                    for _ in 0..60 {
+                        body.tick(&cat.state, DT as f32);
+                    }
+                    for n in 0..540 {
+                        check(&mut cat, &mut body, MouseSample { p: to, ..Default::default() }, "activity", n);
+                    }
+                    assert!(cat.gap < 40.);
+                }
+            }
+        }
+    }
+}
+
+/// 伸爪途中任意一帧被打断都要平滑收回。
+#[test]
+fn interrupted_bats_are_smooth() {
+    let at = |x: f64| MouseSample { p: p2(x, 500.), ..Default::default() };
+    for c in &builtins() {
+        for (kind, stop) in (0..5).flat_map(|k| (1..100).step_by(7).map(move |s| (k, s))) {
+            let mut cat = Follower::new(c.anchor, 7);
+            cat.size = 0.72;
+            cat.keyboard_interact = true;
+            cat.jump(p2(500., 500.));
+            let mut body = Puppet::new(c);
+            body.snap(&cat.state);
+            let mut batting = 0;
+            for n in 0..700 {
+                check(&mut cat, &mut body, at(500.), "bat", n);
+                batting += cat.state.bat.is_some() as usize;
+                if batting == stop {
+                    break;
+                }
+            }
+            for n in 0..60 {
+                let input = match kind {
+                    0 => at(500. + 8. * n as f64),
+                    1 => MouseSample { left: n < 8, left_clicks: (n == 0) as u32, ..at(500.) },
+                    2 => MouseSample { scroll: if n < 10 { 4. } else { 0. }, ..at(500.) },
+                    3 => MouseSample { typed: n % 5 == 0, ..at(500.) },
+                    _ => MouseSample { busy: true, ..at(500.) },
+                };
+                check(&mut cat, &mut body, input, "bat interrupted", n);
+            }
         }
     }
 }
