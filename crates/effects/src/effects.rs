@@ -23,24 +23,25 @@ const PURR_FADE_EDGE: f32 = 0.1;
 /// 渲染单帧角色特效到透明背景的预乘 RGBA 图像。
 pub fn render_effect(input: &EffectInput<'_>, fonts: &FontSet, target: RenderTarget) -> RgbaImage {
     let (width, height) = target.resolved_dimensions();
+    let Some(mut pixmap) = Pixmap::new(width, height) else {
+        return RgbaImage::transparent(width, height);
+    };
+    paint_effect(&mut pixmap, input, fonts, target);
+    pixmap_to_rgba(pixmap)
+}
+
+/// 画到已有的透明画布上。
+pub(crate) fn paint_effect(pixmap: &mut Pixmap, input: &EffectInput<'_>, fonts: &FontSet, target: RenderTarget) {
+    if !is_effect_visible(input) {
+        return;
+    }
     let scale = if target.scale.is_finite() && target.scale > 0.0 {
         target.scale
     } else {
         1.0
     };
-
-    let mut pixmap = match Pixmap::new(width, height) {
-        Some(p) => p,
-        None => return RgbaImage::transparent(width, height),
-    };
-
-    if !is_effect_visible(input) {
-        return pixmap_to_rgba(pixmap);
-    }
-
-    let base_tx = canvas_transform(height, scale, target.offset.x, target.offset.y);
-    draw_effect(&mut pixmap, input, fonts, base_tx, scale);
-    pixmap_to_rgba(pixmap)
+    let base_tx = canvas_transform(pixmap.height(), scale, target.offset.x, target.offset.y);
+    draw_effect(pixmap, input, fonts, base_tx, scale);
 }
 
 /// 判断给定输入在当前时刻是否会产生可见像素（便于调用方做早退优化）。
