@@ -101,6 +101,7 @@ impl Tray {
             item(root.0, AUDIO, "音效", settings.sounds)?;
             item(root.0, KEYBOARD, "键盘互动", settings.keyboard_interact)?;
             item(root.0, BAT, "闲时扒拉光标", settings.bat_cursor)?;
+            item(root.0, IDLE_MOVES, "闲置小动作", settings.idle_moves)?;
             for (base, label, value) in
                 [(SLEEP, "睡醒后多久追光标", settings.sleep_wait), (FALL, "晕倒醒来后多久追光标", settings.fall_wait)]
             {

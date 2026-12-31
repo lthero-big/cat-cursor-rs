@@ -84,6 +84,7 @@ pub enum Field {
     Speed,
     Toy,
     Bat,
+    IdleMoves,
     /// 睡醒后、晕倒醒来后多久追光标。
     SleepWait,
     FallWait,
@@ -146,6 +147,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Slide(Volume) if s.sounds => s.sound_volume = (5. + 95. * value).round() / 100.,
         Toggle(Startup) => s.open_settings_on_start = !s.open_settings_on_start,
         Toggle(Bat) => s.bat_cursor = !s.bat_cursor,
+        Toggle(IdleMoves) => s.idle_moves = !s.idle_moves,
         Step(Speed, d) => s.follow_speed = (s.follow_speed + d as f64).clamp(1., 120.),
         Step(SleepWait, d) => s.sleep_wait = (s.sleep_wait + d as f64 / 2.).clamp(0., 5.),
         Step(FallWait, d) => s.fall_wait = (s.fall_wait + d as f64 / 2.).clamp(0., 5.),
@@ -415,6 +417,7 @@ mod tests {
             Toggle(Hide),
             Step(Speed, 1),
             Toggle(Bat),
+            Toggle(IdleMoves),
             Toggle(Startup),
             Step(SleepWait, 1),
             Step(FallWait, -1),
@@ -438,7 +441,10 @@ mod tests {
         let s = store.settings().clone();
         assert_eq!((s.size, s.opacity, s.sound_volume, s.follow_speed), (150., 0.3, 0.05, 25.));
         assert!(!s.naps && !s.follow_cursor && !s.sounds && s.keyboard_interact && !s.hide_pointer && !s.show_dot);
-        assert_eq!((s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor), (3., 1., 2400., false));
+        assert_eq!(
+            (s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor, s.idle_moves),
+            (3., 1., 2400., false, false)
+        );
         assert!(!s.open_settings_on_start);
         assert_eq!(s.toy, Plaything::Mouse);
         assert_eq!(s.selected, "marmalade");
@@ -451,8 +457,8 @@ mod tests {
         assert_eq!(live.cat.size, 1.5);
         assert!(live.cat.keyboard_interact && !live.cat.allow_sleep);
         assert_eq!(live.cat.toy, cat_core::Plaything::Mouse);
-        let motion = |c: &cat_core::Follower| (c.sleep_wait, c.fall_wait, c.chase_limit, c.bat_cursor);
-        assert_eq!(motion(&live.cat), (3., 1., 2400., false));
+        let motion = |c: &cat_core::Follower| (c.sleep_wait, c.fall_wait, c.chase_limit, c.bat_cursor, c.idle_moves);
+        assert_eq!(motion(&live.cat), (3., 1., 2400., false, false));
         let scene = crate::scene::Scene::new(&all[1], 1, &s);
         assert_eq!(scene.alpha, 77);
         assert!(scene.cat.keyboard_interact && !scene.cat.allow_sleep);
@@ -638,11 +644,15 @@ mod tests {
         assert!(menus > 5);
         assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Startup)), "滚到底能看到最后一项");
         press(&mut ui, Toggle(Bat));
+        press(&mut ui, Toggle(IdleMoves));
         press(&mut ui, Step(SleepWait, 1));
         press(&mut ui, Step(FallWait, 1));
         press(&mut ui, Limit(0));
         let s = &ui.settings;
-        assert_eq!((s.bat_cursor, s.sleep_wait, s.fall_wait, s.chase_limit), (false, 3., 2., 1200.));
+        assert_eq!(
+            (s.bat_cursor, s.idle_moves, s.sleep_wait, s.fall_wait, s.chase_limit),
+            (false, false, 3., 2., 1200.)
+        );
         let mut tray = ui.settings.clone();
         tray.sleep_wait = 5.;
         ui.sync(tray);

@@ -1,6 +1,6 @@
 //! 只画角色所在的范围、跳过远处的骨头之后，画面必须与逐个计算时完全相同；
 //! 每帧做的事也不能悄悄变多。
-use cat_core::{builtins, Act, Character, Drawing, Look, Outfit, Puppet, Slot, State, Toy, Wardrobe, Worn};
+use cat_core::{builtins, Act, Character, Drawing, IdleMove, Look, Outfit, Puppet, Slot, State, Toy, Wardrobe, Worn};
 use cat_effects::{render_toy, Canvas, EffectInput, EffectKind, FontSet, RenderTarget, ToyInput, ToyKind};
 use cat_render::{Layer, Layers, Offscreen};
 
@@ -39,6 +39,13 @@ fn shortcuts_do_not_change_a_single_pixel() {
         .chain([Toy::Yarn, Toy::Mouse, Toy::Feather, Toy::Fish].into_iter().flat_map(|toy| {
             [(0.4, -2.3), (2.6, -0.8), (3.6, -2.3), (5.2, -0.8)].map(|(t, h)| State::still_play(toy, t, h))
         }))
+        .chain(IdleMove::ALL.into_iter().flat_map(|m| {
+            [(0.22, -2.35), (0.38, -0.8), (0.55, 0.0), (0.82, -1.57)].map(move |(u, h)| {
+                let mut s = State::still(Act::Idle, m.duration() * u, h, 1.6);
+                s.idle_move = Some(m);
+                s
+            })
+        }))
         .collect();
     let (fast, slow) = (Offscreen::new().unwrap(), Offscreen::with_culling(false).unwrap());
     for (i, state) in states.iter().enumerate() {
@@ -74,6 +81,20 @@ fn characters_stay_within_budget() {
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
                 // 只画一部分角色，其余的面积规律相同
+                if ["midnight", "bunny", "fox"].contains(&c.id.as_str()) {
+                    gpu.renderer().counts();
+                    gpu.image(&drawing, &skin, 1.0).unwrap();
+                    areas.push(gpu.renderer().counts().shaded as f64 / whole);
+                }
+            }
+        }
+        for m in IdleMove::ALL {
+            let mut s = State::still(Act::Idle, m.duration() * 0.55, -0.8, 1.6);
+            s.idle_move = Some(m);
+            for (outfit, most) in [(Outfit::default(), &mut bones), (heaviest(), &mut dressed_bones)] {
+                let drawing = posed(&c, &outfit, &s);
+                let Drawing::Rig(rig) = &drawing else { unreachable!() };
+                *most = rig.prims.len().max(*most);
                 if ["midnight", "bunny", "fox"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();

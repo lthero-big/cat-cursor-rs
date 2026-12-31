@@ -71,6 +71,7 @@ impl Follower {
         self.run_x = 0.0;
         self.idle = 0.0;
         self.calm = 0.0;
+        self.reset_idle_move_timer();
         self.clear_typing();
         self.state.held = false;
         self.state.push = 0.0;
@@ -146,6 +147,7 @@ impl Follower {
         }
         self.idle = 0.0;
         self.calm = 0.0;
+        self.reset_idle_move_timer();
         let (dx, dy) = (f.pos.x - self.pos.x, f.pos.y - self.pos.y);
         if hypot(dx, dy) > self.scale() {
             self.face(libm::atan2(dy / 0.62, dx) as f32, dt);
@@ -246,6 +248,7 @@ impl Follower {
         if over && m.p != last {
             self.idle = 0.0;
             self.calm = 0.0;
+            self.reset_idle_move_timer();
         } else {
             self.idle += dt;
             self.calm += dt;
