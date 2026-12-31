@@ -111,7 +111,7 @@ impl Meter {
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&self.perf.log)?;
         // 首行加标记，记事本才会按 UTF-8 打开。
         if file.metadata()?.len() == 0 {
-            file.write_all("\u{feff}小猫光标性能日志\n".as_bytes())?;
+            file.write_all("\u{feff}DeskPaw（桌爪）性能日志\n".as_bytes())?;
         }
         Ok(file.write_all(text.replace('\n', "\r\n").as_bytes())?)
     }

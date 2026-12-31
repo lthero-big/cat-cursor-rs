@@ -1,1 +1,1 @@
-@start "" "%~dp0cat-cursor.exe" --restore
+@start "" "%~dp0deskpaw.exe" --restore

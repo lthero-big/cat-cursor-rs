@@ -42,10 +42,10 @@ pub enum Command {
 }
 
 pub const USAGE: &str = "\
-cat-cursor.exe [--display wgpu|layered] [--follow 24] [--follow-drag 40]
-cat-cursor.exe --perf-log 文件 [--playback 名称]   记录性能；加 --playback 时播放内置操作后退出
-cat-cursor.exe --quit      退出正在运行的程序
-cat-cursor.exe --restore   退出程序并强制恢复系统箭头";
+deskpaw.exe [--display wgpu|layered] [--follow 24] [--follow-drag 40]
+deskpaw.exe --perf-log 文件 [--playback 名称]   记录性能；加 --playback 时播放内置操作后退出
+deskpaw.exe --quit      退出正在运行的程序
+deskpaw.exe --restore   退出程序并强制恢复系统箭头";
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut args = args.into_iter();

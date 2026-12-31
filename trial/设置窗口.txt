@@ -1,4 +1,4 @@
-设置窗口试玩 · Windows 10 / 11 x64
+DeskPaw（桌爪） · 设置窗口试玩 · Windows 10 / 11 x64
 
 解压后逐项操作，每项约 5–15 秒。修改会自动保存到当前用户配置，试用前可先记下原值。
 
@@ -31,6 +31,6 @@
 保持同一角色、相同缩放和鼠标静止，每次先静置 5 秒。重复开关五次，观察有无持续增长。
 统计同名进程的 CPU 时间差、工作集、线程数和句柄数，CPU 以单核 100% 计。
 
-$p=Get-Process cat-cursor; $t=($p|Measure-Object CPU -Sum).Sum; Start-Sleep 10; $p=Get-Process cat-cursor; [pscustomobject]@{CPU_pct=10*(($p|Measure-Object CPU -Sum).Sum-$t); MiB=($p|Measure-Object WorkingSet64 -Sum).Sum/1MB; Threads=$p.Threads.Count; Handles=($p|Measure-Object Handles -Sum).Sum}
+$p=Get-Process deskpaw; $t=($p|Measure-Object CPU -Sum).Sum; Start-Sleep 10; $p=Get-Process deskpaw; [pscustomobject]@{CPU_pct=10*(($p|Measure-Object CPU -Sum).Sum-$t); MiB=($p|Measure-Object WorkingSet64 -Sum).Sum/1MB; Threads=$p.Threads.Count; Handles=($p|Measure-Object Handles -Sum).Sum}
 
 再分别在窗口关闭和打开时沿桌面画圈 10 秒，记录是否出现停顿、跳动或拖影。

@@ -70,7 +70,7 @@ impl Tray {
         unsafe {
             let root = Menu(CreatePopupMenu()?);
             item(root.0, STUDIO, "设置…", false)?;
-            item(root.0, ENABLE, &format!("启用{}", crate::studio::NAME), settings.enabled)?;
+            item(root.0, ENABLE, "启用桌宠", settings.enabled)?;
             item(root.0, FOLLOW, "跟随光标", settings.follow_cursor)?;
             let sub = Menu(CreatePopupMenu()?);
             for (i, c) in all.iter().enumerate() {

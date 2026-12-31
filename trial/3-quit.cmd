@@ -1,1 +1,1 @@
-@start "" "%~dp0cat-cursor.exe" --quit
+@start "" "%~dp0deskpaw.exe" --quit
