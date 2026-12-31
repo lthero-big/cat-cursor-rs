@@ -40,9 +40,7 @@ use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, ReleaseMutex, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId,
     MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW, SendMessageTimeoutW, TranslateMessage, MB_ICONWARNING,
@@ -569,16 +567,7 @@ fn follow_mouse(
         before = now;
         keyboard
             .sync(overlay.hwnd, origin.is_none() && store.settings().enabled && store.settings().keyboard_interact)?;
-        let key_zone = news.zone.filter(|_| matches!(keyboard, window::Keyboard::Raw));
-        let typed = if let window::Keyboard::Fallback(last_input) = &mut keyboard {
-            let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
-            unsafe { GetLastInputInfo(&mut info) }.as_bool()
-                && last_input.replace(info.dwTime).is_some_and(|prev| prev != info.dwTime)
-                && !news.mouse_event
-                && !INBOX.get().mouse_event
-        } else {
-            key_zone.is_some()
-        };
+        let (typed, key_zone) = keyboard.sample(&news);
         let changed = volume.as_mut().and_then(system::Volume::change);
         if !store.settings().enabled {
             continue;

@@ -247,7 +247,12 @@ fn read_input(lparam: LPARAM) {
 }
 
 #[derive(Default)]
-pub(super) enum Keyboard {
+pub(super) struct Keyboard {
+    mode: Mode,
+}
+
+#[derive(Default)]
+enum Mode {
     #[default]
     Off,
     Raw,
@@ -255,11 +260,28 @@ pub(super) enum Keyboard {
 }
 
 impl Keyboard {
+    pub fn sample(&mut self, news: &Inbox) -> (bool, Option<cat_core::KeyZone>) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        match &mut self.mode {
+            Mode::Off => (false, None),
+            Mode::Raw => (news.zone.is_some(), news.zone),
+            Mode::Fallback(last) => {
+                let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+                let typed = unsafe { GetLastInputInfo(&mut info) }.as_bool()
+                    && last.replace(info.dwTime).is_some_and(|prev| prev != info.dwTime)
+                    && !news.mouse_event
+                    && !INBOX.get().mouse_event;
+                (typed, None)
+            }
+        }
+    }
+
     pub fn sync(&mut self, hwnd: HWND, enabled: bool) -> Result<()> {
-        if enabled == !matches!(self, Self::Off) {
+        let active = !matches!(self.mode, Mode::Off);
+        if enabled == active {
             return Ok(());
         }
-        if enabled || matches!(self, Self::Raw) {
+        if enabled || matches!(self.mode, Mode::Raw) {
             let device = RAWINPUTDEVICE {
                 usUsagePage: 1,
                 usUsage: 6,
@@ -269,14 +291,14 @@ impl Keyboard {
             let result = unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) };
             if enabled && result.is_err() {
                 super::log("键盘互动注册失败，改用最后输入时间");
-                *self = Self::Fallback(None);
+                self.mode = Mode::Fallback(None);
                 return Ok(());
             }
             result?;
         }
         RAW_KEYS.set(enabled);
         note(|i| i.zone = None);
-        *self = if enabled { Self::Raw } else { Self::Off };
+        self.mode = if enabled { Mode::Raw } else { Mode::Off };
         Ok(())
     }
 }
@@ -335,7 +357,10 @@ mod tests {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                let actual: Option<cat_core::KeyZone> = INBOX.take().zone;
+                let news = INBOX.take();
+                let (typed, actual) = keyboard.sample(&news);
+                assert_eq!(typed, enabled);
+                assert_eq!(actual, news.zone);
                 assert_eq!(actual, enabled.then_some(cat_core::KeyZone::ALL[zone]));
                 let all = cat_core::builtins();
                 let mut settings = cat_settings::Settings::default();
