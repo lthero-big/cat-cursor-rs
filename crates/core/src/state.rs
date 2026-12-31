@@ -1,5 +1,13 @@
 use crate::{math::*, Act, Plaything, Rng, Toy, ToySpot};
 
+/// 桌宠转头看上方的东西：头相对身体左转多少、额外抬多少（弧度），以及看得多专心，0..1。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gaze {
+    pub yaw: f32,
+    pub up: f32,
+    pub weight: f32,
+}
+
 /// 动作状态机的输出：在做什么、做到哪里、朝向哪边。
 ///
 /// 这里没有任何身体细节，任何画法（四足骨骼、单张图片，以及以后的逐帧图片）都只读它。
@@ -20,6 +28,10 @@ pub struct State {
     pub heading: f32,
     /// 转身速度，左转为正。
     pub turn_rate: f32,
+    /// 转头看哪里；只有桌宠停在原地时才用。
+    pub gaze: Gaze,
+    /// 原地转身时倒换脚步的幅度，0..1；只有桌宠用。
+    pub shuffle: f32,
     /// 加速为正，刹车为负，-1..1。
     pub push: f32,
     /// 步态循环走到哪里，0..1。
@@ -71,6 +83,8 @@ impl Default for State {
             time: 0.0,
             heading: -2.3,
             turn_rate: 0.0,
+            gaze: Gaze::default(),
+            shuffle: 0.0,
             push: 0.0,
             phase: 0.0,
             gait: 1.3,

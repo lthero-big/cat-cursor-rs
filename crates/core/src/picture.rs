@@ -133,7 +133,12 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
             rot = left * 0.16 * k;
             tall(1.0 + 0.05 * k)
         }
-        Act::Idle | Act::Sit => tall(1.0 + sin(time * 2.4) * 0.025),
+        Act::Idle | Act::Sit => {
+            // 图片不能转头，往后仰一点表示在看上面。
+            let up = if s.idle_move.is_none() { (s.gaze.up * s.gaze.weight) as f64 } else { 0.0 };
+            rot = -left * 0.3 * up;
+            tall(1.0 + sin(time * 2.4) * 0.025 + 0.1 * up)
+        }
     };
     if let Some((dot, _, w)) = s.bat.filter(|_| s.act != Act::Swat) {
         x += dot.x as f64 * 0.70 * w as f64;

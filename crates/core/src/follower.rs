@@ -1,5 +1,6 @@
 mod ball;
 mod bat;
+mod facing;
 mod pet;
 mod recovery;
 use crate::{math::*, Act, Anchor, Body, IdleMove, Plaything, Rng, State};
@@ -90,6 +91,7 @@ pub struct Follower {
     /// 醒来途中点击或滚动过，醒后不再活动。
     hurry: bool,
     bat: bat::Bat,
+    rest: Option<facing::Rest>,
     idle_rng: Rng,
     next_idle_move: f64,
     last_idle_move: Option<IdleMove>,
@@ -169,6 +171,7 @@ impl Follower {
             last_kind: [None; 2],
             hurry: false,
             bat: bat::Bat::new(seed),
+            rest: None,
             idle_rng: Rng::new(seed ^ 0x4944_4C45),
             next_idle_move: 5.5,
             last_idle_move: None,

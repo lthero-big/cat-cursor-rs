@@ -454,6 +454,18 @@ fn target(s: &State) -> Pose {
         }
         _ => {}
     }
+    if s.idle_move.is_none() && matches!(s.act, Act::Idle | Act::Sit) {
+        p.head_yaw += (s.gaze.yaw - p.head_yaw) * s.gaze.weight;
+        p.head_pitch += s.gaze.up * s.gaze.weight;
+        // 原地转身时对角的脚轮流抬起，不在地上打滑。坐着只抬前脚。
+        let step = 7.0 * s.shuffle * sin(s.phase * 2.0 * PI);
+        p.fl.z += step.max(0.0);
+        p.fr.z += (-step).max(0.0);
+        if s.act == Act::Idle {
+            p.hr.z += step.max(0.0);
+            p.hl.z += (-step).max(0.0);
+        }
+    }
     if matches!(s.act, Act::Idle | Act::Walk | Act::Run) {
         let lean = s.push * 6.0;
         let bend = (s.turn_rate * 0.09).clamp(-1.0, 1.0);
