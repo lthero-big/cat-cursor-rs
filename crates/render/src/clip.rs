@@ -1,6 +1,9 @@
 //! 算出角色在贴图上可能有颜色的范围，范围外不用让显卡计算。
 use crate::View;
-use cat_core::quadruped::{Prim, RigFrame};
+use cat_core::{
+    quadruped::{Prim, RigFrame},
+    PictureFrame,
+};
 
 /// 影子从骨头的影子往外最多扩散多远：渐变 9，融合 6。
 const SHADOW: f32 = 15.0;
@@ -25,6 +28,28 @@ pub(crate) fn bounds(f: &RigFrame, v: View, target: wgpu::Extent3d) -> [u32; 4] 
         add(p.sh[0], p.sh[1], r, r / 2.1);
         add(p.sh[2], p.sh[3], r, r / 2.1);
     }
+    pixels(low, high, v, target)
+}
+
+/// 图片角色的范围：贴纸和影子。
+pub(crate) fn picture_bounds(f: &PictureFrame, v: View, target: wgpu::Extent3d) -> [u32; 4] {
+    let (sin, cos) = f.rotation.sin_cos();
+    let [w, h] = [f.side * f.scale[0], f.side * f.scale[1]];
+    let [left, bottom, width, height] = f.shadow;
+    let (mut low, mut high) = ([left, bottom], [left + width, bottom + height]);
+    for (x, y) in [(-0.5, -f.foot), (0.5, -f.foot), (-0.5, 1.0 - f.foot), (0.5, 1.0 - f.foot)] {
+        let (x, y) = (x * w, y * h);
+        let at = [f.at[0] + x * cos - y * sin, f.at[1] + x * sin + y * cos];
+        for i in 0..2 {
+            low[i] = low[i].min(at[i]);
+            high[i] = high[i].max(at[i]);
+        }
+    }
+    pixels(low, high, v, target)
+}
+
+/// 画布上的范围换成贴图上的：左、上、宽、高。
+fn pixels(low: [f32; 2], high: [f32; 2], v: View, target: wgpu::Extent3d) -> [u32; 4] {
     // 多留 2 个像素：抗锯齿会看相邻的像素
     let x = |x: f32, out: f32| ((x - v.origin[0]) * v.scale + out).clamp(0.0, target.width as f32) as u32;
     let y = |y: f32, out: f32| {

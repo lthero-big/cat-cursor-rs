@@ -15,7 +15,7 @@ mod usage;
 use crate::backoff::Backoff;
 use crate::options::{Command, Options, Perf};
 use crate::perf::{self, Phase};
-use crate::render::canvas_size;
+use crate::render::Frame;
 use crate::scene::Scene;
 use crate::update::{Status, Updates};
 use cat_core::{math::p2, MouseSample};
@@ -268,12 +268,13 @@ fn follow_mouse(
     let meter = perf.map(Meter::new);
     let origin = meter.as_ref().and_then(Meter::origin);
     let mut at = origin.or_else(cursor).unwrap_or_default();
-    let dpi = scale_at(at);
     // 播放内置操作时用的是临时设置，不让人改
     if origin.is_none() {
         window::OPEN.set(window::open_message());
     }
-    let overlay = Overlay::new(options.display, canvas_size(dpi))?;
+    // 窗口按最大的角色准备，调大小和换屏幕时都不用重建。
+    let mut largest = desktop::largest_scale();
+    let overlay = Overlay::new(options.display, Frame::new(largest).size)?;
     if let Err(e) = overlay.listen() {
         log(&format!("点击和滚轮监听失败：{e}"));
     }
@@ -324,8 +325,8 @@ fn follow_mouse(
     let mut volume = system::Volume::new();
 
     // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
-    let mut first = Presenter::new(options.display, &overlay, canvas_size(scale))?;
-    first.show(&overlay, place(&scene, scale), &scene, scale)?;
+    let mut first = Presenter::new(options.display, &overlay, Frame::new(largest.max(scale)))?;
+    first.show(&overlay, desktop::point(scene.feet()), Frame::new(largest.max(scale)), &scene, scale)?;
     let gpu_name = first.gpu_name().to_owned();
     // 显卡出错后、重建之前为空。
     let mut presenter = Some(first);
@@ -390,6 +391,9 @@ fn follow_mouse(
         let news = INBOX.take();
         if news.quit {
             return Ok(Exit::Quit);
+        }
+        if news.display_changed {
+            largest = desktop::largest_scale();
         }
         if unconfirmed.is_some_and(|since| since.elapsed() > crate::update::HEALTHY_AFTER) {
             updates.confirm();
@@ -689,16 +693,17 @@ fn follow_mouse(
             }
             last_alpha = scene.alpha;
         }
+        let (feet, room) = (desktop::point(scene.feet()), Frame::new(largest.max(scale)));
         // 显卡驱动更新或崩溃：隔一会儿重建，连续失败才放弃。等待期间照常处理托盘和退出。
         let shown = match &mut presenter {
             Some(p) => {
                 fault.lose(p);
-                p.show(&overlay, place(&scene, scale), &scene, scale)
+                p.show(&overlay, feet, room, &scene, scale)
             }
             None if backoff.ready(now) => fault
                 .rebuild()
-                .and_then(|()| Presenter::new(options.display, &overlay, canvas_size(scale)))
-                .and_then(|mut p| p.show(&overlay, place(&scene, scale), &scene, scale).map(|()| p))
+                .and_then(|()| Presenter::new(options.display, &overlay, room))
+                .and_then(|mut p| p.show(&overlay, feet, room, &scene, scale).map(|()| p))
                 .map(|p| {
                     log(&format!("已重新准备显示：{}", p.gpu_name()));
                     presenter = Some(p);
@@ -725,15 +730,6 @@ struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// 窗口左上角的位置。
-fn place(scene: &Scene, scale: f64) -> POINT {
-    let feet = scene.feet();
-    POINT {
-        x: (feet.x - cat_core::ORIGIN.0 as f64 * scale).round() as i32,
-        y: (feet.y - (cat_core::CANVAS.1 - cat_core::ORIGIN.1) as f64 * scale).round() as i32,
     }
 }
 
