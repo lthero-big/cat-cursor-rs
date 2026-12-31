@@ -286,7 +286,7 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
             use crate::studio::Action::*;
             dress |= matches!(action, Wear(..) | Color(..) | Load(_) | Clear | Random);
             store.update(|s| crate::studio::edit(s, &all, action, value, random))?;
-            if matches!(action, Rate(_)) {
+            if matches!(action, Step(crate::studio::Field::Speed, _)) {
                 options.follow = store.settings().follow_speed;
                 options.follow_dragging = store.settings().drag_speed();
             }

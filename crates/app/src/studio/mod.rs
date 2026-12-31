@@ -83,7 +83,14 @@ pub enum Field {
     Keys,
     Speed,
     Toy,
+    Bat,
+    /// 睡醒后、晕倒醒来后多久追光标。
+    SleepWait,
+    FallWait,
+    Chase,
 }
+/// 醒后追光标速度的慢、中、快三档。
+pub const LIMITS: [f64; 3] = [1200., 1600., 2400.];
 use Field::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
@@ -92,7 +99,9 @@ pub enum Action {
     Follow(bool),
     Toggle(Field),
     Slide(Field),
-    Rate(i32),
+    /// 加减按钮，每次一档。
+    Step(Field, i32),
+    Limit(usize),
     ToyMenu,
     ToyPick(usize),
     /// 换装页切换部位。
@@ -133,7 +142,11 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Slide(Size) => s.size = (36. + 114. * value).round(),
         Slide(Opacity) => s.opacity = (30. + 70. * value).round() / 100.,
         Slide(Volume) if s.sounds => s.sound_volume = (5. + 95. * value).round() / 100.,
-        Rate(d) => s.follow_speed = (s.follow_speed + d as f64).clamp(1., 120.),
+        Toggle(Bat) => s.bat_cursor = !s.bat_cursor,
+        Step(Speed, d) => s.follow_speed = (s.follow_speed + d as f64).clamp(1., 120.),
+        Step(SleepWait, d) => s.sleep_wait = (s.sleep_wait + d as f64 / 2.).clamp(0., 5.),
+        Step(FallWait, d) => s.fall_wait = (s.fall_wait + d as f64 / 2.).clamp(0., 5.),
+        Limit(i) => s.chase_limit = LIMITS[i],
         ToyPick(i) => s.toy = Plaything::ALL[i],
         _ if matches!(c.look, Look::Picture(_)) => (),
         ConfirmSave(label) => {
@@ -389,7 +402,11 @@ mod tests {
             ToyPick(3),
             Toggle(Dot),
             Toggle(Hide),
-            Rate(1),
+            Step(Speed, 1),
+            Toggle(Bat),
+            Step(SleepWait, 1),
+            Step(FallWait, -1),
+            Limit(2),
             Wear(Slot::Head, Some(0)),
             Color(Slot::Head, 0, 0x114422),
             ConfirmSave(label("秋日出游")),
@@ -409,6 +426,7 @@ mod tests {
         let s = store.settings().clone();
         assert_eq!((s.size, s.opacity, s.sound_volume, s.follow_speed), (150., 0.3, 0.05, 25.));
         assert!(!s.naps && !s.follow_cursor && !s.sounds && s.keyboard_interact && !s.hide_pointer && !s.show_dot);
+        assert_eq!((s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor), (3., 1., 2400., false));
         assert_eq!(s.toy, Plaything::Mouse);
         assert_eq!(s.selected, "marmalade");
         assert_eq!(s.presets.len(), 1);
@@ -420,10 +438,20 @@ mod tests {
         assert_eq!(live.cat.size, 1.5);
         assert!(live.cat.keyboard_interact && !live.cat.allow_sleep);
         assert_eq!(live.cat.toy, cat_core::Plaything::Mouse);
+        let motion = |c: &cat_core::Follower| (c.sleep_wait, c.fall_wait, c.chase_limit, c.bat_cursor);
+        assert_eq!(motion(&live.cat), (3., 1., 2400., false));
         let scene = crate::scene::Scene::new(&all[1], 1, &s);
         assert_eq!(scene.alpha, 77);
         assert!(scene.cat.keyboard_interact && !scene.cat.allow_sleep);
         assert_eq!(scene.cat.size, 1.5);
+        assert_eq!(motion(&scene.cat), motion(&live.cat));
+        // 等待时间到头后不再变化
+        for _ in 0..12 {
+            store.update(|s| edit(s, &all, Step(SleepWait, 1), 0., 7)).unwrap();
+            store.update(|s| edit(s, &all, Step(FallWait, -1), 0., 7)).unwrap();
+        }
+        let s = store.settings().clone();
+        assert_eq!((s.sleep_wait, s.fall_wait), (5., 0.));
         store.flush().unwrap();
         drop(store);
         assert_eq!(&s, Store::open(&dir).unwrap().settings());
@@ -556,6 +584,43 @@ mod tests {
         press(&mut ui, Page(1));
         assert!(ui.canvas.hits.iter().all(|(_, a)| matches!(a, Page(_) | Close)));
     }
+    /// 新选项点得到；托盘改动会同步过来；玩具菜单无论滚到哪里都在按钮旁边，不出窗口。
+    #[test]
+    fn settings_page() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(2));
+        let mut menus = 0;
+        for _ in 0..=pages::overflow() {
+            if let Some(&(r, _)) = ui.canvas.hits.iter().find(|(_, a)| *a == ToyMenu) {
+                press(&mut ui, ToyMenu);
+                let rows: Vec<_> =
+                    ui.canvas.hits.iter().filter(|(_, a)| matches!(a, ToyPick(_))).map(|(r, _)| *r).collect();
+                let (top, bottom) = (rows[0].y, rows[5].y + rows[5].h);
+                assert!(top > 68 && bottom < 640, "{top}..{bottom}");
+                assert!(bottom <= r.y || top >= r.y + r.h, "菜单盖住了按钮：{top}..{bottom}，{}", r.y);
+                press(&mut ui, ToyPick(3));
+                assert_eq!((ui.settings.toy, ui.popup), (Plaything::Mouse, None));
+                menus += 1;
+            }
+            ui.wheel(1);
+            ui.frame(0.6);
+        }
+        assert!(menus > 5);
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Slide(Volume)), "滚到底能看到最后一项");
+        press(&mut ui, Toggle(Bat));
+        press(&mut ui, Step(SleepWait, 1));
+        press(&mut ui, Step(FallWait, 1));
+        press(&mut ui, Limit(0));
+        let s = &ui.settings;
+        assert_eq!((s.bat_cursor, s.sleep_wait, s.fall_wait, s.chase_limit), (false, 3., 2., 1200.));
+        let mut tray = ui.settings.clone();
+        tray.sleep_wait = 5.;
+        ui.sync(tray);
+        ui.frame(0.6);
+        press(&mut ui, Step(SleepWait, -1));
+        assert_eq!(ui.settings.sleep_wait, 4.5);
+    }
     /// 服装图片只画一次；界面没变时只更新预览那一小块。
     #[test]
     fn cached() {
@@ -638,6 +703,16 @@ mod tests {
             press(&mut ui, ConfirmDelete(3));
             press(&mut ui, Page(2));
             shot(&mut ui, "10-settings");
+            press(&mut ui, ToyMenu);
+            shot(&mut ui, "13-toys");
+            press(&mut ui, Cancel);
+            ui.wheel(5);
+            ui.frame(0.6);
+            press(&mut ui, ToyMenu);
+            shot(&mut ui, "14-toys-scrolled");
+            press(&mut ui, Cancel);
+            ui.wheel(-5);
+            ui.frame(0.6);
             let click = |ui: &mut Studio, x, y| {
                 ui.input(x, y, true);
                 ui.release();

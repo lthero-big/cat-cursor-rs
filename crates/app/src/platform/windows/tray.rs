@@ -22,7 +22,7 @@ pub const SLEEP: usize = 11;
 pub const FALL: usize = SLEEP + WAITS.len();
 pub const SPEED: usize = FALL + WAITS.len();
 pub const WAITS: [f64; 6] = [0., 1., 1.5, 2.5, 3.5, 5.];
-pub const LIMITS: [f64; 3] = [1200., 1600., 2400.];
+pub use crate::studio::LIMITS;
 pub const STUDIO: usize = SPEED + LIMITS.len();
 pub const FIRST: usize = STUDIO + 1;
 

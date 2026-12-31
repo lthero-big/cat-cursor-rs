@@ -2,7 +2,19 @@ use super::*;
 use paint::*;
 const GROUPS: &[(&str, &[(Field, &str)])] = &[
     ("显示", &[(Size, "大小"), (Opacity, "不透明度"), (Hide, "隐藏系统鼠标箭头"), (Dot, "点击位置显示小圆点")]),
-    ("行为", &[(Speed, "跟随速度"), (Nap, "离开时打盹"), (Toy, "闲置玩具"), (Keys, "键盘互动")]),
+    (
+        "行为",
+        &[
+            (Speed, "跟随速度"),
+            (Nap, "离开时打盹"),
+            (Toy, "闲置玩具"),
+            (Keys, "键盘互动"),
+            (Bat, "闲时扒拉光标"),
+            (SleepWait, "睡醒后多久追光标"),
+            (FallWait, "晕倒醒来后多久追光标"),
+            (Chase, "醒后追光标速度"),
+        ],
+    ),
     ("声音", &[(Audio, "音效"), (Volume, "音量")]),
 ];
 const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
@@ -119,10 +131,13 @@ impl Studio {
         }
         match self.popup {
             Some(ToyMenu) => {
+                // 跟着按钮走，下面放不下就放到上面
+                let Some(y) = p.hits.iter().find(|(_, a)| *a == ToyMenu).map(|(r, _)| r.y) else { return };
+                let y = if y + 36 + 270 <= 632 { y + 36 } else { y - 272 };
                 p.hit(0, 0, 960, 640, Cancel);
-                p.panel(744, 238, 182, 270, false);
+                p.panel(744, y, 182, 270, false);
                 for (i, t) in TOYS.iter().enumerate() {
-                    p.button(754, 249 + 43 * i as i32, 162, t, ToyPick(i), false)
+                    p.button(754, y + 11 + 43 * i as i32, 162, t, ToyPick(i), false)
                 }
             }
             Some(a) => wardrobe::popup(p, c, s, o, a, self.hsv, (&self.typing, self.fresh)),
@@ -230,10 +245,27 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
                         p.hit(556, y - 21, 260, 42, Slide(f))
                     }
                 }
-                Speed => {
-                    p.button(775, y - 17, 40, "−", Rate(-1), false);
-                    p.text(-846, y, &format!("{:.0}", s.follow_speed), 15, INK, true);
-                    p.button(876, y - 17, 40, "＋", Rate(1), false)
+                Speed | SleepWait | FallWait => {
+                    let t = match f {
+                        Speed => format!("{:.0}", s.follow_speed),
+                        SleepWait => format!("{} 秒", s.sleep_wait),
+                        _ => format!("{} 秒", s.fall_wait),
+                    };
+                    p.button(775, y - 17, 40, "−", Step(f, -1), false);
+                    p.text(-846, y, &t, 15, INK, true);
+                    p.button(876, y - 17, 40, "＋", Step(f, 1), false)
+                }
+                Chase => {
+                    p.rect(755, y - 17, 161, 34, 10, EDGE);
+                    for (i, label) in ["慢", "中", "快"].iter().enumerate() {
+                        let x = 758 + 52 * i as i32;
+                        let on = s.chase_limit == LIMITS[i];
+                        if on {
+                            p.rect(x, y - 14, 51, 28, 8, WHITE)
+                        }
+                        p.text(-x - 25, y, label, 14, if on { RED } else { MUTED }, true);
+                        p.hit(x, y - 14, 51, 28, Limit(i))
+                    }
                 }
                 Toy => {
                     let i = Plaything::ALL.iter().position(|v| v == &s.toy).unwrap();
@@ -246,6 +278,7 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
                         Hide => s.hide_pointer,
                         Dot => s.show_dot,
                         Keys => s.keyboard_interact,
+                        Bat => s.bat_cursor,
                         _ => s.sounds,
                     };
                     p.rect(

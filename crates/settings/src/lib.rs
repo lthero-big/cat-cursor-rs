@@ -154,7 +154,7 @@ impl Settings {
         if self.follow_speed <= 0. || !self.drag_speed().is_finite() {
             self.follow_speed = 24.;
         } else {
-            self.follow_speed = self.follow_speed.clamp(1.,120.);
+            self.follow_speed = self.follow_speed.clamp(1., 120.);
         }
     }
 }
