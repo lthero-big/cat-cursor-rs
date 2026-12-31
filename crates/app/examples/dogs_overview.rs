@@ -243,6 +243,49 @@ fn render_outfits(gpu: &Offscreen, font: &FontSet, all: &[Character], out: &Path
     println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
 }
 
+fn render_golden_check(gpu: &Offscreen, font: &FontSet, all: &[Character], out: &PathBuf) {
+    let golden = all.iter().find(|c| c.id == "golden").unwrap();
+    let skin = gpu.load(golden).unwrap();
+    let full_outfit = make_outfit(&[
+        (Slot::Head, "top-hat"),
+        (Slot::Eyes, "round-glasses"),
+        (Slot::Ears, "earbuds"),
+        (Slot::Neck, "scarf"),
+        (Slot::Body, "overalls"),
+        (Slot::Back, "backpack"),
+        (Slot::Feet, "rain-boots"),
+    ]);
+    let cells: [(&str, State, Option<&Outfit>); 6] = [
+        ("正面", State::still(Act::Idle, 0.6, -PI / 2.0, 1.6), None),
+        ("侧面", State::still(Act::Idle, 0.6, 0.0, 1.6), None),
+        ("背面", State::still(Act::Idle, 0.6, PI / 2.0, 1.6), None),
+        ("坐姿", State::still(Act::Sit, 0.8, -0.95, 1.6), None),
+        ("跑动", State::still(Act::Run, 0.35, 0.0, 1.6), None),
+        ("穿满服装", State::still(Act::Walk, 0.3, -2.35, 1.6), Some(&full_outfit)),
+    ];
+    let (cols, rows, tw, th, label_h, pad, render_scale) = (3u32, 2u32, 340u32, 320u32, 42u32, 10u32, 3.2f32);
+    let w = pad + cols * (tw + pad);
+    let h = pad + rows * (label_h + th + pad);
+    let mut sheet = Pixmap::new(w, h).unwrap();
+    sheet.fill(color(BG));
+    for (idx, (title, state, outfit)) in cells.iter().enumerate() {
+        let col = idx as u32 % cols;
+        let row = idx as u32 / cols;
+        let x = pad + col * (tw + pad);
+        let y = pad + row * (label_h + th + pad);
+        fill_rect(&mut sheet, x as f32, y as f32, tw as f32, (label_h - 4) as f32, HEADER_BG);
+        draw_text(&mut sheet, font, x as f32 + tw as f32 * 0.5, y as f32 + (label_h - 4) as f32 * 0.5, &format!("金毛 · {title}"), 22.0, FG);
+        fill_rect(&mut sheet, x as f32, (y + label_h) as f32, tw as f32, th as f32, TILE_BG);
+        let tile = match outfit {
+            Some(o) => gpu.dressed(golden, o, Wardrobe::builtin(), state, render_scale).unwrap().0,
+            None => gpu.still(golden, &skin, state, render_scale).unwrap(),
+        };
+        blit_fit(&mut sheet, &tile, x as f32, (y + label_h) as f32, tw as f32, th as f32, true);
+    }
+    sheet.save_png(out).unwrap();
+    println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
+}
+
 fn main() {
     let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "dogs-preview".into()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -252,4 +295,5 @@ fn main() {
     render_overview(&gpu, &font, &all, false, &dir.join("dogs_overview_default.png"));
     render_overview(&gpu, &font, &all, true, &dir.join("dogs_overview_enlarged.png"));
     render_outfits(&gpu, &font, &all, &dir.join("dogs_outfits_check.png"));
+    render_golden_check(&gpu, &font, &all, &dir.join("golden_tail_check.png"));
 }

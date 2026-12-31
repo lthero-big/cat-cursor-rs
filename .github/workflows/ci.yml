@@ -35,7 +35,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       DESKPAW_SHOTS: ${{ github.workspace }}\shots
     steps:

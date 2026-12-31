@@ -296,14 +296,6 @@ impl Rig<'_> {
             }
             Tail::Long { length, fluff, curl, lift } => (length, fluff, curl, lift),
         };
-        const N: usize = 18;
-        let n = N as f32;
-        let seg = 60.0 * length * (1.0 - pose.tuck * 0.55) / n;
-        let radius = |t: f32| {
-            5.2 - 2.2 * t
-                + (fluff - 1.0) * 4.2 * sin(PI * (0.12 + t * 0.86).min(1.0))
-                + if t == 0.0 { 0.8 } else { 0.0 }
-        };
         let upright = (1.0 - pose.tuck) * (1.0 - (pose.roll_x.abs() / (PI * 0.5)).min(1.0));
         let awake = smooth((pose.chest.z - 16.0) / 10.0);
         let c = curl * upright * awake;
@@ -315,33 +307,108 @@ impl Rig<'_> {
         let mut el = pose.tail_up;
         let mut sd = pose.tail_side;
         let mut curl_scale = 1.0f32;
+        let mut low_k = 0.0f32;
         if lift.abs() > 1e-6 {
-            // 仅在站立/走跑（tail_up > 0.2）时调整自然尾角，坐姿与趴地保持原贴地姿态。
+            // 仅在站立/走跑（tail_up > 0.15）时调整自然尾角，坐姿与趴地保持原贴地姿态。
             let standing = smooth((pose.tail_up - 0.15) / 0.45);
             let k = upright * awake * standing;
-            el += lift * k;
             if lift < 0.0 {
-                curl_scale = 1.0 - (1.0 - (1.0 + lift * 0.85).max(0.15)) * k;
+                let drop = (-lift).min(1.2) * k;
+                let s = drop.min(1.0);
+                // 将猫式高竖尾压回水平/略下垂，正面不露出头顶，同时保持自然臀线。
+                el = el * (1.0 - 0.85 * s) - 0.30 * drop;
+                curl_scale = 1.0 - 0.88 * s;
+                base.z -= 1.8 * s;
+                p = pose.hip + base;
+                low_k = s;
+            } else {
+                el += lift * k;
             }
         }
         if c > 0.0 {
             el += 0.48 * c + (0.25 - pose.tail_up).max(0.0) * 0.55 * c.min(1.0);
             sd /= 1.0 + 0.42 * c;
         }
-        for i in 0..N {
+        let feathered_low = lift < 0.0 && fluff > 1.0;
+        let count = if feathered_low { 14usize } else { 18usize };
+        let n = count as f32;
+        let seg = 60.0 * length * (1.0 - pose.tuck * 0.55) / n;
+        let core_fluff = if feathered_low { 1.0 + (fluff - 1.0) * 0.18 } else { fluff };
+        let radius = |t: f32| {
+            5.2 - 2.2 * t
+                + (core_fluff - 1.0) * 4.2 * sin(PI * (0.12 + t * 0.86).min(1.0))
+                + if t == 0.0 { 0.8 } else { 0.0 }
+        };
+        let mut spine_pts = [v3(0.0, 0.0, 0.0); 15];
+        let mut spine_ups = [v3(0.0, 0.0, 0.0); 15];
+        if feathered_low {
+            spine_pts[0] = p;
+            spine_ups[0] = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
+        }
+        for i in 0..count {
             let mut q = p + v3(-cos(el) * cos(sd), cos(el) * sin(sd), sin(el)) * seg;
             if !self.rolling {
                 q.z = q.z.max(4.5);
             }
             let (t0, t1) = (i as f32 / n, (i + 1) as f32 / n);
-            let e = Extra { up: v3(-1.0, 0.0, 0.0), t0, t1, ..UP };
-            self.add((p, radius(t0)), (q, radius(t1)), Part::Tail, if i == 0 { 7.0 } else { 1.5 }, e);
+            // 垂直于每段尾骨轴向的法线：避免与尾骨平行而在胶囊交界处产生一圈圈横纹。
+            let perp_up = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
+            let up = if lift < 0.0 {
+                perp_up
+            } else if c > 0.0 {
+                perp_up * -1.0
+            } else {
+                v3(-1.0, 0.0, 0.0)
+            };
+            let blend = if i == 0 {
+                7.0
+            } else if feathered_low {
+                2.5
+            } else {
+                1.5
+            };
+            let e = Extra { up, t0, t1, ..UP };
+            self.add((p, radius(t0)), (q, radius(t1)), Part::Tail, blend, e);
+            if feathered_low {
+                spine_pts[i + 1] = q;
+                spine_ups[i + 1] = perp_up;
+            }
             p = q;
             // 越靠近尾尖卷得越多，并有一道慢波传过去。
             let w = i as f32 / (n - 1.0);
             let share = 7.0 / n * (0.55 + 0.9 * w);
             el += (pose.tail_curl * curl_scale + 0.54 * c) * 1.16 * share;
             sd += (pose.tail_side_curl + pose.tail_wave * sin(time * 3.2 - w * 3.4)) * share;
+        }
+        if feathered_low {
+            // 下垂/水平长毛尾只在下侧挂出羽饰长毛（14 + 4 = 18 段长尾），顶部保持修长顺滑。
+            let f = fluff - 1.0;
+            let plume_scale = low_k * (1.0 - pose.tuck * 0.85);
+            let t_start = 0.50 - 0.36 * low_k;
+            let t_end = 0.92 - 0.06 * low_k;
+            let sample = |arr: &[V3; 15], t: f32| {
+                let s = (t * n).clamp(0.0, n);
+                let i = (s.floor() as usize).min(count - 1);
+                V3::mix(arr[i], arr[i + 1], s - i as f32)
+            };
+            let arch = |u: f32| sin(PI * u.clamp(0.0, 1.0));
+            for j in 0..4usize {
+                let (u0, u1) = (j as f32 / 4.0, (j + 1) as f32 / 4.0);
+                let (t0, t1) = (t_start + (t_end - t_start) * u0, t_start + (t_end - t_start) * u1);
+                let (up0, up1) = (sample(&spine_ups, t0).unit(), sample(&spine_ups, t1).unit());
+                let hang0 = f * 12.0 * plume_scale * arch(u0 * 0.85 + 0.08);
+                let hang1 = f * 12.0 * plume_scale * arch(u1 * 0.85 + 0.08);
+                let mut pa = sample(&spine_pts, t0) - up0 * hang0;
+                let mut pb = sample(&spine_pts, t1) - up1 * hang1;
+                if !self.rolling {
+                    pa.z = pa.z.max(4.5);
+                    pb.z = pb.z.max(4.5);
+                }
+                let r0 = (2.0 + f * 3.8 * arch(u0 * 0.85 + 0.08)) * (0.55 + 0.45 * low_k);
+                let r1 = (2.0 + f * 3.8 * arch(u1 * 0.85 + 0.08)) * (0.55 + 0.45 * low_k);
+                let e = Extra { up: up0, t0, t1, ..UP };
+                self.add((pa, r0), (pb, r1), Part::Tail, 4.5, e);
+            }
         }
     }
 }
@@ -492,7 +559,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     let spinner = if state.act == Act::Loading { frac(time * 1.1) } else { -1.0 };
     // 屁股上的小「x」：跟躯干一起走；长尾角色放在尾根与下腹花纹之间（蓬尾按蓬松度略下移），坐姿温和下移避免埋地，短圆尾按尾球相对臀部比例下移。
     let tail_drop = match spec.tail {
-        Tail::Long { fluff, .. } => 0.08 * (fluff - 1.0).max(0.0),
+        Tail::Long { fluff, lift, .. } => 0.08 * (fluff - 1.0).max(0.0) + if lift < 0.0 { 0.28 } else { 0.0 },
         Tail::Puff { size, .. } => 0.90 * (7.0 * size / hip_r).min(0.55),
     };
     let butt_z = ((-axis.z * 0.25).clamp(-0.15, 0.0) - 0.06 - tail_drop).clamp(-0.56, 0.0);

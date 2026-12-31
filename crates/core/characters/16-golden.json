@@ -12,6 +12,6 @@
   "ears": { "shape": "floppy", "size": 1.06, "inner": "BA7526", "both_marked": true },
   "muzzle": { "base_radius": 11.2, "length": 24, "tip_radius": 8.2, "drop": 6.8, "blend": 4.5 },
   "nose": { "reach": 1.44, "drop": 0.25, "width": 0.17, "height": 0.12, "color": "1A130F", "smile": true },
-  "tail": { "shape": "long", "length": 1.12, "fluff": 2.35, "lift": -0.78 },
+  "tail": { "shape": "long", "length": 0.78, "fluff": 1.48, "lift": -1 },
   "outline": { "color": "FAFAF7", "width": 1 }
 }
