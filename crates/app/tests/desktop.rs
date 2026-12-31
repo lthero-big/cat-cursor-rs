@@ -244,6 +244,9 @@ fn launch_in(local_appdata: &Path, display: &str, own: &[[u8; 4]]) -> Child {
                 std::fs::read_to_string(std::env::temp_dir().join("deskpaw.log")).unwrap_or_default()
             );
         }
+        if let Ok(hwnd) = unsafe { FindWindowW(w!("DeskPawOverlay"), None) } {
+            assert!(!unsafe { IsHungAppWindow(hwnd) }.as_bool(), "启动时窗口无响应");
+        }
         overlay().is_some() && arrow() != own
     });
     child
@@ -288,11 +291,12 @@ impl Drop for Cleanup {
 fn check(display: &str, own: &[[u8; 4]]) {
     let foreground = unsafe { GetForegroundWindow() };
     unsafe { SetCursorPos(200, 200) }.unwrap();
+    let launched = Instant::now();
     let mut child = launch(display, own);
-    // CI 用处理器模拟显卡，画第一帧要几秒，期间程序不会动
+    // 保留窗口显示后的原始计时，另计包含后台预热的总耗时
     let start = Instant::now();
     wait_for("猫出现在画面上", 30, || overlay().is_some_and(|cat| Shot::take(cat, "first").dark() > 0));
-    println!("{display}：等了 {:?} 才看到猫", start.elapsed());
+    println!("{display}：等了 {:?} 才看到猫，含进程启动和预热共 {:?}", start.elapsed(), launched.elapsed());
 
     // 移动并跟随
     for i in 0..40 {
@@ -878,9 +882,9 @@ fn survives_faults(own: &[[u8; 4]]) {
     // 小猫自己丢失显卡：几次重建失败后恢复
     let mut child = launch_with_fault("display", own);
     wait_log(&mut child, "显示失败（第 4 次", 1);
-    // 重建时要编译着色器，CI 用处理器模拟显卡，和启动时一样会停几秒
+    // 后台重建时窗口也要保持响应
     wait_for("重建显示", 60, || {
-        assert_eq!(child.try_wait().unwrap(), None, "小猫退出了，日志：\n{}", log_of(&child));
+        assert_running(&mut child);
         log_of(&child).contains("已重新准备显示")
     });
     pump(Duration::from_millis(500));
