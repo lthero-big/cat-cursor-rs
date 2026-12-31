@@ -33,20 +33,7 @@ fn posed(c: &Character, outfit: &Outfit, state: &State) -> Drawing {
 fn shortcuts_do_not_change_a_single_pixel() {
     let _gpu = one_at_a_time();
     let animals = animals();
-    let states: Vec<State> = Act::ALL
-        .into_iter()
-        .flat_map(|act| [(0.15, -2.3), (0.55, -0.8), (1.3, 1.5), (2.1, 3.0)].map(|(t, h)| State::still(act, t, h, 1.6)))
-        .chain([Toy::Yarn, Toy::Mouse, Toy::Feather, Toy::Fish].into_iter().flat_map(|toy| {
-            [(0.4, -2.3), (2.6, -0.8), (3.6, -2.3), (5.2, -0.8)].map(|(t, h)| State::still_play(toy, t, h))
-        }))
-        .chain(IdleMove::ALL.into_iter().flat_map(|m| {
-            [(0.22, -2.35), (0.38, -0.8), (0.55, 0.0), (0.82, -1.57)].map(move |(u, h)| {
-                let mut s = State::still(Act::Idle, m.duration() * u, h, 1.6);
-                s.idle_move = Some(m);
-                s
-            })
-        }))
-        .collect();
+    let states = samples();
     let (fast, slow) = (Offscreen::new().unwrap(), Offscreen::with_culling(false).unwrap());
     for (i, state) in states.iter().enumerate() {
         let outfits = [
@@ -187,5 +174,84 @@ fn small_pictures_share_one_submit_and_upload_only_what_is_visible() {
     let under = gpu.image_with(&drawing, &skin, 1.0, &layers).unwrap();
     for (a, b) in bare.pixels().zip(under.pixels()).filter(|(a, _)| a[3] == 0 || a[3] == 255) {
         assert_eq!(b.0, if a[3] == 0 { [255, 0, 0, 255] } else { a.0 });
+    }
+}
+
+fn samples() -> Vec<State> {
+    let states: Vec<State> = Act::ALL
+        .into_iter()
+        .flat_map(|act| [(0.15, -2.3), (0.55, -0.8), (1.3, 1.5), (2.1, 3.0)].map(|(t, h)| State::still(act, t, h, 1.6)))
+        .chain([Toy::Yarn, Toy::Mouse, Toy::Feather, Toy::Fish].into_iter().flat_map(|toy| {
+            [(0.4, -2.3), (2.6, -0.8), (3.6, -2.3), (5.2, -0.8)].map(|(t, h)| State::still_play(toy, t, h))
+        }))
+        .chain(IdleMove::ALL.into_iter().flat_map(|m| {
+            [(0.22, -2.35), (0.38, -0.8), (0.55, 0.0), (0.82, -1.57)].map(move |(u, h)| {
+                let mut s = State::still(Act::Idle, m.duration() * u, h, 1.6);
+                s.idle_move = Some(m);
+                s
+            })
+        }))
+        .collect();
+    states
+}
+
+#[test]
+fn compare_sampling() {
+    use std::io::Write;
+    let _gpu = one_at_a_time();
+    let (old, new) = (Offscreen::baseline().unwrap(), Offscreen::new().unwrap());
+    let mut total = 0u64;
+    let (mut frames, mut changed_frames, mut changed, mut max) = (0, 0, 0u64, 0);
+    let mut worst = None;
+    let animals = builtins();
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, state) in samples().iter().enumerate() {
+        for (j, outfit) in [
+            Outfit::default(),
+            heaviest(),
+            Outfit::random(Wardrobe::builtin(), i as u64),
+            Outfit::random(Wardrobe::builtin(), 1000 + i as u64),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let c = &animals[(i * 5 + j * 3) % animals.len()];
+            seen.insert(&c.id);
+            let scale = [0.72, 1.0, 0.5, 1.44][(i / 2 + j) % 4];
+            let drawing = posed(c, outfit, state);
+            let a = old.image(&drawing, &old.load(c).unwrap(), scale).unwrap();
+            let b = new.image(&drawing, &new.load(c).unwrap(), scale).unwrap();
+            assert_eq!(a.dimensions(), b.dimensions());
+            frames += 1;
+            total += u64::from(a.width() * a.height());
+            if a == b {
+                continue;
+            }
+            changed_frames += 1;
+            let mut peak = 0;
+            let mut n = 0;
+            for (p, q) in a.pixels().zip(b.pixels()).filter(|(p, q)| p != q) {
+                n += 1;
+                for k in 0..4 {
+                    peak = peak.max(p[k].abs_diff(q[k]));
+                }
+            }
+            changed += n;
+            if peak > max {
+                max = peak;
+                worst = Some((a, b, format!("{} {:?} i={i} outfit={j} scale={scale} pixels={n}", c.id, state.act)));
+            }
+        }
+    }
+    writeln!(std::io::stdout(),"sampling {:?} {seen:?} frames={frames} changed_frames={changed_frames} pixels={total} changed={changed} max={max}",new.adapter).unwrap();
+    assert_eq!(seen.len(), animals.len());
+    if let Some((a, b, label)) = worst {
+        let path = std::env::var("DESKPAW_SHOTS")
+            .or_else(|_| std::env::var("STUDIO_SHOTS"))
+            .unwrap_or_else(|_| "target".into());
+        std::fs::create_dir_all(&path).unwrap();
+        a.save(format!("{path}/old.png")).unwrap();
+        b.save(format!("{path}/new.png")).unwrap();
+        panic!("{label}");
     }
 }

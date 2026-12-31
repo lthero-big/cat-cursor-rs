@@ -13,6 +13,22 @@ pub struct Offscreen {
 }
 
 impl Offscreen {
+    // 仅本次对照使用，使用基线版本的 fs。
+    pub fn baseline() -> Result<Self, String> {
+        let gpu = device::open(&device::instance(), None, false, wgpu::Features::empty())?;
+        let source = include_str!("cat.wgsl").split_once("@fragment fn fs").unwrap().0.to_owned()
+            + r#"@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let c = shade(pos.xy); let e = fwidth(c.rgb);
+    if max(e.x, max(e.y, e.z)) < 0.06 { return c; }
+    return (shade(pos.xy + vec2f(-0.125, -0.375)) + shade(pos.xy + vec2f(0.375, -0.125))
+        + shade(pos.xy + vec2f(-0.375, 0.125)) + shade(pos.xy + vec2f(0.125, 0.375))) * 0.25;
+}
+"#;
+        let renderer =
+            Renderer::with_shader(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm, true, source.leak());
+        Ok(Offscreen { renderer, device: gpu.device, queue: gpu.queue, fault: gpu.fault, adapter: gpu.name })
+    }
+
     pub fn new() -> Result<Self, String> {
         Self::open(true, false)
     }
