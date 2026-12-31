@@ -1,1 +1,1 @@
-@start "" "%~dp0cat-cursor.exe" --display wgpu
+@start "" "%~dp0deskpaw.exe" --display wgpu

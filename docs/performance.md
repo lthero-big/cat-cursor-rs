@@ -3,12 +3,12 @@
 ## 测量
 
 ```
-cat-cursor.exe --perf-log 日志.txt                    记录正常使用，每分钟一段，退出时写完最后一段
-cat-cursor.exe --perf-log 日志.txt --playback 名称    播放约 25 秒内置操作后自动退出
+deskpaw.exe --perf-log 日志.txt                    记录正常使用，每分钟一段，退出时写完最后一段
+deskpaw.exe --perf-log 日志.txt --playback 名称    播放约 25 秒内置操作后自动退出
 ```
 
-- 播放时使用默认设置，随机动作固定，不读鼠标，不移动光标，不替换系统箭头，不发声。正在运行的小猫会先退出。
-- 两个版本先后写进同一个文件，就能直接对比。`trial/5-perf-test.cmd` 会依次运行 `cat-cursor-before.exe`（有的话）和 `cat-cursor.exe`。
+- 播放时使用默认设置，随机动作固定，不读鼠标，不移动光标，不替换系统箭头，不发声。正在运行的桌宠会先退出。
+- 两个版本先后写进同一个文件，就能直接对比。`trial/5-perf-test.cmd` 会依次运行 `deskpaw-before.exe`（有的话）和 `deskpaw.exe`。
 - 日志不含鼠标位置、按键、用户名和文件路径，程序也不联网。
 
 | 日志里的项目 | 含义 |

@@ -7,7 +7,7 @@ use cat_settings::{Plaything, Settings};
 use paint::Canvas;
 use tiny_skia::Pixmap;
 
-pub const NAME: &str = "小猫光标";
+pub const NAME: &str = "DeskPaw（桌爪）";
 /// The same 36-unit paw artwork feeds the title bar and Win32 icon.
 pub const PAW: [(i32, i32, i32); 7] =
     [(8, 17, 3), (15, 11, 3), (22, 11, 3), (28, 17, 3), (14, 24, 5), (22, 24, 5), (18, 21, 5)];

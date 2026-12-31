@@ -1,4 +1,4 @@
-//! 自动测试用：人为制造故障。不设置 `CAT_CURSOR_FAULT` 时什么也不做。
+//! 自动测试用：人为制造故障。不设置 `DESKPAW_FAULT` 时什么也不做。
 //!
 //! | 值 | 故障 |
 //! |---|---|
@@ -10,7 +10,7 @@
 use super::{present::Presenter, Result};
 
 pub fn on(name: &str) -> bool {
-    std::env::var_os("CAT_CURSOR_FAULT").is_some_and(|v| v == name)
+    std::env::var_os("DESKPAW_FAULT").is_some_and(|v| v == name)
 }
 
 /// 小猫显示部分的故障。

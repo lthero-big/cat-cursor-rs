@@ -149,7 +149,7 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
     let mut ui = Studio::new(s, width as f32 / 960., gpu)?;
     let mut replaced = false;
     step("正在创建窗口");
-    let class = w!("CatCursorStudio");
+    let class = w!("DeskPawStudio");
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
         let wc = WNDCLASSW {

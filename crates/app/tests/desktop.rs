@@ -1,20 +1,26 @@
 //! 在真实的 Windows 桌面上运行 exe，检查窗口和系统箭头。
 //!
 //! 会移动鼠标、点击并替换系统箭头，所以默认跳过；CI 用 `--ignored` 运行。
-//! 设置 `CAT_CURSOR_SHOTS` 时另存截图。
+//! 设置 `DESKPAW_SHOTS` 时另存截图。
 #![cfg(windows)]
 
 use std::cell::Cell;
+use std::path::Path;
 use std::process::{Child, Command};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc,
+};
 use std::time::{Duration, Instant};
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const EXE: &str = env!("CARGO_BIN_EXE_cat-cursor");
+const EXE: &str = env!("CARGO_BIN_EXE_deskpaw");
 
 thread_local!(static CLICKS: Cell<u32> = const { Cell::new(0) });
 
@@ -36,7 +42,7 @@ impl Backdrop {
                 hInstance: instance,
                 hbrBackground: CreateSolidBrush(COLORREF(0xFFFFFF)),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap(),
-                lpszClassName: w!("CatCursorTestBackdrop"),
+                lpszClassName: w!("DeskPawTestBackdrop"),
                 ..Default::default()
             };
             assert_ne!(RegisterClassW(&class), 0);
@@ -117,7 +123,7 @@ fn arrow() -> Vec<[u8; 4]> {
 }
 
 fn overlay() -> Option<HWND> {
-    unsafe { FindWindowW(w!("CatCursorRsOverlay"), None) }.ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
+    unsafe { FindWindowW(w!("DeskPawOverlay"), None) }.ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
 }
 
 fn rect(hwnd: HWND) -> RECT {
@@ -142,7 +148,7 @@ impl Shot {
             ReleaseDC(None, screen);
         });
         let shot = Self { width: width as usize, height: height as usize, data };
-        if let Some(dir) = std::env::var_os("CAT_CURSOR_SHOTS") {
+        if let Some(dir) = std::env::var_os("DESKPAW_SHOTS") {
             let mut file = format!("P6\n{width} {height}\n255\n").into_bytes();
             shot.data.iter().for_each(|p| file.extend([p[2], p[1], p[0]]));
             std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), file).unwrap();
@@ -193,27 +199,34 @@ fn press_hotkey() {
 }
 
 fn copies() -> usize {
-    let out =
-        Command::new("tasklist").args(["/FI", "IMAGENAME eq cat-cursor.exe", "/FO", "CSV", "/NH"]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).matches("cat-cursor.exe").count()
+    let out = Command::new("tasklist").args(["/FI", "IMAGENAME eq deskpaw.exe", "/FO", "CSV", "/NH"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).matches("deskpaw.exe").count()
+}
+
+fn exe_in(local_appdata: &Path, args: &[&str]) -> Child {
+    Command::new(EXE).env("LOCALAPPDATA", local_appdata).args(args).env("DESKPAW_QUIET", "1").spawn().unwrap()
 }
 
 fn exe(args: &[&str]) -> Child {
-    Command::new(EXE).env("LOCALAPPDATA", test_dir()).args(args).env("CAT_CURSOR_QUIET", "1").spawn().unwrap()
+    exe_in(&test_dir(), args)
 }
 
-fn launch(display: &str, own: &[[u8; 4]]) -> Child {
-    let mut child = exe(&["--display", display]);
+fn launch_in(local_appdata: &Path, display: &str, own: &[[u8; 4]]) -> Child {
+    let mut child = exe_in(local_appdata, &["--display", display]);
     wait_for("程序启动", 30, || {
         if let Some(status) = child.try_wait().unwrap() {
             panic!(
                 "程序提前退出：{status}，日志：{}",
-                std::fs::read_to_string(std::env::temp_dir().join("cat-cursor.log")).unwrap_or_default()
+                std::fs::read_to_string(std::env::temp_dir().join("deskpaw.log")).unwrap_or_default()
             );
         }
         overlay().is_some() && arrow() != own
     });
     child
+}
+
+fn launch(display: &str, own: &[[u8; 4]]) -> Child {
+    launch_in(&test_dir(), display, own)
 }
 
 fn assert_all_gone(own: &[[u8; 4]], how: &str) {
@@ -223,13 +236,13 @@ fn assert_all_gone(own: &[[u8; 4]], how: &str) {
 
 /// 隔离用户设置，保证测试从默认角色开始。
 fn test_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("cat-cursor-desktop-{}", std::process::id()))
+    std::env::temp_dir().join(format!("deskpaw-desktop-{}", std::process::id()))
 }
 /// 测试失败时也要还原桌面。
 struct Cleanup;
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let _ = Command::new("taskkill").args(["/F", "/IM", "cat-cursor.exe"]).output();
+        let _ = Command::new("taskkill").args(["/F", "/IM", "deskpaw.exe"]).output();
         let _ = exe(&["--restore"]).wait();
     }
 }
@@ -315,7 +328,7 @@ fn check(display: &str, own: &[[u8; 4]]) {
 
 /// 播放内置操作并生成性能日志：自己退出，不动光标和系统箭头，日志里没有用户名和路径。
 fn plays_back_and_logs(own: &[[u8; 4]]) {
-    let file = std::env::temp_dir().join(format!("cat-cursor-perf-{}.txt", std::process::id()));
+    let file = std::env::temp_dir().join(format!("deskpaw-perf-{}.txt", std::process::id()));
     unsafe { SetCursorPos(37, 41) }.unwrap();
     let mut child = exe(&["--perf-log", file.to_str().unwrap(), "--playback", "ci"]);
     wait_for("播放结束", 60, || {
@@ -328,7 +341,7 @@ fn plays_back_and_logs(own: &[[u8; 4]]) {
     assert_eq!((at.x, at.y), (37, 41), "播放时移动了真实光标");
     let text = std::fs::read_to_string(&file).unwrap();
     println!("{text}");
-    if let Some(dir) = std::env::var_os("CAT_CURSOR_SHOTS") {
+    if let Some(dir) = std::env::var_os("DESKPAW_SHOTS") {
         std::fs::copy(&file, std::path::Path::new(&dir).join("perf-log.txt")).unwrap();
     }
     std::fs::remove_file(&file).unwrap();
@@ -344,7 +357,7 @@ fn plays_back_and_logs(own: &[[u8; 4]]) {
 
 /// 程序到目前为止写的日志，只含 `child` 这一个进程的。
 fn log_of(child: &Child) -> String {
-    let text = std::fs::read(std::env::temp_dir().join("cat-cursor.log")).unwrap_or_default();
+    let text = std::fs::read(std::env::temp_dir().join("deskpaw.log")).unwrap_or_default();
     let mine = format!("[{}] ", child.id());
     String::from_utf8_lossy(&text).lines().filter(|l| l.starts_with(&mine)).map(|l| format!("{l}\n")).collect()
 }
@@ -378,7 +391,7 @@ fn assert_follows(child: &mut Child) {
 }
 
 fn studio() -> Option<HWND> {
-    unsafe { FindWindowW(w!("CatCursorStudio"), None) }.ok()
+    unsafe { FindWindowW(w!("DeskPawStudio"), None) }.ok()
 }
 
 /// 与双击托盘图标相同。
@@ -465,9 +478,9 @@ fn settings_window(own: &[[u8; 4]]) {
 
 /// 人为制造故障，见 `platform/windows/fault.rs`。
 fn launch_with_fault(fault: &str, own: &[[u8; 4]]) -> Child {
-    std::env::set_var("CAT_CURSOR_FAULT", fault);
+    std::env::set_var("DESKPAW_FAULT", fault);
     let child = launch("wgpu", own);
-    std::env::remove_var("CAT_CURSOR_FAULT");
+    std::env::remove_var("DESKPAW_FAULT");
     child
 }
 
@@ -522,17 +535,110 @@ fn survives_faults(own: &[[u8; 4]]) {
     assert_all_gone(own, "等待重建时退出");
 }
 
+/// 真实启动流程下，旧目录 `CatCursorRs` 的设置、换装与自定义角色会被迁移到 `DeskPaw`，且旧目录保持原样。
+fn migrates_legacy_settings_on_desktop(own: &[[u8; 4]]) {
+    let root = std::env::temp_dir().join(format!("deskpaw-migrate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let old_dir = root.join("CatCursorRs");
+    let new_dir = root.join("DeskPaw");
+    let img_key = {
+        let mut store = cat_settings::Store::open(&old_dir).unwrap();
+        store
+            .update(|s| {
+                s.selected = "marmalade".into();
+                s.size = 96.;
+                s.outfits.insert(
+                    "marmalade".into(),
+                    serde_json::json!({"schema_version": 1, "head": {"item": "beanie", "colors": ["2F8F83"]}}),
+                );
+                s.presets.push(serde_json::json!({"name": "秋日出游", "schema_version": 1}));
+            })
+            .unwrap();
+        let src = root.join("pet.png");
+        std::fs::write(&src, b"\x89PNG\r\n\x1a\ndeskpaw-migrate").unwrap();
+        let key = store.import_image(&src).unwrap();
+        store.add("旧版角色", serde_json::json!({"kind": "picture", "image": key})).unwrap();
+        store.flush().unwrap();
+        key
+    };
+    let old_settings = std::fs::read(old_dir.join("settings.json")).unwrap();
+    let old_chars = std::fs::read(old_dir.join("characters.json")).unwrap();
+
+    let mut child = launch_in(&root, "layered", own);
+    assert!(exe_in(&root, &["--quit"]).wait().unwrap().success());
+    assert!(child.wait().unwrap().success());
+    assert_all_gone(own, "迁移启动后退出");
+
+    assert!(new_dir.join("settings.json").is_file(), "新目录缺少迁移后的 settings.json");
+    assert_eq!(std::fs::read(old_dir.join("settings.json")).unwrap(), old_settings, "旧目录 settings.json 被改动");
+    assert_eq!(std::fs::read(old_dir.join("characters.json")).unwrap(), old_chars, "旧目录 characters.json 被改动");
+    let migrated = cat_settings::Store::open(&new_dir).unwrap();
+    assert_eq!(migrated.settings().selected, "marmalade");
+    assert_eq!(migrated.settings().size, 96.);
+    assert!(migrated.settings().outfits.contains_key("marmalade"));
+    assert_eq!(migrated.settings().presets.len(), 1);
+    assert_eq!(migrated.characters().len(), 1);
+    assert_eq!(migrated.characters()[0].name, "旧版角色");
+    assert_eq!(migrated.image(&img_key).unwrap(), b"\x89PNG\r\n\x1a\ndeskpaw-migrate");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 旧名称的程序在运行时启动新版：旧程序收到退出信号并释放锁，旧守护进程不会误恢复箭头，最终退出后系统箭头恢复。
+fn takes_over_from_legacy_instance(own: &[[u8; 4]]) {
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let legacy_quit_seen = Arc::new(AtomicBool::new(false));
+    let guard_claimed_legacy = Arc::new(AtomicBool::new(false));
+    let quit_flag = Arc::clone(&legacy_quit_seen);
+    let guard_flag = Arc::clone(&guard_claimed_legacy);
+
+    let legacy = std::thread::spawn(move || unsafe {
+        let quit = CreateEventW(None, false, false, w!("Local\\CatCursorRs.Quit")).unwrap();
+        let mutex = CreateMutexW(None, false, w!("Local\\CatCursorRs.App")).unwrap();
+        assert_eq!(WaitForSingleObject(mutex, 5000), WAIT_OBJECT_0, "未能占住旧版互斥锁");
+        ready_tx.send(()).unwrap();
+        if WaitForSingleObject(quit, 15000) == WAIT_OBJECT_0 {
+            quit_flag.store(true, Ordering::SeqCst);
+        }
+        let _ = ReleaseMutex(mutex);
+        let _ = CloseHandle(mutex);
+        let _ = CloseHandle(quit);
+
+        // 模拟旧版守护进程在旧主进程退出后尝试抢旧锁；新版已接替并持有旧锁，应抢不到。
+        std::thread::sleep(Duration::from_millis(200));
+        let check = CreateMutexW(None, false, w!("Local\\CatCursorRs.App")).unwrap();
+        if WaitForSingleObject(check, 0) == WAIT_OBJECT_0 {
+            guard_flag.store(true, Ordering::SeqCst);
+            let _ = ReleaseMutex(check);
+        }
+        let _ = CloseHandle(check);
+    });
+    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let mut child = launch("layered", own);
+    legacy.join().unwrap();
+    assert!(legacy_quit_seen.load(Ordering::SeqCst), "新版启动时未通知旧版退出");
+    assert!(!guard_claimed_legacy.load(Ordering::SeqCst), "新版未持续持有旧版互斥锁，旧守护进程可能误恢复箭头");
+    assert_eq!(copies(), 2, "应只剩新版主程序和它的守护进程");
+    assert!(arrow() != own, "接替旧版后圆点被撤掉");
+
+    assert!(exe(&["--quit"]).wait().unwrap().success());
+    assert!(child.wait().unwrap().success());
+    assert_all_gone(own, "接替旧版后退出");
+}
+
 /// 桌面只有一个，所以各项检查放在同一个测试里依次进行。
 #[test]
 #[ignore = "会控制鼠标并替换系统箭头"]
 fn works_on_a_real_desktop() {
-    assert_eq!(copies(), 0, "请先退出正在运行的 Cat Cursor");
+    assert_eq!(copies(), 0, "请先退出正在运行的 DeskPaw");
     let own = arrow();
     let _cleanup = Cleanup;
     let backdrop = Backdrop::new();
     pump(Duration::from_millis(300));
     assert!(unsafe { IsWindowVisible(backdrop.0) }.as_bool());
 
+    migrates_legacy_settings_on_desktop(&own);
+    takes_over_from_legacy_instance(&own);
     plays_back_and_logs(&own);
     check("wgpu", &own);
     check("layered", &own);
