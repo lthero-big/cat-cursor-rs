@@ -152,9 +152,12 @@ impl Shot {
     fn count(&self, test: impl Fn(&[u8; 4]) -> bool) -> usize {
         self.data.iter().filter(|p| test(p)).count()
     }
+    fn dark(&self) -> usize {
+        self.count(|p| p[0] < 60 && p[1] < 60 && p[2] < 60)
+    }
     /// 白底上有一只黑猫，且四角透明、没有黑框。
     fn assert_cat(&self, when: &str) {
-        let dark = self.count(|p| p[0] < 60 && p[1] < 60 && p[2] < 60);
+        let dark = self.dark();
         let white = self.count(|p| p[0] > 250 && p[1] > 250 && p[2] > 250);
         let area = self.data.len();
         assert!(dark > area / 55, "{when}：看不到猫，深色像素 {dark}/{area}");
@@ -233,7 +236,12 @@ impl Drop for Cleanup {
 
 fn check(display: &str, own: &[[u8; 4]]) {
     let foreground = unsafe { GetForegroundWindow() };
+    unsafe { SetCursorPos(200, 200) }.unwrap();
     let mut child = launch(display, own);
+    // CI 用处理器模拟显卡，画第一帧要几秒，期间程序不会动
+    let start = Instant::now();
+    wait_for("猫出现在画面上", 30, || overlay().is_some_and(|cat| Shot::take(cat, "first").dark() > 0));
+    println!("{display}：等了 {:?} 才看到猫", start.elapsed());
 
     // 移动并跟随
     for i in 0..40 {
