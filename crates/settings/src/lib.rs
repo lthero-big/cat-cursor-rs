@@ -13,6 +13,59 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Plaything {
+    None,
+    Any,
+    #[default]
+    Yarn,
+    Mouse,
+    Feather,
+    Fish,
+}
+
+impl Plaything {
+    pub const ALL: [Plaything; 6] = [
+        Plaything::None,
+        Plaything::Any,
+        Plaything::Yarn,
+        Plaything::Mouse,
+        Plaything::Feather,
+        Plaything::Fish,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Plaything::None => "none",
+            Plaything::Any => "any",
+            Plaything::Yarn => "yarn",
+            Plaything::Mouse => "mouse",
+            Plaything::Feather => "feather",
+            Plaything::Fish => "fish",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "none" => Plaything::None,
+            "any" => Plaything::Any,
+            "yarn" => Plaything::Yarn,
+            "mouse" => Plaything::Mouse,
+            "feather" => Plaything::Feather,
+            "fish" => Plaything::Fish,
+            _ => Plaything::Yarn,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Plaything {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -25,6 +78,7 @@ pub struct Settings {
     pub show_dot: bool,
     pub hide_typing: bool,
     pub naps: bool,
+    pub toy: Plaything,
     pub sounds: bool,
     pub sound_volume: f64,
     #[serde(flatten)]
@@ -43,6 +97,7 @@ impl Default for Settings {
             show_dot: true,
             hide_typing: true,
             naps: true,
+            toy: Plaything::Yarn,
             sounds: true,
             sound_volume: 0.5,
             extra: Map::new(),

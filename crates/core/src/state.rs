@@ -1,4 +1,4 @@
-use crate::{math::*, Act, Rng};
+use crate::{math::*, Act, Plaything, Rng, Toy, ToySpot};
 
 /// 动作状态机的输出：在做什么、做到哪里、朝向哪边。
 ///
@@ -26,6 +26,14 @@ pub struct State {
     pub roll_speed: f32,
     /// 说话时的音量，0..1。
     pub loudness: f32,
+    /// 允许玩哪种玩具的偏好。
+    pub toys: Plaything,
+    /// 当前正在玩（或刚收起）的具体玩具。
+    pub toy: Toy,
+    /// 玩具轨迹的时钟；停下玩耍后冻结，便于在原位缩小消失。
+    pub toy_time: f32,
+    /// 玩具的显现比例，0..1；开始玩时放大出现，停止后缩小消失。
+    pub toy_show: f32,
     /// 上一个动作。
     pub from: Act,
     /// 动作每开始一次加一，画法靠它发现“换动作”或“同一动作重来”。
@@ -50,6 +58,10 @@ impl Default for State {
             roll_angle: 0.0,
             roll_speed: 5.0,
             loudness: 0.7,
+            toys: Plaything::Yarn,
+            toy: Toy::Yarn,
+            toy_time: 0.0,
+            toy_show: 0.0,
             from: Act::Idle,
             starts: 0,
             left: true,
@@ -65,10 +77,20 @@ impl State {
         let mut s = State { heading, gait, ..State::default() };
         s.play(act, false);
         s.t = t;
+        s.toy_time = t;
+        s.toy_show = if act == Act::Play { 1.0 } else { 0.0 };
         s.time = t;
         s.phase = t * gait;
         s.roll_angle = t * s.roll_speed;
         s.left = cos(heading) <= 0.0;
+        s
+    }
+
+    /// 玩某种具体玩具进行到第 `t` 秒的静态状态。
+    pub fn still_play(toy: Toy, t: f32, heading: f32) -> Self {
+        let mut s = State::still(Act::Play, t, heading, 1.6);
+        s.toys = Plaything::from(toy);
+        s.toy = toy;
         s
     }
 
@@ -83,6 +105,29 @@ impl State {
         if act == Act::Roll {
             self.roll_angle = 0.0;
         }
+        if act == Act::Play {
+            match self.toys {
+                Plaything::None | Plaything::Yarn => self.toy = Toy::Yarn,
+                Plaything::Mouse => self.toy = Toy::Mouse,
+                Plaything::Feather => self.toy = Toy::Feather,
+                Plaything::Fish => self.toy = Toy::Fish,
+                Plaything::Any => {}
+            }
+        }
+    }
+
+    /// 进入玩耍状态并指定具体玩具（`Plaything::Any` 抽签后调用）。
+    pub fn play_toy(&mut self, toy: Toy, restart: bool) {
+        if self.act == Act::Play && !restart {
+            return;
+        }
+        self.play(Act::Play, restart);
+        self.toy = toy;
+    }
+
+    /// 当前玩具在猫空间的位置与朝向。
+    pub fn toy_spot(&self) -> ToySpot {
+        self.toy.spot(self.toy_time)
     }
 
     pub fn step(&mut self, dt: f32, rng: &mut Rng) {
@@ -95,6 +140,12 @@ impl State {
         if let Some(d) = self.act.duration() {
             self.t = self.t.min(d);
         }
+        if self.act == Act::Play {
+            self.toy_time = self.t;
+        }
+        let target_show = if self.act == Act::Play { 1.0 } else { 0.0 };
+        let show_rate = if self.act == Act::Play { 9.0 } else { 16.0 };
+        self.toy_show += (target_show - self.toy_show) * (1.0 - libm::expf(-show_rate * dt));
         self.phase = frac(self.phase + self.gait * dt);
         if self.act == Act::Roll {
             self.roll_angle += self.roll_speed * dt;

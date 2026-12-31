@@ -1,4 +1,4 @@
-use cat_settings::{Settings, Store};
+use cat_settings::{Plaything, Settings, Store};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -12,6 +12,7 @@ fn defaults_and_limits() -> io::Result<()> {
     let mut store = Store::open(&dir)?;
     let s = store.settings();
     assert_eq!(s.selected, "midnight");
+    assert_eq!(s.toy, Plaything::Yarn);
     assert!(s.enabled && s.hide_pointer && s.show_dot && s.hide_typing && s.naps && s.sounds);
     assert_eq!(
         (
@@ -155,6 +156,56 @@ fn characters_and_images() -> io::Result<()> {
     assert_eq!(store.image(&key)?, b"picture");
     fs::remove_file(root.join(&key))?;
     assert_eq!(store.image(&key).unwrap_err().kind(), ErrorKind::NotFound);
+    Ok(())
+}
+
+#[test]
+fn toy_setting_defaults_fallbacks_and_persistence() -> io::Result<()> {
+    // 1. 旧设置文件缺少 toy 字段 -> 使用默认毛线球，其他设置保留
+    let dir = tempdir()?;
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"selected":"fox","size":96.0}"#)?;
+    {
+        let store = Store::open(&dir)?;
+        assert_eq!(store.settings().selected, "fox");
+        assert_eq!(store.settings().size, 96.0);
+        assert_eq!(store.settings().toy, Plaything::Yarn);
+    }
+
+    // 2. 无法识别的值（未知字符串、大小写不匹配、非字符串类型）-> 回退默认毛线球且不触发整文件备份重置
+    for raw in [
+        r#"{"size":96.0,"toy":"laser"}"#,
+        r#"{"size":96.0,"toy":""}"#,
+        r#"{"size":96.0,"toy":"YARN"}"#,
+        r#"{"size":96.0,"toy":123}"#,
+        r#"{"size":96.0,"toy":null}"#,
+        r#"{"size":96.0,"toy":true}"#,
+        r#"{"size":96.0,"toy":{"kind":"fish"}}"#,
+    ] {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("settings.json"), raw)?;
+        let store = Store::open(&dir)?;
+        assert_eq!(store.settings().toy, Plaything::Yarn, "输入 {raw} 应回退到默认毛线球");
+        assert_eq!(store.settings().size, 96.0, "输入 {raw} 不应破坏其他设置");
+        let has_bak = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bak"));
+        assert!(!has_bak, "输入 {raw} 不应触发整份设置文件备份重置");
+    }
+
+    // 3. 全部 6 个合法选项写入并在重启（重新打开 Store）后保留
+    for choice in Plaything::ALL {
+        let dir = tempdir()?;
+        {
+            let mut store = Store::open(&dir)?;
+            store.update(|s| s.toy = choice)?;
+            store.flush()?;
+        }
+        let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
+        assert_eq!(saved["toy"], json!(choice.as_str()));
+        let reopened = Store::open(&dir)?;
+        assert_eq!(reopened.settings().toy, choice);
+    }
     Ok(())
 }
 
