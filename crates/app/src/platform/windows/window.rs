@@ -368,8 +368,9 @@ mod tests {
                 let mut scene = crate::scene::Scene::new(&all[0], 1, &settings);
                 let p = cat_core::math::p2(500., 500.);
                 scene.cat.jump(p);
-                for frame in 0..15 {
-                    let key_zone = actual.filter(|_| frame == 4 || frame == 12);
+                // 等初始跟随停稳，移动时打字按规则会让位。
+                for frame in 0..101 {
+                    let key_zone = actual.filter(|_| frame == 90 || frame == 98);
                     scene.step(
                         1. / 60.,
                         &cat_core::MouseSample { p, typed: key_zone.is_some(), key_zone, ..Default::default() },
