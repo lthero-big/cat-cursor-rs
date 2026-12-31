@@ -13,7 +13,7 @@ use crate::options::{Command, Options, Perf};
 use crate::perf::{self, Phase};
 use crate::render::canvas_size;
 use crate::scene::Scene;
-use cat_core::MouseSample;
+use cat_core::{math::p2, MouseSample};
 use cat_settings::Store;
 
 use present::Presenter;
@@ -388,6 +388,15 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool, perf: Op
             }
         }
         perf::time(Phase::Ball, || ball.step(at, mouse.left, mouse.left_clicks > 0, dt))?;
+        // 测量静止的球时，角色不去碰它。
+        let area = (ball.yarn.is_present() && script.is_none())
+            .then(|| {
+                let (x, y) = ball.yarn.position();
+                let (ball_at, feet) = (desktop::point(p2(x, y)), desktop::point(scene.feet()));
+                desktop::same_screen(&[ball_at, feet, if follow { at } else { feet }]).then_some(ball.area)
+            })
+            .flatten();
+        scene.see_ball(&ball.yarn, area);
         let previous_home = scene.cat.home();
         if short_nap
             && follow
@@ -401,6 +410,9 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool, perf: Op
             if let Some(audio) = audio.as_ref().filter(|_| store.settings().sounds) {
                 audio.play(sound, store.settings().sound_volume as f32);
             }
+        }
+        if let Some((vx, vy)) = scene.ball_hit() {
+            ball.yarn.hit(vx, vy);
         }
         if scene.cat.home() != previous_home {
             desktop::fit(&mut scene, &mut store)?;

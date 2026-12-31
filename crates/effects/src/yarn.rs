@@ -185,6 +185,14 @@ impl Yarn {
         }
     }
 
+    /// 被角色拨到，改为以 `(vx, vy)` 滚动。用户抓着时不受影响。
+    pub fn hit(&mut self, vx: f64, vy: f64) {
+        if self.present && !self.grabbed && vx.is_finite() && vy.is_finite() {
+            self.vx = vx;
+            self.vy = vy;
+        }
+    }
+
     /// 命中检测：点 `(px, py)` 是否位于毛线球可抓取范围内。
     pub fn hit_test(&self, px: f64, py: f64) -> bool {
         self.present && libm::hypot(px - self.x, py - self.y) < YARN_HIT_RADIUS * self.scale

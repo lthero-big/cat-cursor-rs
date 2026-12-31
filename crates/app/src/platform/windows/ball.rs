@@ -5,13 +5,21 @@ use windows::Win32::Foundation::POINT;
 
 pub struct Ball {
     pub yarn: Yarn,
+    /// 球所在屏幕的可用范围。
+    pub area: WorkArea,
     window: Overlay,
     image: Option<Picture>,
     drawn: LastDrawn<(i32, i32, u32, u64)>,
 }
 impl Ball {
     pub fn new() -> Result<Self> {
-        Ok(Self { yarn: Yarn::new(), window: Overlay::ball()?, image: None, drawn: LastDrawn::new() })
+        Ok(Self {
+            yarn: Yarn::new(),
+            area: WorkArea::new(0., 0., 0., 0.),
+            window: Overlay::ball()?,
+            image: None,
+            drawn: LastDrawn::new(),
+        })
     }
     pub fn hide(&mut self) {
         self.yarn.remove();
@@ -35,6 +43,7 @@ impl Ball {
         let scale = scale_at(center);
         let r = super::desktop::work_area(center)?;
         let work_area = WorkArea::new(r.left.into(), r.top.into(), r.right.into(), r.bottom.into());
+        self.area = work_area;
         self.yarn.step(&YarnInput {
             cursor_x: at.x.into(),
             cursor_y: at.y.into(),

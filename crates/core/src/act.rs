@@ -27,10 +27,14 @@ pub enum Act {
     Eat,
     /// 用户打字时坐下跟着踩小键盘。
     Type,
+    /// 压低身子，扑向用户扔出的毛线球。
+    Pounce,
+    /// 伸爪拨毛线球。
+    Swat,
 }
 
 impl Act {
-    pub const ALL: [Act; 20] = [
+    pub const ALL: [Act; 22] = [
         Act::Idle,
         Act::Walk,
         Act::Run,
@@ -51,6 +55,8 @@ impl Act {
         Act::Lift,
         Act::Eat,
         Act::Type,
+        Act::Pounce,
+        Act::Swat,
     ];
 
     /// 播放一次的秒数；`None` 表示情况持续多久就做多久。
@@ -64,6 +70,8 @@ impl Act {
             Act::Wake => Some(0.9),
             Act::Eat => Some(1.6),
             Act::Meow => Some(1.1),
+            Act::Pounce => Some(0.72),
+            Act::Swat => Some(0.46),
             _ => None,
         }
     }
