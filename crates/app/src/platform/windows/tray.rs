@@ -17,8 +17,14 @@ pub const RANDOM: usize = 6;
 pub const RESET: usize = 7;
 pub const FEED: usize = 8;
 pub const KEYBOARD: usize = 9;
-pub const STUDIO: usize = 10;
-pub const FIRST: usize = 11;
+pub const BAT: usize = 10;
+pub const SLEEP: usize = 11;
+pub const FALL: usize = SLEEP + WAITS.len();
+pub const SPEED: usize = FALL + WAITS.len();
+pub const WAITS: [f64; 6] = [0., 1., 1.5, 2.5, 3.5, 5.];
+pub const LIMITS: [f64; 3] = [1200., 1600., 2400.];
+pub const STUDIO: usize = SPEED + LIMITS.len();
+pub const FIRST: usize = STUDIO + 1;
 
 pub struct Tray {
     data: NOTIFYICONDATAW,
@@ -87,6 +93,23 @@ impl Tray {
             )?;
             item(root.0, AUDIO, "音效", settings.sounds)?;
             item(root.0, KEYBOARD, "键盘互动", settings.keyboard_interact)?;
+            item(root.0, BAT, "闲时扒拉光标", settings.bat_cursor)?;
+            for (base, label, value) in
+                [(SLEEP, "睡醒后多久追光标", settings.sleep_wait), (FALL, "晕倒醒来后多久追光标", settings.fall_wait)]
+            {
+                let menu = Menu(CreatePopupMenu()?);
+                for (i, seconds) in WAITS.into_iter().enumerate() {
+                    item(menu.0, base + i, &format!("{seconds} 秒"), value == seconds)?;
+                }
+                AppendMenuW(root.0, MF_POPUP, menu.0 .0 as usize, &HSTRING::from(label))?;
+                std::mem::forget(menu);
+            }
+            let speed = Menu(CreatePopupMenu()?);
+            for (i, label) in ["慢 · 1200", "中 · 1600", "快 · 2400"].iter().enumerate() {
+                item(speed.0, SPEED + i, label, settings.chase_limit == LIMITS[i])?;
+            }
+            AppendMenuW(root.0, MF_POPUP, speed.0 .0 as usize, w!("醒后追光标速度"))?;
+            std::mem::forget(speed);
             AppendMenuW(root.0, MF_SEPARATOR, 0, None)?;
             item(root.0, EXIT, "退出", false)?;
             let hwnd = self.data.hWnd;

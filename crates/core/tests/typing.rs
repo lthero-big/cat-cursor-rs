@@ -64,6 +64,7 @@ fn run_disabled_trace(char_id: &str, desktop: bool, frames: usize) -> (u64, u32,
     let c = builtins().into_iter().find(|c| c.id == char_id).unwrap();
     let mut f = Follower::new(c.anchor, 7);
     assert!(!f.keyboard_interact, "键盘互动必须默认关闭");
+    f.bat_cursor = false; // 复现引入闲时扒拉前的逐帧基线。
     f.size = 0.72;
     f.toy = Plaything::Yarn;
     f.jump(p2(500.0, 500.0));

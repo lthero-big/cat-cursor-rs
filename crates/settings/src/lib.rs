@@ -87,6 +87,10 @@ pub struct Settings {
     pub show_dot: bool,
     pub hide_typing: bool,
     pub keyboard_interact: bool,
+    pub sleep_wait: f64,
+    pub fall_wait: f64,
+    pub chase_limit: f64,
+    pub bat_cursor: bool,
     pub naps: bool,
     pub toy: Plaything,
     pub sounds: bool,
@@ -112,6 +116,10 @@ impl Default for Settings {
             show_dot: true,
             hide_typing: true,
             keyboard_interact: false,
+            sleep_wait: 2.5,
+            fall_wait: 1.5,
+            chase_limit: 1600.,
+            bat_cursor: true,
             naps: true,
             toy: Plaything::Yarn,
             sounds: true,
@@ -133,6 +141,13 @@ impl Settings {
                 x.clamp(min, max)
             }
         }
+        self.sleep_wait = (bounded(self.sleep_wait, 0., 5., 2.5) * 2.).round() / 2.;
+        self.fall_wait = (bounded(self.fall_wait, 0., 5., 1.5) * 2.).round() / 2.;
+        self.chase_limit = match bounded(self.chase_limit, 1200., 2400., 1600.) {
+            x if x < 1400. => 1200.,
+            x if x < 2000. => 1600.,
+            _ => 2400.,
+        };
         self.size = bounded(self.size, 36., 150., 72.);
         self.opacity = bounded(self.opacity, 0.3, 1., 1.);
         self.sound_volume = bounded(self.sound_volume, 0.05, 1., 0.5);
