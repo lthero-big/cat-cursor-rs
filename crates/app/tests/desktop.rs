@@ -553,6 +553,7 @@ fn resizes_smoothly(display: &str, own: &[[u8; 4]]) {
             s.toy = cat_settings::Plaything::None;
             s.naps = false;
             s.bat_cursor = false;
+            s.idle_moves = false;
             s.size = 36.;
         })
         .unwrap();
