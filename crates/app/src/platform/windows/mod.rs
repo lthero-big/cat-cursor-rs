@@ -47,6 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId,
     MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW, SendMessageTimeoutW, TranslateMessage, MB_ICONWARNING,
     MB_OK, MB_SETFOREGROUND, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SMTO_NORMAL, SM_SWAPBUTTON, WM_QUIT,
+    WM_RBUTTONUP,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -314,6 +315,9 @@ fn follow_mouse(
     desktop::restore(&mut scene, &mut store, at)?;
     let mut fish = desktop::Fish::default();
     let mut interactive = false;
+    let mut popup: Option<std::thread::JoinHandle<usize>> = None;
+    let mut from_pet = false;
+    let mut suppress = false;
     let scale = scene.scale();
     let mut last_input = None;
     let mut ball = ball::Ball::new()?;
@@ -369,8 +373,13 @@ fn follow_mouse(
         {
             return Ok(Exit::Quit);
         }
+        let mut pet_click = None;
         let mut msg = MSG::default();
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_RBUTTONUP && msg.hwnd == overlay.hwnd {
+                pet_click = Some(msg.pt);
+                continue;
+            }
             if msg.message == WM_QUIT {
                 return Ok(Exit::Quit);
             }
@@ -413,16 +422,37 @@ fn follow_mouse(
         if news.restart {
             tray.add()?;
         }
-        let cmd = if news.menu {
-            let (toy, feeding) = (ball.yarn.is_present(), scene.cat.food().is_some());
-            let cmd = tray.menu(at, store.settings(), &all, toy, feeding, updates.status())?;
-            // 菜单运行自己的消息循环，关闭后重新采样位置，不重放菜单内的点击。
-            at = cursor().unwrap_or(at);
-            let mut pending = INBOX.get();
-            pending.clicks = [0; 3];
-            pending.scroll = 0.;
-            INBOX.set(pending);
-            cmd
+        let s = store.settings();
+        let pet_click = pet_click.filter(|pt| {
+            s.enabled && !s.follow_cursor && !scene.cat.grabbed() && scene.cat.hit_test(scene.logical(pt.x, pt.y))
+        });
+        let pet = pet_click.is_some();
+        if popup.is_none() && (news.menu || pet) {
+            from_pet = pet;
+            let menu = tray::Menu {
+                pet,
+                enabled: s.enabled,
+                follow: s.follow_cursor,
+                ball: ball.yarn.is_present(),
+                feeding: scene.cat.food().is_some(),
+                dress: matches!(scene.character.look, cat_core::Look::Quadruped(_)),
+                ready: matches!(updates.status(), Status::Ready(_)),
+            };
+            let anchor = pet_click.unwrap_or(at);
+            popup = std::thread::Builder::new()
+                .name("popup".into())
+                .spawn(move || {
+                    tray::popup(anchor, menu).unwrap_or_else(|e| {
+                        log(&format!("无法打开菜单：{e}"));
+                        0
+                    })
+                })
+                .inspect_err(|e| log(&format!("无法启动菜单：{e}")))
+                .ok();
+        }
+        suppress |= popup.is_some();
+        let cmd = if popup.as_ref().is_some_and(|p| p.is_finished()) {
+            popup.take().unwrap().join().unwrap_or_default()
         } else {
             0
         };
@@ -431,13 +461,27 @@ fn follow_mouse(
         if news.studio || cmd == tray::STUDIO {
             studio.open(store.settings(), at, tray.icon())
         }
+        studio.status(updates.status());
+        let mut check = false;
+        let mut install = false;
         let mut edited = false;
         let mut dress = false;
         let was_follow = store.settings().follow_cursor;
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
+            if action == InstallUpdate {
+                install = true;
+                continue;
+            }
+            if action == CheckUpdate {
+                check = true;
+                continue;
+            }
             dress |= matches!(action, Wear(..) | Color(..) | Load(_) | Clear | Random);
             store.update(|s| crate::studio::edit(s, &all, action, value, random))?;
+            if action == Toggle(crate::studio::Field::AutoUpdate) {
+                updates.set_auto(store.settings().auto_update);
+            }
             if matches!(action, Step(crate::studio::Field::Speed, _)) {
                 options.follow = store.settings().follow_speed;
                 options.follow_dragging = store.settings().drag_speed();
@@ -460,15 +504,15 @@ fn follow_mouse(
                 desktop::fit(&mut scene, &mut store)?;
             }
         }
-        if cmd == tray::UPDATE || news.balloon {
+        if check || install || cmd == tray::UPDATE || news.balloon {
             match updates.status() {
-                Status::Ready(_) => {
+                Status::Ready(_) if install || cmd == tray::UPDATE || news.balloon => {
                     store.flush()?;
                     return Ok(Exit::Update);
                 }
                 Status::Manual(_) => update::open_page(),
                 // 点“已是最新”之类的提示不用做什么
-                _ if cmd == tray::UPDATE => updates.check(),
+                _ if check && updates.status().menu().1 => updates.check(),
                 _ => {}
             }
         }
@@ -476,10 +520,6 @@ fn follow_mouse(
             tray::EXIT => {
                 store.flush()?;
                 return Ok(Exit::Quit);
-            }
-            tray::AUTO_UPDATE => {
-                store.update(|s| s.auto_update = !s.auto_update)?;
-                updates.set_auto(store.settings().auto_update);
             }
             tray::FOLLOW => {
                 let follow = !store.settings().follow_cursor;
@@ -491,35 +531,19 @@ fn follow_mouse(
                     desktop::fit(&mut scene, &mut store)?;
                 }
             }
-            tray::RANDOM | tray::RESET => {
-                let choice = (cmd == tray::RANDOM).then_some(seed ^ scene.cat.state.time.to_bits() as u64);
+            tray::RANDOM => {
+                let choice = Some(seed ^ scene.cat.state.time.to_bits() as u64);
                 store.update(|s| scene.dress(s, choice))?;
             }
-            tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
-            tray::BAT..tray::MOTION_END => {
-                store.update(|s| {
-                    tray::motion(s, cmd);
-                })?;
-                scene.apply(store.settings(), false);
-            }
-            tray::IDLE_MOVES => {
-                store.update(|s| s.idle_moves = !s.idle_moves)?;
-                scene.apply(store.settings(), false);
-            }
-            tray::KEYBOARD => {
-                store.update(|s| s.keyboard_interact = !s.keyboard_interact)?;
-                scene.cat.keyboard_interact = store.settings().keyboard_interact;
-            }
             tray::BALL if ball.yarn.is_present() => ball.hide(),
-            tray::BALL => {
-                ball.yarn.toss_seeded(at.x.into(), at.y.into(), dot_scale, seed ^ scene.cat.state.time.to_bits() as u64)
-            }
-            i if i >= tray::FIRST => {
-                if let Some(c) = all.get(i - tray::FIRST) {
-                    store.update(|s| s.selected = c.id.clone())?;
-                    scene = Scene::new(c, seed, store.settings());
-                    jump = true;
-                }
+            tray::BALL if store.settings().enabled => {
+                let start = if from_pet { desktop::point(scene.feet()) } else { at };
+                ball.yarn.toss_seeded(
+                    start.x.into(),
+                    start.y.into(),
+                    scale_at(start),
+                    seed ^ scene.cat.state.time.to_bits() as u64,
+                )
             }
             _ => {}
         }
@@ -580,7 +604,7 @@ fn follow_mouse(
             dot_checked = now;
         }
         // 其他置顶窗口（例如任务栏）可能会盖住猫。
-        if raised.elapsed() > Duration::from_millis(200) {
+        if popup.is_none() && raised.elapsed() > Duration::from_millis(200) {
             overlay.raise();
             raised = now;
         }
@@ -606,6 +630,18 @@ fn follow_mouse(
             busy: system::busy(),
             small: false,
         };
+        // 菜单关闭后等所有按键松开，丢掉选项点击和取消点击。
+        if suppress {
+            suppress = popup.is_some() || mouse.left || mouse.right || mouse.other;
+            mouse.left = false;
+            mouse.right = false;
+            mouse.other = false;
+            mouse.left_clicks = 0;
+            mouse.right_clicks = 0;
+            mouse.other_clicks = 0;
+            mouse.typed = false;
+            mouse.scroll = 0.;
+        }
         if let Some(step) = &script {
             mouse = step.sample(p);
             if step.ball != ball.yarn.is_present() {

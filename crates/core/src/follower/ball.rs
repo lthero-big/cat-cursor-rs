@@ -286,6 +286,9 @@ impl Follower {
             self.momentum(0., dt);
             return true;
         }
+        if self.home.is_some() && !matches!(self.game.phase, Phase::Watch | Phase::Rest) {
+            self.unsettle();
+        }
         match self.game.phase {
             Phase::Off => return false,
             Phase::Watch => {
@@ -317,6 +320,9 @@ impl Follower {
     fn gaze(&mut self, dt: f64) {
         self.momentum(0., dt);
         self.state.play(Act::Idle, false);
+        if self.home.is_some() {
+            return self.settle(dt, self.ball.map(|b| b.pos));
+        }
         // 球贴着身体时方向没有意义，保持原来的朝向。
         if let Some(b) = self.state.ball.filter(|b| b.x.hypot(b.y) > 25.) {
             self.face(libm::atan2f(b.y / 0.62, b.x), dt);

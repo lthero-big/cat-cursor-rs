@@ -92,3 +92,12 @@ fn yarn_accent_and_multi_scale_render_properly() {
     assert!(red.is_valid_premultiplied() && gold.is_valid_premultiplied());
     assert_ne!(red, gold, "毛线球颜色应随 accent 变化");
 }
+
+#[test]
+fn settings_icons_have_a_transparent_margin() {
+    for toy in ToyKind::ALL {
+        let image = cat_effects::render_toy_icon(toy);
+        let (l, t, r, b) = image.opaque_bounds().unwrap();
+        assert!(l > 0 && t > 0 && r + 1 < image.width && b + 1 < image.height, "{toy:?} {l},{t}..{r},{b}");
+    }
+}

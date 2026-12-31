@@ -22,6 +22,7 @@ impl Follower {
         let k = self.scale();
         let dx = (m.p.x - self.pos.x) / k;
         let dy = (m.p.y - self.pos.y) / k;
+        let reachable = self.can_reach(dx as f32, dy as f32);
         let b = &mut self.bat;
         if !self.bat_cursor
             || self.last != Some(m.p)
@@ -48,7 +49,7 @@ impl Follower {
             || !matches!(self.state.act, Act::Sit | Act::Idle)
             || hypot(dx, dy / 0.55) > 44.
             // 桌宠不挪位置：光标在身子底下或身后时够不到。
-            || (self.home.is_some() && (hypot(dx, dy) < 10. || dy > 8.))
+            || (self.home.is_some() && !reachable)
         {
             b.count = 0;
             return;

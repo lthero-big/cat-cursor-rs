@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const EXE: &str = env!("CARGO_BIN_EXE_deskpaw");
 
+thread_local!(static RIGHTS: Cell<u32> = const { Cell::new(0) });
 thread_local!(static CLICKS: Cell<u32> = const { Cell::new(0) });
 
 /// 垫在猫下面的白色窗口，用来检查透明和点击穿透。
@@ -35,6 +36,9 @@ struct Backdrop(HWND);
 impl Backdrop {
     fn new() -> Self {
         extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if m == WM_RBUTTONUP {
+                RIGHTS.set(RIGHTS.get() + 1);
+            }
             if m == WM_LBUTTONDOWN {
                 CLICKS.set(CLICKS.get() + 1);
             }
@@ -413,11 +417,15 @@ fn assert_running(child: &mut Child) {
     assert!(!unsafe { IsHungAppWindow(cat) }.as_bool(), "小猫被系统判定为无响应");
 }
 
-/// 小猫的脚底是不是在 `at` 旁边。窗口比小猫大很多，只看窗口范围不够。
-fn near_feet(cat: HWND, at: POINT) -> bool {
+/// 小猫脚底的位置。窗口可能比小猫大很多，不能只看窗口范围。
+fn feet(cat: HWND) -> POINT {
     let r = rect(cat);
     // 与 `cat_core::CANVAS`、`ORIGIN` 的比例一致
-    let feet = POINT { x: (r.left + r.right) / 2, y: r.top + (r.bottom - r.top) * 162 / 220 };
+    POINT { x: (r.left + r.right) / 2, y: r.top + (r.bottom - r.top) * 162 / 220 }
+}
+
+fn near_feet(cat: HWND, at: POINT) -> bool {
+    let feet = feet(cat);
     (feet.x - at.x).abs() < 80 && (feet.y - at.y).abs() < 80
 }
 
@@ -442,25 +450,86 @@ fn open_studio() {
     unsafe { PostMessageW(overlay(), tray, WPARAM(0), LPARAM(WM_LBUTTONDBLCLK as isize)) }.unwrap();
 }
 
-/// 右击托盘图标，用鼠标点菜单第一项“设置…”。
-fn open_studio_from_menu(child: &mut Child) {
-    unsafe { SetCursorPos(200, 200) }.unwrap();
-    pump(Duration::from_millis(300)); // 菜单在光标处弹出，等小猫读到新位置
-    unsafe { PostMessageW(overlay(), WM_APP + 1, WPARAM(0), LPARAM(WM_RBUTTONUP as isize)) }.unwrap();
-    let menu = || {
-        let found = unsafe { FindWindowW(w!("#32768"), None) }.ok();
-        found.filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
-    };
-    wait_for("托盘菜单出现", 10, || menu().is_some());
-    pump(Duration::from_millis(500)); // 等弹出动画结束
-    let menu_window = menu().unwrap();
-    Shot::take(menu_window, "tray-menu");
-    let r = rect(menu_window);
-    unsafe { SetCursorPos(r.left + 50, r.top + 14) }.unwrap();
+fn popup_window() -> Option<HWND> {
+    unsafe { FindWindowW(w!("#32768"), None) }.ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
+}
+
+fn choose_menu(owner: HWND, pet: bool, row: i32) {
+    if pet {
+        send(&[button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)]);
+    } else {
+        unsafe { SetCursorPos(400, 400) }.unwrap();
+        pump(Duration::from_millis(300));
+        unsafe { PostMessageW(Some(owner), WM_APP + 1, WPARAM(0), LPARAM(WM_RBUTTONUP as isize)) }.unwrap();
+    }
+    wait_for("菜单出现", 10, || popup_window().is_some());
+    pump(Duration::from_millis(500));
+    let menu = popup_window().unwrap();
+    Shot::take(menu, if pet { "pet-menu" } else { "tray-menu" });
+    let r = rect(menu);
+    let count = if pet { 5 } else { 6 };
+    unsafe { SetCursorPos(r.left + 50, r.top + (r.bottom - r.top) * (2 * row + 1) / (2 * count)) }.unwrap();
     pump(Duration::from_millis(200));
     send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
-    wait_for("托盘菜单关闭", 10, || menu().is_none());
-    assert_running(child);
+    wait_for("菜单关闭", 10, || popup_window().is_none());
+    pump(Duration::from_millis(250));
+}
+
+fn quick_menus(own: &[[u8; 4]]) {
+    let mut child = launch("wgpu", own);
+    assert_follows(&mut child);
+    let h = overlay().unwrap();
+    let tray = |i| choose_menu(h, false, i);
+    let through = |x, y| {
+        unsafe { SetCursorPos(x, y) }.unwrap();
+        pump(Duration::from_millis(400));
+        let before = RIGHTS.get();
+        send(&[button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)]);
+        wait_for("右键穿透到底层窗口", 5, || RIGHTS.get() > before);
+        assert!(popup_window().is_none());
+    };
+    through(700, 500);
+    tray(1);
+    wait_for("关闭桌宠", 5, || overlay().is_none());
+    tray(1);
+    wait_for("启用桌宠", 5, || overlay().is_some());
+    tray(2);
+    wait_for("停止跟随", 5, || arrow() == own);
+    let r = rect(h);
+    through(r.left + 3, r.top + 3);
+    let pet = |i| {
+        wait_for("鼠标命中宠物身体", 10, || {
+            let feet = feet(h);
+            let at = POINT { y: feet.y - 22, ..feet };
+            unsafe { SetCursorPos(at.x, at.y) }.unwrap();
+            pump(Duration::from_millis(100));
+            (unsafe { WindowFromPoint(at) }) == h
+        });
+        choose_menu(h, true, i);
+    };
+    let food =
+        || unsafe { FindWindowW(w!("DeskPawFood"), None) }.is_ok_and(|w| unsafe { IsWindowVisible(w) }.as_bool());
+    let ball =
+        || unsafe { FindWindowW(w!("DeskPawYarn"), None) }.is_ok_and(|w| unsafe { IsWindowVisible(w) }.as_bool());
+    pet(0);
+    wait_for("宠物菜单喂食", 5, food);
+    wait_for("进食结束", 30, || !food());
+    pet(1);
+    wait_for("宠物菜单扔球", 5, ball);
+    tray(4);
+    wait_for("托盘收球", 5, || !ball());
+    tray(4);
+    wait_for("托盘扔球", 5, ball);
+    tray(4);
+    wait_for("再次收球", 5, || !ball());
+    tray(3);
+    wait_for("托盘喂食", 5, food);
+    tray(2);
+    wait_for("恢复跟随", 5, || arrow() != own);
+    assert_running(&mut child);
+    tray(5);
+    wait_for("菜单退出", 10, || child.try_wait().unwrap().is_some_and(|s| s.success()));
+    assert_all_gone(own, "菜单退出");
 }
 
 /// 设置窗口右边的内容，不含标题栏和会动的预览。
@@ -513,7 +582,8 @@ fn settings_window(own: &[[u8; 4]]) {
     for round in 1..=2 {
         // 两种打开方式走的代码不同：菜单会经过各个编号的处理
         if round == 1 {
-            open_studio_from_menu(&mut child);
+            choose_menu(overlay().unwrap(), false, 0);
+            assert_running(&mut child);
         } else {
             open_studio();
         }
@@ -727,7 +797,7 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
     wait_for("设置窗口恢复", 10, || !unsafe { IsIconic(studio().unwrap()) }.as_bool());
     assert_eq!(log_of(&child).matches("设置窗口：已显示").count(), 2);
 
-    // 在设置页最下面关掉开关
+    // 滚到底部，关闭“启动时打开设置”
     let page = studio_shown(&mut child, "open-restored");
     click_studio(592, 34);
     wait_for("换到设置页", 60, || differs(&studio_page("open-settings"), &page) > 10);
@@ -735,7 +805,7 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
     let down = WPARAM(((-120 * 20i32) << 16) as u32 as usize);
     unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
     wait_for("滚到底部", 60, || differs(&studio_page("open-settings"), &top) > 2);
-    click_studio(890, 586);
+    click_studio(890, 448);
     pump(Duration::from_millis(500));
     Shot::take(studio().unwrap(), "open-switched-off");
     close(&mut child);
@@ -1147,6 +1217,7 @@ fn works_on_a_real_desktop() {
     for display in ["wgpu", "layered"] {
         resizes_smoothly(display, &own);
     }
+    quick_menus(&own);
     opens_settings_on_start(&own);
     survives_faults(&own);
 
