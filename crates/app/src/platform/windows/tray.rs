@@ -9,25 +9,7 @@ use windows::Win32::{
 };
 
 pub const CALLBACK: u32 = WM_APP + 1;
-pub const ENABLE: usize = 1;
-pub const AUDIO: usize = 2;
-pub const BALL: usize = 3;
-pub const EXIT: usize = 4;
-pub const FOLLOW: usize = 5;
-pub const RANDOM: usize = 6;
-pub const RESET: usize = 7;
-pub const FEED: usize = 8;
-pub const KEYBOARD: usize = 9;
-pub const BAT: usize = 10;
-pub const SLEEP: usize = 11;
-pub const FALL: usize = SLEEP + WAITS.len();
-pub const SPEED: usize = FALL + WAITS.len();
-pub const WAITS: [f64; 6] = [0., 1., 1.5, 2.5, 3.5, 5.];
-pub use crate::studio::LIMITS;
-pub const STUDIO: usize = SPEED + LIMITS.len();
-pub const UPDATE: usize = STUDIO + 1;
-pub const AUTO_UPDATE: usize = STUDIO + 2;
-pub const FIRST: usize = STUDIO + 3;
+pub use crate::menu::*;
 
 pub struct Tray {
     data: NOTIFYICONDATAW,

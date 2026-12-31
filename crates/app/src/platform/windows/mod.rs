@@ -450,12 +450,9 @@ fn follow_mouse(
                 store.update(|s| scene.dress(s, choice))?;
             }
             tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
-            i if (tray::BAT..tray::STUDIO).contains(&i) => {
-                store.update(|s| match i {
-                    tray::BAT => s.bat_cursor = !s.bat_cursor,
-                    i if i < tray::FALL => s.sleep_wait = tray::WAITS[i - tray::SLEEP],
-                    i if i < tray::SPEED => s.fall_wait = tray::WAITS[i - tray::FALL],
-                    _ => s.chase_limit = tray::LIMITS[i - tray::SPEED],
+            tray::BAT..tray::MOTION_END => {
+                store.update(|s| {
+                    tray::motion(s, cmd);
                 })?;
                 scene.apply(store.settings(), false);
             }

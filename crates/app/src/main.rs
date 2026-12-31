@@ -4,6 +4,7 @@
 
 mod backoff;
 mod fonts;
+mod menu;
 mod options;
 mod perf;
 mod platform;

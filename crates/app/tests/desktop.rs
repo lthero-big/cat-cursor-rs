@@ -409,6 +409,27 @@ fn open_studio() {
     unsafe { PostMessageW(overlay(), tray, WPARAM(0), LPARAM(WM_LBUTTONDBLCLK as isize)) }.unwrap();
 }
 
+/// 右击托盘图标，用鼠标点菜单第一项“设置…”。
+fn open_studio_from_menu(child: &mut Child) {
+    unsafe { SetCursorPos(200, 200) }.unwrap();
+    pump(Duration::from_millis(300)); // 菜单在光标处弹出，等小猫读到新位置
+    unsafe { PostMessageW(overlay(), WM_APP + 1, WPARAM(0), LPARAM(WM_RBUTTONUP as isize)) }.unwrap();
+    let menu = || {
+        let found = unsafe { FindWindowW(w!("#32768"), None) }.ok();
+        found.filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
+    };
+    wait_for("托盘菜单出现", 10, || menu().is_some());
+    pump(Duration::from_millis(500)); // 等弹出动画结束
+    let menu_window = menu().unwrap();
+    Shot::take(menu_window, "tray-menu");
+    let r = rect(menu_window);
+    unsafe { SetCursorPos(r.left + 50, r.top + 14) }.unwrap();
+    pump(Duration::from_millis(200));
+    send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+    wait_for("托盘菜单关闭", 10, || menu().is_none());
+    assert_running(child);
+}
+
 /// 设置窗口右边的内容，不含标题栏和会动的预览。
 fn studio_page(name: &str) -> Vec<[u8; 4]> {
     let shot = Shot::take(studio().expect("设置窗口不见了"), name);
@@ -453,11 +474,16 @@ fn quit(mut child: Child, own: &[[u8; 4]], how: &str) {
     assert_all_gone(own, how);
 }
 
-/// 打开设置窗口，切换各页，关闭后再打开一次，小猫一直在运行。
+/// 从托盘菜单打开设置窗口，切换各页，关闭后双击图标再打开一次，小猫一直在运行。
 fn settings_window(own: &[[u8; 4]]) {
     let mut child = launch("wgpu", own);
     for round in 1..=2 {
-        open_studio();
+        // 两种打开方式走的代码不同：菜单会经过各个编号的处理
+        if round == 1 {
+            open_studio_from_menu(&mut child);
+        } else {
+            open_studio();
+        }
         wait_log(&mut child, "设置窗口：已显示", round);
         let mut before = studio_shown(&mut child, &format!("studio-{round}-0"));
         for (page, x) in [(1, 480), (2, 592), (0, 368)] {
