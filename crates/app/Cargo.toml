@@ -1,0 +1,8 @@
+[package]
+name = "cat-cursor"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+cat-core = { path = "../core" }

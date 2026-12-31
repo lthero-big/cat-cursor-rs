@@ -1,0 +1,14 @@
+# cat-cursor-rs
+
+把鼠标指针换成一只跟着跑的小动物。Rust 编写，先支持 Windows 10/11，结构上为 macOS 预留。
+
+**仅供个人使用，请勿公开或分发。** 本项目参考并移植自
+[brocketdesign/cat-cursor](https://github.com/brocketdesign/cat-cursor)（基准：v1.4，提交 `f4417f81`）。
+上游没有声明许可证，对外发布前必须先取得作者授权，或替换掉所有源自上游的代码、形象和音效。
+
+## 结构
+
+| 目录 | 内容 |
+|---|---|
+| `crates/core` | 共用核心：动作、骨骼、跟随逻辑、角色定义。不依赖任何操作系统 API，可在 Linux 上测试 |
+| `crates/app` | 程序入口与系统层：透明窗口、指针替换、输入监听、托盘。各系统的代码放在 `src/platform/<系统>/` |
