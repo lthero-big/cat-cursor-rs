@@ -1,4 +1,6 @@
+mod pet;
 use crate::{math::*, Act, Anchor, Body, Plaything, Rng, State};
+pub use pet::{Food, Screen};
 
 /// 一帧的鼠标状态。y 向上。真实程序从系统读取，测试里用脚本给出。
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,6 +28,9 @@ pub struct MouseSample {
 /// 决定角色做什么、站在哪里。
 #[derive(Clone, Debug)]
 pub struct Follower {
+    home: Option<P2>,
+    grab: Option<(P2, P2)>,
+    food: Option<Food>,
     pub state: State,
     /// 角色脚下的位置。
     pub pos: P2,
@@ -77,6 +82,9 @@ const TOY_RNG_SALT: u64 = 0x544F_5953_5F52_4E47;
 impl Follower {
     pub fn new(anchor: Anchor, seed: u64) -> Self {
         Follower {
+            home: None,
+            grab: None,
+            food: None,
             state: State::default(),
             pos: p2(400.0, 400.0),
             size: 1.0,
@@ -131,6 +139,16 @@ impl Follower {
         self.clock += dt;
         self.cooldown -= dt;
         self.cue = None;
+        self.age_food(dt);
+        if self.home.is_some() {
+            self.desktop(dt, m, body);
+            self.advance(dt as f32, body);
+            return;
+        }
+        if self.eating() {
+            self.advance(dt as f32, body);
+            return;
+        }
         let from = self.last.unwrap_or(m.p);
         self.last = Some(m.p);
         let dx = m.p.x - from.x;
@@ -220,7 +238,9 @@ impl Follower {
         self.scroll_idle = if m.scroll != 0.0 { 0.0 } else { self.scroll_idle + dt };
         let moving = unit > 26.0 || err > 9.0 * k;
 
-        self.choose(m, act, shake, moving, unit, dist, k, body);
+        if !self.try_bite() {
+            self.choose(m, act, shake, moving, unit, dist, k, body);
+        }
 
         let st = &mut self.state;
         st.gait = if st.act == Act::Run {

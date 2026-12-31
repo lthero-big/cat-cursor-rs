@@ -221,3 +221,21 @@ fn refuses_symlink() -> io::Result<()> {
     assert!(Store::open(root).is_err());
     Ok(())
 }
+
+#[test]
+fn desktop_mode_survives_restart() -> io::Result<()> {
+    let old: Settings = serde_json::from_str(r#"{"size":80}"#)?;
+    assert!(old.follow_cursor && old.pet_position.is_none());
+    let dir = tempdir()?;
+    let mut store = Store::open(&dir)?;
+    store.update(|s| {
+        s.follow_cursor = false;
+        s.pet_position = Some([-320.5, 250.0]);
+    })?;
+    store.flush()?;
+    drop(store);
+    let reopened = Store::open(&dir)?;
+    assert!(!reopened.settings().follow_cursor);
+    assert_eq!(reopened.settings().pet_position, Some([-320.5, 250.0]));
+    Ok(())
+}

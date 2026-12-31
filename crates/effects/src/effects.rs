@@ -419,7 +419,7 @@ fn draw_fall(pixmap: &mut Pixmap, input: &EffectInput<'_>, base_tx: Transform) {
     }
 }
 
-fn draw_heart(
+pub(crate) fn draw_heart(
     pixmap: &mut Pixmap,
     x: f32,
     y: f32,

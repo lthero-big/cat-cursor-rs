@@ -223,7 +223,7 @@ impl Body for Quadruped {
 fn eyes(s: &State) -> Eyes {
     match s.act {
         Act::Sleep if s.t > 0.8 => Eyes::Closed,
-        Act::Purr | Act::Meow => Eyes::Happy,
+        Act::Purr | Act::Meow | Act::Eat => Eyes::Happy,
         Act::Fall => Eyes::Dizzy,
         Act::Play if s.toy.happy(s.t) => Eyes::Happy,
         Act::Wake if s.t < 0.55 => Eyes::Closed,
@@ -259,6 +259,25 @@ fn target(s: &State) -> Pose {
         Act::Walk => walk(&mut p, s.phase),
         Act::Run => run(&mut p, s.phase),
         Act::Sit => sit(&mut p, time),
+        Act::Lift => {
+            p.lift = 16.0 + sin(t * 5.0) * 2.0;
+            p.head_roll = sin(t * 5.0) * 0.13;
+            p.hip.z -= 6.0;
+            p.tail_up = -0.55;
+            for foot in [&mut p.fl, &mut p.fr, &mut p.hl, &mut p.hr] {
+                foot.z -= 6.0;
+                foot.x += sin(t * 5.0) * 4.0;
+            }
+        }
+        Act::Eat => {
+            let bite = 0.5 + 0.5 * sin(t * 16.0);
+            let lean = smooth(t / 0.18) * (1.0 - smooth((t - 0.95) / 0.28));
+            p.chest.z -= 10.0 * lean;
+            p.head.x += 10.0 * lean;
+            p.head.z -= (26.0 + 6.0 * bite) * lean;
+            p.head_pitch -= 0.68 * lean;
+            p.mouth = bite * lean;
+        }
         Act::Play => super::play::pose(&mut p, s.toy, t),
         Act::Loading => {
             sit(&mut p, time);
