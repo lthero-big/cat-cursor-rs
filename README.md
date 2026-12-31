@@ -52,7 +52,7 @@ deskpaw.exe --restore    退出程序并强制恢复系统箭头
 - 设置保存在 `%LOCALAPPDATA%\DeskPaw`；首次启动时若存在旧版 `%LOCALAPPDATA%\CatCursorRs`，会自动复制迁移并保留旧目录。
 - 设置窗口使用系统中文字体。Linux 安装 Noto Sans CJK 后，设置环境变量 `STUDIO_SHOTS` 为输出目录，运行 `cargo test --locked -p cat-cursor studio::tests::screenshots` 可离屏输出三档缩放预览。
 - 程序只在检查和下载更新时联网，不上传任何数据。托盘可以手动检查、查看版本号和关闭“自动更新”，见 [自动更新](docs/update.md)。
-- 日志在 `%TEMP%\deskpaw.log`，只有启动信息和错误。
+- 日志在 `%TEMP%\deskpaw.log`，只有启动信息、设置窗口打开的每一步和错误。设置窗口出问题时，请附上最后几行。
 - 性能记录默认关闭，见 [性能](docs/performance.md)。
 - `cargo test` 不会动桌面。完整的桌面测试会控制鼠标，需手动运行：
   `cargo test -p cat-cursor --test desktop -- --ignored --exact works_on_a_real_desktop`

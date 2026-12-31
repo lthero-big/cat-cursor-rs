@@ -10,7 +10,8 @@ bytemuck = "1"
 cat-core = { path = "../core" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "1"
-wgpu = "31"
+# 不编入 OpenGL：用不到，还会多载入一套驱动
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
 
 [dev-dependencies]
 cat-effects = { path = "../effects" }

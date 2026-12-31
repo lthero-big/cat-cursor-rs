@@ -3,10 +3,9 @@ use crate::fonts::Fonts;
 use crate::perf::{self, Phase};
 use crate::scene::Scene;
 use cat_effects::{Canvas, Painted};
+use cat_render::device::{self, Fault, Opened};
 use cat_render::{Layer, Layers, Renderer, Skin, View};
 use std::error::Error;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
@@ -21,7 +20,7 @@ pub struct Gpu {
     toy: Canvas,
     effect: Canvas,
     fonts: Fonts,
-    failed: Arc<AtomicBool>,
+    fault: Fault,
     /// 显卡名称，写日志用。
     pub name: String,
 }
@@ -37,39 +36,14 @@ impl Gpu {
         instance: &wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<(Self, wgpu::Adapter), Box<dyn Error>> {
-        let pick = |force_fallback_adapter| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                force_fallback_adapter,
-                compatible_surface: surface,
-                ..Default::default()
-            }))
-        };
-        let adapter = pick(false).or_else(|_| pick(true))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits::downlevel_defaults(),
-            // 测量时才需要；显卡不支持就不测这一项。
-            required_features: if perf::on() {
-                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
-            } else {
-                wgpu::Features::empty()
-            },
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            ..Default::default()
-        }))?;
-        let failed = Arc::new(AtomicBool::new(false));
-        // 驱动更新或崩溃时只做标记，由调用者重建；默认行为是直接 panic。
-        let flag = failed.clone();
-        device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
-        let flag = failed.clone();
-        device.on_uncaptured_error(Arc::new(move |_: wgpu::Error| flag.store(true, Ordering::Relaxed)));
+        // 测量时才需要；显卡不支持就不测这一项。
+        let wanted = if perf::on() { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
+        let Opened { adapter, device, queue, fault, name } = device::open(instance, surface, false, wanted)?;
 
         let mut renderer = Renderer::new(&device, &queue, FORMAT);
         if perf::on() {
             renderer.measure();
         }
-        let info = adapter.get_info();
-        let name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
         Ok((
             Self {
                 device,
@@ -81,16 +55,16 @@ impl Gpu {
                 effect: Canvas::default(),
                 fonts: Fonts::system(),
                 skin: None,
-                failed,
+                fault,
                 name,
             },
             adapter,
         ))
     }
 
-    /// 设备已丢失或出错，需要整个重建。
-    pub fn failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
+    /// 设备丢失或出错的原因。有值时需要整个重建。
+    pub fn fault(&self) -> Option<String> {
+        self.fault.get()
     }
 
     /// 新得到的显卡耗时，毫秒。
@@ -224,7 +198,7 @@ mod tests {
     #[test]
     #[ignore = "需要可用的显卡或软件渲染驱动"]
     fn composites_every_skin_on_transparent_pixels() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = device::instance();
         let (mut gpu, _) = Gpu::new(&instance, None).unwrap();
         for scale in [0.72, 1.08] {
             let size = canvas_size(scale);
@@ -244,7 +218,7 @@ mod tests {
                 let mut with_toy = Vec::new();
                 gpu.read(&off, &scene, scale, |rows| rows.for_each(|r| with_toy.extend_from_slice(r))).unwrap();
                 assert!(pixels != with_toy, "{}", c.id);
-                assert!(!gpu.failed());
+                assert_eq!(gpu.fault(), None);
             }
         }
     }

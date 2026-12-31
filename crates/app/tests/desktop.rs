@@ -372,6 +372,218 @@ fn plays_back_and_logs(own: &[[u8; 4]]) {
     assert_all_gone(own, "播放后");
 }
 
+/// 程序到目前为止写的日志，只含 `child` 这一个进程的。
+fn log_of(child: &Child) -> String {
+    let text = std::fs::read(std::env::temp_dir().join("deskpaw.log")).unwrap_or_default();
+    let mine = format!("[{}] ", child.id());
+    String::from_utf8_lossy(&text).lines().filter(|l| l.starts_with(&mine)).map(|l| format!("{l}\n")).collect()
+}
+
+/// 等日志里第 `times` 次出现 `text`，期间小猫一直在运行。
+fn wait_log(child: &mut Child, text: &str, times: usize) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while log_of(child).matches(text).count() < times {
+        assert!(Instant::now() < until, "日志里没有等到第 {times} 次“{text}”：\n{}", log_of(child));
+        assert_running(child);
+        pump(Duration::from_millis(50));
+    }
+}
+
+fn assert_running(child: &mut Child) {
+    assert_eq!(child.try_wait().unwrap(), None, "小猫退出了，日志：\n{}", log_of(child));
+    let cat = overlay().expect("小猫的窗口不见了");
+    assert!(!unsafe { IsHungAppWindow(cat) }.as_bool(), "小猫被系统判定为无响应");
+}
+
+/// 移动光标，小猫应跟过来，说明它还在正常运行。
+fn assert_follows(child: &mut Child) {
+    for at in [POINT { x: 250, y: 300 }, POINT { x: 700, y: 500 }] {
+        unsafe { SetCursorPos(at.x, at.y) }.unwrap();
+        wait_for("小猫跟到光标旁", 15, || {
+            assert_running(child);
+            let r = rect(overlay().unwrap());
+            r.left < at.x && at.x < r.right && r.top < at.y && at.y < r.bottom
+        });
+    }
+}
+
+fn studio() -> Option<HWND> {
+    unsafe { FindWindowW(w!("DeskPawStudio"), None) }.ok()
+}
+
+/// 与双击托盘图标相同。
+fn open_studio() {
+    let tray = WM_APP + 1;
+    unsafe { PostMessageW(overlay(), tray, WPARAM(0), LPARAM(WM_LBUTTONDBLCLK as isize)) }.unwrap();
+}
+
+/// 右击托盘图标，用鼠标点菜单第一项“设置…”。
+fn open_studio_from_menu(child: &mut Child) {
+    unsafe { SetCursorPos(200, 200) }.unwrap();
+    pump(Duration::from_millis(300)); // 菜单在光标处弹出，等小猫读到新位置
+    unsafe { PostMessageW(overlay(), WM_APP + 1, WPARAM(0), LPARAM(WM_RBUTTONUP as isize)) }.unwrap();
+    let menu = || {
+        let found = unsafe { FindWindowW(w!("#32768"), None) }.ok();
+        found.filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
+    };
+    wait_for("托盘菜单出现", 10, || menu().is_some());
+    pump(Duration::from_millis(500)); // 等弹出动画结束
+    let menu_window = menu().unwrap();
+    Shot::take(menu_window, "tray-menu");
+    let r = rect(menu_window);
+    unsafe { SetCursorPos(r.left + 50, r.top + 14) }.unwrap();
+    pump(Duration::from_millis(200));
+    send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+    wait_for("托盘菜单关闭", 10, || menu().is_none());
+    assert_running(child);
+}
+
+/// 设置窗口右边的内容，不含标题栏和会动的预览。
+fn studio_page(name: &str) -> Vec<[u8; 4]> {
+    let shot = Shot::take(studio().expect("设置窗口不见了"), name);
+    let at = |v: usize| v * shot.width / 960;
+    (at(160)..at(600)).flat_map(|y| shot.data[y * shot.width..][at(340)..at(940)].to_vec()).collect()
+}
+
+/// 有多少像素明显不同，百分比。
+fn differs(a: &[[u8; 4]], b: &[[u8; 4]]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).filter(|(p, q)| (0..3).any(|i| p[i].abs_diff(q[i]) > 8)).count() * 100 / a.len()
+}
+
+fn click_studio(x: i32, y: i32) {
+    let r = rect(studio().unwrap());
+    let at = |v: i32| v * (r.right - r.left) / 960;
+    unsafe { SetCursorPos(r.left + at(x), r.top + at(y)) }.unwrap();
+    pump(Duration::from_millis(50));
+    send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+}
+
+/// 让设置窗口在白色窗口上面，并确认画出了内容。
+fn studio_shown(child: &mut Child, name: &str) -> Vec<[u8; 4]> {
+    let hwnd = studio().expect("没有设置窗口");
+    unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) }.unwrap();
+    wait_for("设置窗口有画面", 60, || {
+        assert_running(child);
+        let page = studio_page(name);
+        differs(&page, &vec![page[0]; page.len()]) > 20
+    });
+    studio_page(name)
+}
+
+fn quit(mut child: Child, own: &[[u8; 4]], how: &str) {
+    let log = log_of(&child);
+    assert!(
+        !log.contains(":\\") && !log.contains(&std::env::var("USERNAME").unwrap()),
+        "日志里有路径或用户名：\n{log}"
+    );
+    assert!(exe(&["--quit"]).wait().unwrap().success());
+    assert!(child.wait().unwrap().success());
+    assert_all_gone(own, how);
+}
+
+/// 从托盘菜单打开设置窗口，切换各页，关闭后双击图标再打开一次，小猫一直在运行。
+fn settings_window(own: &[[u8; 4]]) {
+    let mut child = launch("wgpu", own);
+    for round in 1..=2 {
+        // 两种打开方式走的代码不同：菜单会经过各个编号的处理
+        if round == 1 {
+            open_studio_from_menu(&mut child);
+        } else {
+            open_studio();
+        }
+        wait_log(&mut child, "设置窗口：已显示", round);
+        let mut before = studio_shown(&mut child, &format!("studio-{round}-0"));
+        for (page, x) in [(1, 480), (2, 592), (0, 368)] {
+            click_studio(x, 34);
+            let name = format!("studio-{round}-{page}");
+            wait_for("设置窗口换页", 60, || {
+                assert_running(&mut child);
+                differs(&studio_page(&name), &before) > 10
+            });
+            pump(Duration::from_millis(500));
+            before = studio_page(&name);
+        }
+        assert_follows(&mut child);
+        click_studio(922, 34);
+        // 窗口一消失就立刻再打开，不等它收尾
+        wait_for("设置窗口关闭", 10, || studio().is_none());
+        assert_running(&mut child);
+    }
+    wait_log(&mut child, "设置窗口：已关闭", 2);
+    assert_follows(&mut child);
+    let log = log_of(&child);
+    println!("{log}");
+    let gpus = log.lines().filter(|l| l.contains("设置窗口：使用 ")).collect::<Vec<_>>();
+    assert!(gpus.len() == 2 && gpus.iter().all(|l| l.contains("Dx12")), "设置窗口没有使用 DX12：{gpus:?}");
+    quit(child, own, "打开设置后退出");
+}
+
+/// 人为制造故障，见 `platform/windows/fault.rs`。
+fn launch_with_fault(fault: &str, own: &[[u8; 4]]) -> Child {
+    std::env::set_var("DESKPAW_FAULT", fault);
+    let child = launch("wgpu", own);
+    std::env::remove_var("DESKPAW_FAULT");
+    child
+}
+
+fn survives_faults(own: &[[u8; 4]]) {
+    // 设置窗口打不开：小猫和圆点不受影响，有日志，可以再次打开
+    for (fault, reason) in [("studio-error", "测试：启动失败"), ("studio-panic", "测试：启动时 panic")] {
+        let mut child = launch_with_fault(fault, own);
+        let dot = arrow();
+        for times in 1..=2 {
+            open_studio();
+            wait_log(&mut child, "设置窗口出错，已关闭", times);
+            assert_eq!(log_of(&child).matches(reason).count(), times);
+            assert!(studio().is_none());
+            assert!(arrow() == dot, "{fault}：系统箭头变了");
+        }
+        assert_follows(&mut child);
+        quit(child, own, fault);
+    }
+    // 显卡不能用：改用软件渲染，窗口照常显示
+    for fault in ["studio-gpu", "studio-lost"] {
+        let mut child = launch_with_fault(fault, own);
+        open_studio();
+        wait_log(&mut child, "改用软件渲染", 1);
+        wait_log(&mut child, "设置窗口：使用 ", if fault == "studio-lost" { 2 } else { 1 });
+        wait_log(&mut child, "设置窗口：已显示", 1);
+        let before = studio_shown(&mut child, fault);
+        click_studio(480, 34);
+        wait_for("改用软件渲染后换页", 60, || {
+            assert_running(&mut child);
+            differs(&studio_page(fault), &before) > 10
+        });
+        assert_eq!(log_of(&child).matches("改用软件渲染").count(), 1);
+        assert_follows(&mut child);
+        quit(child, own, fault);
+    }
+    // 小猫自己丢失显卡：几次重建失败后恢复
+    let mut child = launch_with_fault("display", own);
+    wait_log(&mut child, "显示失败（第 4 次", 1);
+    // 重建时要编译着色器，CI 用处理器模拟显卡，和启动时一样会停几秒
+    wait_for("重建显示", 60, || {
+        assert_eq!(child.try_wait().unwrap(), None, "小猫退出了，日志：\n{}", log_of(&child));
+        log_of(&child).contains("已重新准备显示")
+    });
+    pump(Duration::from_millis(500));
+    assert_eq!(log_of(&child).matches("显示失败").count(), 4, "{}", log_of(&child));
+    assert_follows(&mut child);
+    pump(Duration::from_millis(700));
+    Shot::take(overlay().unwrap(), "display-recovered").assert_cat("重建显示后");
+    quit(child, own, "重建显示后退出");
+    // 等待重建时也能马上退出
+    let mut child = launch_with_fault("display", own);
+    wait_log(&mut child, "显示失败（第 4 次", 1);
+    let start = Instant::now();
+    assert!(exe(&["--quit"]).wait().unwrap().success());
+    assert!(child.wait().unwrap().success());
+    assert!(start.elapsed() < Duration::from_millis(1500), "等待重建时退出太慢：{:?}", start.elapsed());
+    assert!(!log_of(&child).contains("已重新准备显示"));
+    assert_all_gone(own, "等待重建时退出");
+}
+
 /// 真实启动流程下，旧目录 `CatCursorRs` 的设置、换装与自定义角色会被迁移到 `DeskPaw`，且旧目录保持原样。
 fn migrates_legacy_settings_on_desktop(own: &[[u8; 4]]) {
     let root = std::env::temp_dir().join(format!("deskpaw-migrate-{}", std::process::id()));
@@ -679,6 +891,8 @@ fn works_on_a_real_desktop() {
     plays_back_and_logs(&own);
     check("wgpu", &own);
     check("layered", &own);
+    settings_window(&own);
+    survives_faults(&own);
 
     // 新启动的程序接替旧的，且旧程序的守护进程不会撤掉新的圆点
     let mut first = launch("wgpu", &own);
