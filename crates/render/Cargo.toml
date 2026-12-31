@@ -10,3 +10,6 @@ cat-core = { path = "../core" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "1"
 wgpu = "31"
+
+[dev-dependencies]
+cat-effects = { path = "../effects" }

@@ -26,6 +26,7 @@ fn moment(act: Act) -> f32 {
         Act::Stretch => 0.6,
         Act::Meow => 0.4,
         Act::Roll => 1.05,
+        Act::Play => 0.35,
     }
 }
 

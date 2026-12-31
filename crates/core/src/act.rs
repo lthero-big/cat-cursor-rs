@@ -21,10 +21,12 @@ pub enum Act {
     /// 音量变化时说话。
     Meow,
     Roll,
+    /// 闲置时自己拿出玩具玩。
+    Play,
 }
 
 impl Act {
-    pub const ALL: [Act; 16] = [
+    pub const ALL: [Act; 17] = [
         Act::Idle,
         Act::Walk,
         Act::Run,
@@ -41,6 +43,7 @@ impl Act {
         Act::Stretch,
         Act::Meow,
         Act::Roll,
+        Act::Play,
     ];
 
     /// 播放一次的秒数；`None` 表示情况持续多久就做多久。

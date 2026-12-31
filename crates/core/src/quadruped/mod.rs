@@ -1,6 +1,7 @@
 //! 四足骨骼角色：猫、狐狸、兔子、熊、狗，以及只靠参数就能描述的其他动物。
 
 mod dress;
+mod play;
 mod pose;
 mod rig;
 mod spec;
