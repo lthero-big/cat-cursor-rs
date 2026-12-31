@@ -200,7 +200,11 @@ dependencies = [
 name = "cat-cursor"
 version = "0.1.0"
 dependencies = [
+ "cat-audio",
  "cat-core",
+ "cat-effects",
+ "cat-render",
+ "cat-settings",
  "pollster 0.4.0",
  "raw-window-handle",
  "wgpu",

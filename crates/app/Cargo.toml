@@ -6,6 +6,10 @@ publish.workspace = true
 
 [dependencies]
 cat-core = { path = "../core" }
+cat-render = { path = "../render" }
+cat-audio = { path = "../audio" }
+cat-effects = { path = "../effects" }
+cat-settings = { path = "../settings" }
 pollster = "0.4"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
 
@@ -16,6 +20,10 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_UI_Shell",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_Media_Audio_Endpoints",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",

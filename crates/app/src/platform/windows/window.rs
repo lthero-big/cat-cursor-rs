@@ -6,9 +6,7 @@ use std::ffi::c_void;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
     RID_INPUT, RIM_TYPEMOUSE,
@@ -21,15 +19,19 @@ pub const CLASS: PCWSTR = w!("CatCursorRsOverlay");
 #[derive(Clone, Copy, Default)]
 pub struct Inbox {
     /// 物理按键新按下的次数：左、右、中。
+    pub mouse_event: bool,
     pub clicks: [u32; 3],
     pub scroll: f64,
     pub toggles: u32,
     pub settings_changed: bool,
     pub quit: bool,
+    pub menu: bool,
+    pub restart: bool,
 }
 
 thread_local! {
-    pub static INBOX: Cell<Inbox> = const { Cell::new(Inbox { clicks: [0; 3], scroll: 0.0, toggles: 0, settings_changed: false, quit: false }) };
+    pub static RESTART: Cell<u32> = const { Cell::new(0) };
+    pub static INBOX: Cell<Inbox> = Cell::new(Inbox::default());
 }
 
 fn note(change: impl FnOnce(&mut Inbox)) {
@@ -45,19 +47,45 @@ pub struct Overlay {
 impl Overlay {
     /// 创建窗口，但不显示。
     pub fn new(display: Display, (width, height): (u32, u32)) -> Result<Self> {
-        let mut style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        Self::create(display, width, height, false)
+    }
+    pub fn ball() -> Result<Self> {
+        Self::create(Display::Layered, 64, 64, true)
+    }
+    fn create(display: Display, width: u32, height: u32, ball: bool) -> Result<Self> {
+        let mut style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if !ball {
+            style |= WS_EX_TRANSPARENT;
+        }
         if display == Display::Wgpu {
             // 画面由 DirectComposition 提供，不要系统再准备一张不透明的底图。
             style |= WS_EX_NOREDIRECTIONBITMAP;
         }
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
-            let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: instance, lpszClassName: CLASS, ..Default::default() };
+            let name = if ball { w!("CatCursorRsYarn") } else { CLASS };
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(on_message),
+                hInstance: instance,
+                lpszClassName: name,
+                ..Default::default()
+            };
             if RegisterClassW(&class) == 0 {
                 return Err(windows::core::Error::from_thread().into());
             }
             let hwnd = CreateWindowExW(
-                style, CLASS, w!("Cat Cursor"), WS_POPUP, 0, 0, width as i32, height as i32, None, None, Some(instance), None,
+                style,
+                name,
+                w!("Cat Cursor"),
+                WS_POPUP,
+                0,
+                0,
+                width as i32,
+                height as i32,
+                None,
+                None,
+                Some(instance),
+                None,
             )?;
             let overlay = Self { hwnd };
             if display == Display::Wgpu {
@@ -102,10 +130,15 @@ impl Drop for Overlay {
 
 extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
+        super::tray::CALLBACK if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) => note(|i| i.menu = true),
+        m if m >= 0xc000 && m == RESTART.get() => note(|i| i.restart = true),
         WM_INPUT => read_mouse(lparam),
         WM_HOTKEY => note(|i| i.toggles += 1),
         WM_SETTINGCHANGE | WM_THEMECHANGED => note(|i| i.settings_changed = true),
-        WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST if unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0 != 0 => {
+            return LRESULT(HTTRANSPARENT as isize)
+        }
         // 大小由主循环按猫所在的屏幕计算，不用系统建议的大小。
         WM_DPICHANGED => return LRESULT(0),
         WM_CLOSE => {
@@ -140,7 +173,12 @@ fn read_mouse(lparam: LPARAM) {
     let buttons = unsafe { raw.data.mouse.Anonymous.Anonymous };
     let has = |flag: u32| u32::from(buttons.usButtonFlags) & flag != 0;
     note(|i| {
-        for (count, flag) in i.clicks.iter_mut().zip([RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN]) {
+        i.mouse_event = true;
+        for (count, flag) in i.clicks.iter_mut().zip([
+            RI_MOUSE_LEFT_BUTTON_DOWN,
+            RI_MOUSE_RIGHT_BUTTON_DOWN,
+            RI_MOUSE_MIDDLE_BUTTON_DOWN,
+        ]) {
             *count += u32::from(has(flag));
         }
         if has(RI_MOUSE_WHEEL) {

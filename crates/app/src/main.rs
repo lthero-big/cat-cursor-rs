@@ -1,17 +1,15 @@
-//! 小猫光标的 Windows 原型。共用部分在本目录，系统相关部分在 `platform/`。
+//! 小猫光标的 Windows 程序。共用部分在本目录，系统相关部分在 `platform/`。
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 
-mod follow;
 mod options;
 mod platform;
 mod render;
 mod scene;
 
 fn main() -> std::process::ExitCode {
-    let done = options::parse(std::env::args().skip(1)).and_then(|command| {
-        platform::run(command).map_err(|e| e.to_string())
-    });
+    let done =
+        options::parse(std::env::args().skip(1)).and_then(|command| platform::run(command).map_err(|e| e.to_string()));
     match done {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => {
