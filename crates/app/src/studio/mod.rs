@@ -522,6 +522,7 @@ mod tests {
         assert_eq!(preset(&ui.settings.presets[0]).unwrap(), ("晚宴".into(), current(&ui)));
         press(&mut ui, Save);
         ui.typed('\u{1b}');
+        ui.frame(0.6);
         assert_eq!((ui.popup, ui.settings.presets.len()), (None, 1));
         // 脱下全部后再穿回来，然后删除
         press(&mut ui, Clear);

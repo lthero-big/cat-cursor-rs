@@ -163,6 +163,19 @@ impl Canvas {
         let p = PathBuilder::from_circle(x as f32, y as f32, r as f32).unwrap();
         self.base.fill_path(&p, &paint(c), FillRule::Winding, Transform::from_scale(self.scale, self.scale), None)
     }
+    pub fn fill(&mut self, pts: impl Iterator<Item = (f32, f32)>, c: u32) {
+        let mut p = PathBuilder::new();
+        for (i, (x, y)) in pts.enumerate() {
+            if i == 0 {
+                p.move_to(x, y)
+            } else {
+                p.line_to(x, y)
+            }
+        }
+        p.close();
+        let ts = Transform::from_scale(self.scale, self.scale);
+        self.base.fill_path(&p.finish().unwrap(), &paint(c), FillRule::Winding, ts, None)
+    }
     pub fn line(&mut self, pts: &[(i32, i32)], c: u32) {
         let mut p = PathBuilder::new();
         p.move_to(pts[0].0 as f32, pts[0].1 as f32);

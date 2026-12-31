@@ -47,7 +47,7 @@ pub fn paint(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, tab: usize
     let rows = |n: usize, per: usize| n.div_ceil(per) as i32;
     let cards = 142 + 52 * rows(Slot::ALL.len(), 6) + 8;
     let colors = cards + 148 * rows(items.len() + 1, 5);
-    let saved = colors + on.as_ref().map_or(12, |(_, v)| 36 * v.len() as i32 + 43);
+    let saved = colors + on.as_ref().map_or(30, |(_, v)| 36 * v.len() as i32 + 67);
     let max = (saved + 32 + 106 * rows(presets.len().max(1), 3) + 12 - 640).max(0);
     *scroll = (*scroll).clamp(0, max);
     let [tabs, cards, colors, saved] = [142, cards, colors, saved].map(|y| y - *scroll);
@@ -131,7 +131,7 @@ pub fn paint(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, tab: usize
         let picked = look == o;
         p.panel(x, y, 190, 94, picked);
         p.hit(x, y, 190, 94, Load(*i));
-        p.icon(c, look, x + 43, y + 47, 72, 68);
+        p.icon(c, look, x + 43, y + 47, 70, 68);
         p.label(x + 126, y + 47, 92, name, 16, INK);
         if picked {
             p.check(x + 174, y + 16)

@@ -77,7 +77,8 @@ impl Studio {
                 _ => {
                     for k in [-5, 5] {
                         p.rect(x - 9, 33 + k, 18, 2, 1, color);
-                        p.dot(x + k, 34 + k, 4, color)
+                        p.dot(x + k, 34 + k, 4, color);
+                        p.dot(x + k, 34 + k, 2, if on { PALE } else { WHITE })
                     }
                 }
             }
@@ -100,7 +101,9 @@ impl Studio {
                         p.check(x + 93, y + 15)
                     }
                 }
-                p.text(346, 595, "青蛙是图片角色，没有可穿戴服饰的部位。", 14, MUTED, false);
+                p.dot(352, 595, 8, MUTED);
+                p.text(-352, 595, "i", 11, WHITE, true);
+                p.text(370, 595, "青蛙是图片角色，没有可穿戴服饰的部位。", 14, MUTED, false);
             }
             1 if dressable => {
                 p.button(745, 93, 90, "脱下全部", Clear, false);
@@ -142,16 +145,21 @@ fn preview(p: &mut Canvas, c: &Character, follow: bool) {
         p.rect(x - 5, y, 36, 10, 5, 0xfff8ed)
     }
     for (x, y, r) in [(78, 260, 8), (244, 307, 6), (117, 167, 5), (201, 216, 7), (54, 324, 4)] {
-        p.rect(x - 1, y - r, 2, 2 * r, 1, 0xe99452);
-        p.rect(x - r, y - 1, 2 * r, 2, 1, 0xe99452);
-        p.dot(x, y, 3, 0xe99452)
+        let [x, y, r] = [x, y, r].map(|v| v as f32);
+        let star = |i: usize| {
+            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let r = if i % 2 == 0 { r } else { r * 0.3 };
+            (x + r * c, y + r * s)
+        };
+        p.fill((0..8).map(star), 0xe99452)
     }
-    for x in 24..312 {
-        let h = (x - 130) * (x - 130) / 750;
-        p.rect(x, 359 + h, 1, 60, 0, 0xfad5b7);
-        p.rect(x, 378 + (x - 188) * (x - 188) / 950, 1, 80, 0, 0xfff3df)
+    for (top, middle, flat, color) in [(359, 130, 750, 0xfad5b7), (378, 188, 950, 0xfff3df)] {
+        let hill = (24..=312).map(|x| (x as f32, top as f32 + ((x - middle) * (x - middle)) as f32 / flat as f32));
+        p.fill(hill.chain([(312., 470.), (24., 470.)]), color)
     }
     p.rect(24, 415, 288, 201, 22, 0xfff3df);
+    let ground = (0..64).map(|i| (i as f32 * std::f32::consts::TAU / 64.).sin_cos());
+    p.fill(ground.map(|(s, c)| (168. + 80. * c, 399. + 10. * s)), 0xeed1ac);
     for (x, y) in [(57, 410), (262, 421), (278, 396), (88, 436)] {
         for (a, b) in [(0, 4), (0, -4), (-4, 0), (4, 0)] {
             p.dot(x + a, y + b, 3, WHITE)
@@ -161,9 +169,12 @@ fn preview(p: &mut Canvas, c: &Character, follow: bool) {
     p.rect(44, 112, 86, 28, 14, 0xfffaf3);
     p.dot(59, 126, 4, 0x488b70);
     p.text(70, 126, "实时预览", 12, MUTED, true);
-    p.text(-168, 491, name(c), 24, INK, true);
-    p.rect(108, 539, 120, 36, 18, 0xffe3c8);
-    p.text(-168, 557, if follow { "跟随光标" } else { "桌面宠物" }, 14, 0x994c2c, true)
+    p.text(-168, 485, name(c), 24, INK, true);
+    p.rect(108, 549, 120, 36, 18, 0xffe3c8);
+    let brown = 0x994c2c;
+    let pointer = [(126, 559), (129, 575), (133, 570), (137, 576), (140, 574), (136, 568), (142, 566), (126, 559)];
+    p.line(&pointer, brown);
+    p.text(-180, 567, if follow { "跟随光标" } else { "桌面宠物" }, 14, brown, true)
 }
 fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
     p.rect(683, 93, 253, 42, 12, EDGE);
