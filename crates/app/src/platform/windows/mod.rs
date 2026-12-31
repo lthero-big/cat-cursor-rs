@@ -10,7 +10,7 @@ mod tray;
 use crate::options::{Command, Options};
 use crate::render::canvas_size;
 use crate::scene::Scene;
-use cat_core::{math::p2, Follower, MouseSample};
+use cat_core::MouseSample;
 use cat_settings::Store;
 
 use present::Presenter;
@@ -28,7 +28,9 @@ use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, ReleaseMutex, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetCursorPos, GetSystemMetrics, MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW,
     TranslateMessage, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
@@ -134,8 +136,8 @@ fn start(options: Options) -> Result<()> {
 
 fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Result<()> {
     let mut at = cursor().unwrap_or_default();
-    let mut scale = scale_at(at);
-    let overlay = Overlay::new(options.display, canvas_size(scale))?;
+    let dpi = scale_at(at);
+    let overlay = Overlay::new(options.display, canvas_size(dpi))?;
     if let Err(e) = overlay.listen() {
         log(&format!("点击和滚轮监听失败：{e}"));
     }
@@ -147,20 +149,18 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
     let all = cat_core::builtins();
     let selected = all.iter().find(|c| c.id == store.settings().selected).unwrap_or(&all[0]);
     let seed = u64::from(std::process::id());
-    let mut scene = Scene::new(selected, seed);
-    scene.cat.jump(position(at));
-    scene.cat.allow_sleep = store.settings().naps;
-    let mut dpi = scale;
-    let size = store.settings().size / 72.;
-    scene.cat.size = dpi * size;
-    scale = scene.cat.scale();
+    let mut scene = Scene::new(selected, seed, store.settings());
+    let initial = scene.cursor(at.x, at.y, dpi);
+    scene.cat.jump(initial);
+    let scale = scene.scale();
+    let mut last_input = None;
     let mut ball = ball::Ball::new()?;
     let audio = cat_audio::Audio::new().map_err(|e| log(&e.to_string())).ok();
     let mut volume = system::Volume::new();
 
     // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
     let mut presenter = Presenter::new(options.display, &overlay, canvas_size(scale))?;
-    presenter.show(&overlay, place(&scene.cat, scale), &scene, scale)?;
+    presenter.show(&overlay, place(&scene, scale), &scene, scale)?;
     let tray = tray::Tray::new(&overlay)?;
     window::RESTART.set(tray.restart);
     overlay.show(store.settings().enabled);
@@ -182,7 +182,7 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         // 窗口会被系统当作无响应，猫身后出现黑框（上游 PR #88）。
         let wait = if !store.settings().enabled {
             500
-        } else if scene.cat.idle > 0.5 && !ball.yarn.is_moving() {
+        } else if scene.cat.idle > 0.5 && scene.cat.state.act != cat_core::Act::Play && !ball.yarn.is_moving() {
             33
         } else {
             0
@@ -224,6 +224,8 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         } else {
             0
         };
+        let dot_scale = scale_at(at);
+        let mut jump = false;
         match cmd {
             tray::EXIT => {
                 store.flush()?;
@@ -231,18 +233,14 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             }
             tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
             tray::BALL if ball.yarn.is_present() => ball.hide(),
-            tray::BALL => ball.yarn.toss_seeded(
-                at.x.into(),
-                at.y.into(),
-                scale_at(at),
-                seed ^ scene.cat.state.time.to_bits() as u64,
-            ),
+            tray::BALL => {
+                ball.yarn.toss_seeded(at.x.into(), at.y.into(), dot_scale, seed ^ scene.cat.state.time.to_bits() as u64)
+            }
             i if i >= tray::FIRST => {
                 if let Some(c) = all.get(i - tray::FIRST) {
                     store.update(|s| s.selected = c.id.clone())?;
-                    scene = Scene::new(c, seed);
-                    scene.cat.jump(position(at));
-                    scene.cat.allow_sleep = store.settings().naps;
+                    scene = Scene::new(c, seed, store.settings());
+                    jump = true;
                 }
             }
             _ => {}
@@ -251,7 +249,7 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             store.update(|s| s.enabled = !s.enabled)?;
             overlay.show(store.settings().enabled);
             if store.settings().enabled {
-                scene.cat.jump(position(at));
+                jump = true;
             } else {
                 ball.hide();
                 pointer::restore();
@@ -262,13 +260,22 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         // 等待和卡顿后不让动画跳一大步。
         let dt = (now - before).as_secs_f64().clamp(0.0005, 0.05);
         before = now;
+        // 仅比较系统最后输入时间，不注册键盘设备，不读取按键。
+        let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+        let typed = unsafe { GetLastInputInfo(&mut info) }.as_bool()
+            && last_input.replace(info.dwTime).is_some_and(|prev| prev != info.dwTime)
+            && !news.mouse_event
+            && !INBOX.get().mouse_event;
         let changed = volume.as_mut().and_then(system::Volume::change);
         if !store.settings().enabled {
             continue;
         }
 
+        let p = scene.cursor(at.x, at.y, dot_scale);
+        if jump {
+            scene.cat.jump(p);
+        }
         // 切换主题时系统会重新加载指针，所以收到通知就补换，另外每 2 秒补一次。
-        let dot_scale = scale_at(at);
         let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
         if replace_pointer && (dot != Some(dot_scale) || stale) {
             if let Err(e) = pointer::replace(dot_scale) {
@@ -291,7 +298,8 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         }
         let primary = if swapped { VK_RBUTTON } else { VK_LBUTTON };
         let mouse = MouseSample {
-            p: position(at),
+            p,
+            typed,
             left: unsafe { GetAsyncKeyState(primary.0.into()) } < 0,
             right: unsafe { GetAsyncKeyState(if swapped { VK_LBUTTON } else { VK_RBUTTON }.0.into()) } < 0,
             other: unsafe { GetAsyncKeyState(VK_MBUTTON.0.into()) } < 0,
@@ -304,17 +312,14 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             small: false,
         };
         ball.step(at, mouse.left, mouse.left_clicks > 0, dt)?;
-        scene.cat.size = dpi * size;
         if let Some(sound) = scene.step(dt, &mouse, options) {
             if let Some(audio) = audio.as_ref().filter(|_| store.settings().sounds) {
                 audio.play(sound, store.settings().sound_volume as f32);
             }
         }
-        dpi = scale_at(POINT { x: scene.cat.pos.x.round() as i32, y: -scene.cat.pos.y.round() as i32 });
-        scene.cat.size = dpi * size;
-        scale = scene.cat.scale();
+        let scale = scene.scale();
 
-        match presenter.show(&overlay, place(&scene.cat, scale), &scene, scale) {
+        match presenter.show(&overlay, place(&scene, scale), &scene, scale) {
             Ok(()) => failures = 0,
             Err(e) => {
                 // 显卡驱动更新或崩溃：重建一次，连续失败才放弃。
@@ -334,15 +339,12 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
     }
 }
 
-fn position(at: POINT) -> cat_core::math::P2 {
-    p2(at.x.into(), -f64::from(at.y))
-}
-
 /// 窗口左上角的位置。
-fn place(cat: &Follower, scale: f64) -> POINT {
+fn place(scene: &Scene, scale: f64) -> POINT {
+    let feet = scene.feet();
     POINT {
-        x: (cat.pos.x - cat_core::ORIGIN.0 as f64 * scale).round() as i32,
-        y: (-cat.pos.y - (cat_core::CANVAS.1 - cat_core::ORIGIN.1) as f64 * scale).round() as i32,
+        x: (feet.x - cat_core::ORIGIN.0 as f64 * scale).round() as i32,
+        y: (feet.y - (cat_core::CANVAS.1 - cat_core::ORIGIN.1) as f64 * scale).round() as i32,
     }
 }
 

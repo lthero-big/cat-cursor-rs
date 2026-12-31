@@ -19,6 +19,7 @@ pub const CLASS: PCWSTR = w!("CatCursorRsOverlay");
 #[derive(Clone, Copy, Default)]
 pub struct Inbox {
     /// 物理按键新按下的次数：左、右、中。
+    pub mouse_event: bool,
     pub clicks: [u32; 3],
     pub scroll: f64,
     pub toggles: u32,
@@ -172,6 +173,7 @@ fn read_mouse(lparam: LPARAM) {
     let buttons = unsafe { raw.data.mouse.Anonymous.Anonymous };
     let has = |flag: u32| u32::from(buttons.usButtonFlags) & flag != 0;
     note(|i| {
+        i.mouse_event = true;
         for (count, flag) in i.clicks.iter_mut().zip([
             RI_MOUSE_LEFT_BUTTON_DOWN,
             RI_MOUSE_RIGHT_BUTTON_DOWN,

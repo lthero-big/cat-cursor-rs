@@ -90,13 +90,13 @@ impl Gpu {
             View { scale, origin: [0., 0.], height: target.height() },
         );
         let input = scene.effect(&drawing);
-        if cat_effects::is_effect_visible(&input) {
-            let size = target.size();
-            let image = cat_effects::render_effect(
-                &input,
-                &self.fonts,
-                cat_effects::RenderTarget::new(scale).with_size(size.width, size.height),
-            );
+        let size = target.size();
+        let viewport = cat_effects::RenderTarget::new(scale).with_size(size.width, size.height);
+        let toy = scene.toy().map(|toy| cat_effects::render_toy(&toy, viewport));
+        let effect =
+            cat_effects::is_effect_visible(&input).then(|| cat_effects::render_effect(&input, &self.fonts, viewport));
+        // 中断玩耍时玩具仍在淡出，落爪等特效应能同时显示。
+        for image in toy.into_iter().chain(effect) {
             if self.effect.as_ref().is_none_or(|tex| tex.size() != size) {
                 self.effect = Some(self.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("effects"),
@@ -202,11 +202,11 @@ mod tests {
     fn composites_every_skin_on_transparent_pixels() {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let (mut gpu, _) = Gpu::new(&instance, None).unwrap();
-        for scale in [1., 1.5] {
+        for scale in [0.72, 1.08] {
             let size = canvas_size(scale);
             let off = Offscreen::new(&gpu, size);
             for c in cat_core::builtins() {
-                let mut scene = Scene::new(&c, 1);
+                let mut scene = Scene::new(&c, 1, &Default::default());
                 scene.cat.state.play(Act::LeftPaw, true);
                 scene.cat.state.t = 0.18;
                 let mut pixels = Vec::new();
@@ -215,6 +215,11 @@ mod tests {
                 assert!(pixels.chunks_exact(4).all(|p| p[..3].iter().all(|v| *v <= p[3])));
                 assert!(pixels.chunks_exact(4).filter(|p| p[3] == 0).count() > pixels.len() / 8);
                 assert!(pixels.chunks_exact(4).filter(|p| p[3] == 255).count() > 500, "{}", c.id);
+                // 落爪时仍在淡出的玩具应出现在最终合成结果中。
+                scene.cat.state.toy_show = 0.8;
+                let mut with_toy = Vec::new();
+                gpu.read(&off, &scene, scale, |rows| rows.for_each(|r| with_toy.extend_from_slice(r))).unwrap();
+                assert!(pixels != with_toy, "{}", c.id);
                 assert!(!gpu.failed());
             }
         }

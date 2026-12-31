@@ -1,22 +1,76 @@
 //! 角色动作、声音事件及特效使用同一帧状态。
 use crate::options::Options;
 use cat_audio::Sound;
-use cat_core::{Act, Character, Drawing, Follower, MouseSample, Puppet, State};
-use cat_effects::{Anchors, EffectInput, EffectKind, Vec2};
+use cat_core::{
+    math::{p2, P2},
+    Act, Character, Drawing, Follower, MouseSample, Plaything, Puppet, State, Toy,
+};
+use cat_effects::{Anchors, EffectInput, EffectKind, ToyInput, ToyKind, Vec2};
 
 pub struct Scene<'a> {
     pub character: &'a Character,
     pub cat: Follower,
     body: Puppet,
+    dpi: f64,
 }
 
 impl<'a> Scene<'a> {
-    pub fn new(character: &'a Character, seed: u64) -> Self {
-        let cat = Follower::new(character.anchor, seed);
+    pub fn new(character: &'a Character, seed: u64, settings: &cat_settings::Settings) -> Self {
+        let mut cat = Follower::new(character.anchor, seed);
+        cat.size = settings.size / 100.;
+        cat.allow_sleep = settings.naps;
+        use cat_settings::Plaything as Setting;
+        cat.toy = match settings.toy {
+            Setting::None => Plaything::None,
+            Setting::Any => Plaything::Any,
+            Setting::Yarn => Plaything::Yarn,
+            Setting::Mouse => Plaything::Mouse,
+            Setting::Feather => Plaything::Feather,
+            Setting::Fish => Plaything::Fish,
+        };
         let mut body = Puppet::new(character);
         body.snap(&cat.state);
-        Self { character, cat, body }
+        Self { character, cat, body, dpi: 1. }
     }
+    /// Windows 桌面使用物理像素，跟随、拖动与摇晃阈值使用逻辑坐标。
+    pub fn cursor(&mut self, x: i32, y: i32, dpi: f64) -> P2 {
+        if dpi != self.dpi {
+            let pos = self.cat.pos;
+            self.cat.jump(p2(pos.x * self.dpi / dpi, pos.y * self.dpi / dpi));
+            self.dpi = dpi;
+        }
+        p2(f64::from(x) / dpi, -f64::from(y) / dpi)
+    }
+    pub fn feet(&self) -> P2 {
+        p2(self.cat.pos.x * self.dpi, -self.cat.pos.y * self.dpi)
+    }
+    pub fn scale(&self) -> f64 {
+        self.cat.scale() * self.dpi
+    }
+
+    pub fn toy(&self) -> Option<ToyInput> {
+        let state = &self.cat.state;
+        if state.toy_show <= cat_effects::TOY_SHOW_EPSILON {
+            return None;
+        }
+        let spot = state.toy_spot();
+        Some(ToyInput {
+            toy: match state.toy {
+                Toy::Yarn => ToyKind::Yarn,
+                Toy::Mouse => ToyKind::Mouse,
+                Toy::Fish => ToyKind::Fish,
+                Toy::Feather => ToyKind::Feather,
+            },
+            pos: [spot.p.x, spot.p.y, spot.p.z],
+            turn: spot.turn,
+            back: spot.back,
+            elapsed: state.toy_time,
+            heading: state.heading,
+            show: state.toy_show,
+            ..Default::default()
+        })
+    }
+
     pub fn step(&mut self, dt: f64, m: &MouseSample, options: Options) -> Option<Sound> {
         let old = self.cat.pos;
         self.cat.step(dt, m, &mut self.body);
@@ -99,7 +153,7 @@ mod tests {
                 MouseSample { scroll: 1., ..Default::default() },
                 MouseSample { volume: Some(0.4), ..Default::default() },
             ] {
-                let mut s = Scene::new(c, 1);
+                let mut s = Scene::new(c, 1, &Default::default());
                 s.cat.jump(input.p);
                 assert!(s.step(0.016, &input, options).is_some());
                 for _ in 0..10 {
@@ -121,11 +175,17 @@ mod tests {
     #[test]
     fn idle_sleep_and_busy_follow_the_system_sample() {
         let all = cat_core::builtins();
-        let mut scene = Scene::new(&all[0], 1);
+        let mut scene = Scene::new(&all[0], 1, &Default::default());
         let sample = MouseSample::default();
         scene.cat.jump(sample.p);
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
-        for _ in 0..1000 {
+        for _ in 0..300 {
+            scene.step(0.05, &sample, options);
+        }
+        let toy = scene.toy().unwrap();
+        assert_eq!(toy.toy, ToyKind::Yarn);
+        assert!(cat_effects::render_toy(&toy, cat_effects::RenderTarget::new(0.72)).non_empty_pixel_count() > 0);
+        for _ in 0..1500 {
             scene.step(0.05, &sample, options);
         }
         let fx = scene.effect(&scene.draw());
@@ -133,5 +193,50 @@ mod tests {
         assert!(cat_effects::is_effect_visible(&fx));
         scene.step(0.016, &MouseSample { busy: true, ..sample }, options);
         assert_eq!(scene.cat.state.act, Act::Loading);
+    }
+
+    #[test]
+    fn gesture_thresholds_use_logical_coordinates() {
+        let all = cat_core::builtins();
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let trace = |dpi: f64, span: i32| {
+            let mut scene = Scene::new(&all[0], 1, &Default::default());
+            assert_eq!(scene.cat.size, 0.72);
+            let start = scene.cursor(0, 0, dpi);
+            scene.cat.jump(start);
+            [span, 0, span, 0, span, 0].map(|x| {
+                let p = scene.cursor((f64::from(x) * dpi) as i32, 0, dpi);
+                scene.step(0.02, &MouseSample { p, ..Default::default() }, options);
+                scene.cat.state.act
+            })
+        };
+        for (span, expected) in [(36, Act::Purr), (60, Act::Fall)] {
+            let normal = trace(1., span);
+            assert_eq!(normal[5], expected);
+            assert_eq!(normal, trace(1.5, span));
+        }
+    }
+
+    #[test]
+    fn crossing_displays_preserves_physical_feet() {
+        let all = cat_core::builtins();
+        let mut scene = Scene::new(&all[0], 1, &Default::default());
+        scene.cat.jump(p2(-900., -600.));
+        let p = scene.cursor(-930, 630, 1.5);
+        assert_eq!(p, p2(-620., -420.));
+        assert_eq!(scene.feet(), p2(-900., 600.));
+        assert_eq!(scene.scale(), 1.08);
+        scene.cursor(0, 0, 1.);
+        assert_eq!(scene.feet(), p2(-900., 600.));
+    }
+
+    #[test]
+    fn toy_setting_survives_character_changes() {
+        let mut settings = cat_settings::Settings::default();
+        settings.toy = cat_settings::Plaything::Fish;
+        for c in cat_core::builtins() {
+            let scene = Scene::new(&c, 1, &settings);
+            assert_eq!(scene.cat.toy, Plaything::Fish);
+        }
     }
 }
