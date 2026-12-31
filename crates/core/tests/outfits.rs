@@ -319,3 +319,63 @@ fn random_ears_rate_is_modest() {
     let head_count = all.iter().filter(|o| o.get(Slot::Head).is_some()).count();
     assert!(ears_count > 0 && ears_count < head_count, "耳机出现 {ears_count}/{total}，头部出现 {head_count}/{total}");
 }
+
+/// 点到 3D 胶囊表面的有符号距离（> 0 表示严格在胶囊外部）。
+fn capsule_sdf(p: [f32; 3], a: [f32; 4], b: [f32; 4]) -> f32 {
+    let ba = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let pa = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let l2 = ba[0] * ba[0] + ba[1] * ba[1] + ba[2] * ba[2];
+    let t = if l2 > 1e-6 { ((pa[0] * ba[0] + pa[1] * ba[1] + pa[2] * ba[2]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    let dx = pa[0] - ba[0] * t;
+    let dy = pa[1] - ba[1] * t;
+    let dz = pa[2] - ba[2] * t;
+    let r = a[3] * (1.0 - t) + b[3] * t;
+    (dx * dx + dy * dy + dz * dz).sqrt() - r
+}
+
+#[test]
+fn headphone_band_stays_outside_head_and_ears_for_every_character() {
+    const HEAD: f32 = 2.0;
+    const EAR: f32 = 8.0;
+    let mut o = Outfit::default();
+    o.set(Slot::Ears, Some(Worn::new("headphones")));
+    let s = State::still(Act::Idle, 0.6, -1.65, 1.6);
+
+    for mut c in animals() {
+        c.outfit = Outfit::default();
+        let f = frame(&c, &o, &s);
+        let head = f.prims.iter().find(|p| p.info[0] == HEAD).expect("应有头部图元");
+        let ears: Vec<_> = f.prims.iter().filter(|p| p.info[0] == EAR).collect();
+        // 头戴式耳机的 6 段头梁（主色且半径小于耳罩外壳）
+        let band: Vec<_> = f.prims.iter().filter(|p| p.info[0] == CLOTH && p.a[3] < 4.0 && p.b[3] < 4.0).collect();
+        assert_eq!(band.len(), 6, "{} 头梁段数异常", c.id);
+
+        // 左右两半在头顶相连，且各自与下一段首尾连续
+        let gap = |u: [f32; 4], v: [f32; 4]| {
+            ((u[0] - v[0]).powi(2) + (u[1] - v[1]).powi(2) + (u[2] - v[2]).powi(2)).sqrt()
+        };
+        assert!(gap(band[0].a, band[1].a) < 1e-2, "{} 头梁顶部左右未闭合", c.id);
+        for side in 0..2 {
+            assert!(gap(band[side].b, band[2 + side].a) < 1e-2, "{} 头梁第 1-2 段断开", c.id);
+            assert!(gap(band[2 + side].b, band[4 + side].a) < 1e-2, "{} 头梁第 2-3 段断开", c.id);
+        }
+
+        // 每段头梁的中心线必须全程位于头部表面与耳朵表面之外，防止埋入头内或被耳根截断
+        for (idx, seg) in band.iter().enumerate() {
+            for k in 0..=16 {
+                let t = k as f32 / 16.0;
+                let pt = [
+                    seg.a[0] + (seg.b[0] - seg.a[0]) * t,
+                    seg.a[1] + (seg.b[1] - seg.a[1]) * t,
+                    seg.a[2] + (seg.b[2] - seg.a[2]) * t,
+                ];
+                let dh = capsule_sdf(pt, head.a, head.b);
+                assert!(dh > 0.0, "{} 头梁第 {idx} 段 t={t:.2} 埋入头部（距表面 {dh:.2}）", c.id);
+                for (ei, ear) in ears.iter().enumerate() {
+                    let de = capsule_sdf(pt, ear.a, ear.b);
+                    assert!(de > 0.0, "{} 头梁第 {idx} 段 t={t:.2} 埋入耳朵 {ei}（距表面 {de:.2}）", c.id);
+                }
+            }
+        }
+    }
+}
