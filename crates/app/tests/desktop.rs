@@ -518,7 +518,13 @@ fn survives_faults(own: &[[u8; 4]]) {
     }
     // 小猫自己丢失显卡：几次重建失败后恢复
     let mut child = launch_with_fault("display", own);
-    wait_log(&mut child, "已重新准备显示", 1);
+    wait_log(&mut child, "显示失败（第 4 次", 1);
+    // 重建时要编译着色器，CI 用处理器模拟显卡，和启动时一样会停几秒
+    wait_for("重建显示", 60, || {
+        assert_eq!(child.try_wait().unwrap(), None, "小猫退出了，日志：\n{}", log_of(&child));
+        log_of(&child).contains("已重新准备显示")
+    });
+    pump(Duration::from_millis(500));
     assert_eq!(log_of(&child).matches("显示失败").count(), 4, "{}", log_of(&child));
     assert_follows(&mut child);
     pump(Duration::from_millis(700));

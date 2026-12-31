@@ -254,13 +254,7 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
     let tray = tray::Tray::new(&overlay)?;
     window::RESTART.set(tray.restart);
     overlay.show(store.settings().enabled);
-    log(&format!(
-        "已启动：{:?}，{}，跟随 {}/{}",
-        options.display,
-        gpu_name,
-        options.follow,
-        options.follow_dragging
-    ));
+    log(&format!("已启动：{:?}，{}，跟随 {}/{}", options.display, gpu_name, options.follow, options.follow_dragging));
 
     let mut studio = studio::Host::default();
     // 比显示部分后声明，所以先释放：写最后一段时显卡资源还在，占用才读得准。
@@ -552,13 +546,15 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
                 fault.lose(p);
                 p.show(&overlay, place(&scene, scale), &scene, scale)
             }
-            None if backoff.ready(now) => {
-                fault.rebuild().and_then(|()| Presenter::new(options.display, &overlay, canvas_size(scale))).map(|p| {
+            None if backoff.ready(now) => fault
+                .rebuild()
+                .and_then(|()| Presenter::new(options.display, &overlay, canvas_size(scale)))
+                .and_then(|mut p| p.show(&overlay, place(&scene, scale), &scene, scale).map(|()| p))
+                .map(|p| {
                     log(&format!("已重新准备显示：{}", p.gpu_name()));
                     presenter = Some(p);
                     backoff.recovered(Instant::now());
-                })
-            }
+                }),
             None => Ok(()),
         };
         if let Err(e) = shown {
