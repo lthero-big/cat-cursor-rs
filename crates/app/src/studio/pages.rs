@@ -159,7 +159,10 @@ fn preview(p: &mut Canvas, c: &Character, follow: bool) {
     }
     p.rect(24, 415, 288, 201, 22, 0xfff3df);
     let ground = (0..64).map(|i| (i as f32 * std::f32::consts::TAU / 64.).sin_cos());
-    p.fill(ground.map(|(s, c)| (168. + 80. * c, 399. + 10. * s)), 0xeed1ac);
+    // 图片角色自带影子
+    if !matches!(c.look, Look::Picture(_)) {
+        p.fill(ground.map(|(s, c)| (168. + 80. * c, 399. + 10. * s)), 0xeed1ac);
+    }
     for (x, y) in [(57, 410), (262, 421), (278, 396), (88, 436)] {
         for (a, b) in [(0, 4), (0, -4), (-4, 0), (4, 0)] {
             p.dot(x + a, y + b, 3, WHITE)
