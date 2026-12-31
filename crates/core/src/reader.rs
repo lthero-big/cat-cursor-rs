@@ -1,10 +1,10 @@
-//! 读取角色文件：一次列出全部问题，每条都指明字段和应有的内容。
+//! 读取角色和服装文件：一次列出全部问题，每条都指明字段和应有的内容。
 
 use crate::quadruped::Rgb;
 use serde_json::{Map, Value};
-use std::{cell::RefCell, collections::BTreeSet, fmt};
+use std::{cell::RefCell, collections::BTreeSet, fmt, path::Path};
 
-/// 角色文件为什么不能用。
+/// 角色或服装文件为什么不能用。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadError {
     pub file: String,
@@ -17,10 +17,69 @@ impl LoadError {
 }
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "角色文件 {} 有问题：{}", self.file, self.problems.join("；"))
+        write!(f, "文件 {} 有问题：{}", self.file, self.problems.join("；"))
     }
 }
 impl std::error::Error for LoadError {}
+
+/// 认出 JSON 和版本。先认版本，免得对新版文件报出一堆不相干的错误。
+pub(crate) fn document(file: &str, json: &[u8], version: u64) -> Result<Map<String, Value>, LoadError> {
+    let json = json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json); // 记事本会加的 BOM
+    let value = serde_json::from_slice(json).map_err(|e| {
+        LoadError::one(file, format!("第 {} 行第 {} 列附近不是正确的 JSON（{e}）", e.line(), e.column()))
+    })?;
+    let Value::Object(map) = value else {
+        return Err(LoadError::one(file, "最外层应为一组字段 { … }"));
+    };
+    match map.get("schema_version") {
+        None => Err(LoadError::one(file, "schema_version 缺少这个字段")),
+        Some(v) if v.as_u64() != Some(version) => {
+            Err(LoadError::one(file, format!("schema_version 应为 {version}，实际是 {v}")))
+        }
+        _ => Ok(map),
+    }
+}
+/// 读取 [`document`] 认过的内容，有任何问题就全部报告。
+pub(crate) fn read<T>(file: &str, map: &Map<String, Value>, read: impl FnOnce(&Obj) -> T) -> Result<T, LoadError> {
+    let problems = RefCell::new(Vec::new());
+    let o = Obj::new(map, &problems);
+    o.optional("schema_version");
+    let out = read(&o);
+    o.finish();
+    let problems = problems.into_inner();
+    if problems.is_empty() {
+        Ok(out)
+    } else {
+        Err(LoadError { file: file.into(), problems })
+    }
+}
+/// 文件名和内容。
+pub(crate) type JsonFile = (String, Result<Vec<u8>, LoadError>);
+/// 一个目录里的全部 JSON 文件，按文件名排序。
+pub(crate) fn json_files(dir: &Path) -> std::io::Result<Vec<JsonFile>> {
+    let mut paths: Vec<_> = std::fs::read_dir(dir)?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
+    paths.retain(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")));
+    paths.sort();
+    let read = |p: std::path::PathBuf| {
+        let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let json = std::fs::read(&p).map_err(|e| LoadError::one(&file, format!("读不了文件（{e}）")));
+        (file, json)
+    };
+    Ok(paths.into_iter().map(read).collect())
+}
+
+pub(crate) fn rgb(n: u32) -> Rgb {
+    [n >> 16 & 255, n >> 8 & 255, n & 255].map(|c| c as f32 / 255.0)
+}
+/// 颜色在文件里的写法。
+pub(crate) fn hex(c: Rgb) -> Value {
+    let [r, g, b] = c.map(|x| (x * 255.0).round().clamp(0.0, 255.0) as u8);
+    format!("{r:02X}{g:02X}{b:02X}").into()
+}
+/// 数字在文件里的写法：1.05 而不是 1.0499999523。
+pub(crate) fn number(x: f32) -> Value {
+    x.to_string().parse::<f64>().map_or(Value::Null, Value::from)
+}
 
 /// JSON 里的一个对象。出错时记下来并返回占位值，最后统一报告。
 pub(crate) struct Obj<'a> {
@@ -74,12 +133,33 @@ impl<'a> Obj<'a> {
         }
     }
     pub fn num(&self, key: &str, min: f32, max: f32) -> f32 {
-        let Some(v) = self.required(key) else { return min };
-        match v.as_f64() {
-            Some(x) if x >= min as f64 && x <= max as f64 => x as f32,
+        self.required(key).map_or(min, |v| self.parse_num(key, v, min, max))
+    }
+    pub fn num_or(&self, key: &str, min: f32, max: f32, default: f32) -> f32 {
+        self.optional(key).map_or(default, |v| self.parse_num(key, v, min, max))
+    }
+    fn parse_num(&self, key: &str, v: &Value, min: f32, max: f32) -> f32 {
+        match v.as_f64().map(|x| x as f32) {
+            Some(x) if x >= min && x <= max => x,
             _ => {
                 self.wrong(key, format!(" {min} 到 {max} 之间的数字"), v);
                 min
+            }
+        }
+    }
+    /// 固定个数的一串数字。
+    pub fn nums<const N: usize>(&self, key: &str, min: f32, max: f32) -> [f32; N] {
+        self.required(key).map_or([min; N], |v| self.parse_nums(key, v, min, max))
+    }
+    pub fn nums_or<const N: usize>(&self, key: &str, min: f32, max: f32, default: [f32; N]) -> [f32; N] {
+        self.optional(key).map_or(default, |v| self.parse_nums(key, v, min, max))
+    }
+    fn parse_nums<const N: usize>(&self, key: &str, v: &Value, min: f32, max: f32) -> [f32; N] {
+        match v.as_array().filter(|a| a.len() == N) {
+            Some(a) => std::array::from_fn(|i| self.parse_num(&format!("{key}[{i}]"), &a[i], min, max)),
+            None => {
+                self.wrong(key, format!(" {N} 个数字，例如 [{}]", ["0"; N].join(", ")), v);
+                [min; N]
             }
         }
     }
@@ -103,6 +183,13 @@ impl<'a> Obj<'a> {
         }
         options[0].1
     }
+    /// 不写时用第一个选项。
+    pub fn choice_or<T: Copy>(&self, key: &str, options: &[(&str, T)]) -> T {
+        match self.optional(key) {
+            Some(_) => self.choice(key, options),
+            None => options[0].1,
+        }
+    }
     pub fn color(&self, key: &str) -> Rgb {
         self.required(key).map_or([0.0; 3], |v| self.parse_color(key, v))
     }
@@ -112,12 +199,45 @@ impl<'a> Obj<'a> {
     fn parse_color(&self, key: &str, v: &Value) -> Rgb {
         let hex = v.as_str().filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         match hex.and_then(|s| u32::from_str_radix(s, 16).ok()) {
-            Some(n) => [n >> 16 & 255, n >> 8 & 255, n & 255].map(|c| c as f32 / 255.0),
+            Some(n) => rgb(n),
             None => {
                 self.wrong(key, "六位颜色，例如 \"F08C2E\"", v);
                 [0.0; 3]
             }
         }
+    }
+
+    /// 一串颜色，个数在 `min` 到 `max` 之间。
+    pub fn colors(&self, key: &str, min: usize, max: usize) -> Vec<Rgb> {
+        self.required(key).map_or(Vec::new(), |v| self.parse_colors(key, v, min, max))
+    }
+    pub fn colors_or_none(&self, key: &str, max: usize) -> Vec<Rgb> {
+        self.optional(key).map_or(Vec::new(), |v| self.parse_colors(key, v, 0, max))
+    }
+    fn parse_colors(&self, key: &str, v: &Value, min: usize, max: usize) -> Vec<Rgb> {
+        match v.as_array().filter(|a| (min..=max).contains(&a.len())) {
+            Some(a) => a.iter().enumerate().map(|(i, c)| self.parse_color(&format!("{key}[{i}]"), c)).collect(),
+            None => {
+                self.wrong(key, format!(" {min} 到 {max} 个颜色，例如 [\"F08C2E\"]"), v);
+                Vec::new()
+            }
+        }
+    }
+
+    /// 至少有一项的列表，每项是一组字段。
+    pub fn list<T>(&self, key: &str, read: impl Fn(&Obj) -> T) -> Vec<T> {
+        let Some(v) = self.required(key) else { return Vec::new() };
+        let Some(items) = v.as_array().filter(|a| !a.is_empty()) else {
+            self.wrong(key, "至少有一项的列表 [ … ]", v);
+            return Vec::new();
+        };
+        let one = |(i, v): (usize, &'a Value)| {
+            let o = self.nested(&format!("{key}[{i}]"), Some(v));
+            let out = read(&o);
+            o.finish();
+            out
+        };
+        items.iter().enumerate().map(one).collect()
     }
 
     fn nested(&self, key: &str, v: Option<&'a Value>) -> Obj<'a> {

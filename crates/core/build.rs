@@ -1,12 +1,17 @@
-//! 把 `characters/` 里的角色文件和图片收进程序，这样加角色不用改代码。
+//! 把 `characters/` 和 `outfits/` 里的文件收进程序，这样加角色和服装不用改代码。
 
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
-    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("characters");
+    collect("characters");
+    collect("outfits");
+}
+
+fn collect(folder: &str) {
+    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join(folder);
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut files: Vec<_> = fs::read_dir(&dir)
-        .expect("缺少 characters 目录")
+        .unwrap_or_else(|e| panic!("读不了目录 {folder}（{e}）"))
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "json" || e == "png"))
         .collect();
@@ -18,5 +23,5 @@ fn main() {
         writeln!(out, "    ({name:?}, include_bytes!({:?})),", p.to_str().unwrap()).unwrap();
     }
     out.push_str("];\n");
-    fs::write(PathBuf::from(env::var("OUT_DIR").unwrap()).join("characters.rs"), out).unwrap();
+    fs::write(PathBuf::from(env::var("OUT_DIR").unwrap()).join(format!("{folder}.rs")), out).unwrap();
 }

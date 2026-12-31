@@ -1,5 +1,5 @@
-use super::{rig, Eyes, QuadrupedSpec, RigFrame};
-use crate::{math::*, Act, Body, State};
+use super::{dress::Dressed, rig, Eyes, QuadrupedSpec, Rgb, RigFrame};
+use crate::{math::*, Act, Body, Garment, State};
 use bytemuck::{Pod, Zeroable};
 
 /// 各关节的位置：x 向前，y 向左，z 向上。全是 f32，弹簧可以逐个数处理。
@@ -151,11 +151,15 @@ pub struct Quadruped {
     pub pose: Pose,
     motion: Pose,
     starts: u32,
+    worn: Dressed,
 }
 
 impl Quadruped {
     pub fn new(spec: QuadrupedSpec) -> Self {
-        Quadruped { spec, pose: REST, motion: Pose::default(), starts: 0 }
+        Quadruped { spec, pose: REST, motion: Pose::default(), starts: 0, worn: Dressed::default() }
+    }
+    pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
+        self.worn = Dressed::new(on);
     }
     pub(crate) fn snap(&mut self, s: &State) {
         self.pose = target(s);
@@ -163,7 +167,7 @@ impl Quadruped {
         self.starts = s.starts;
     }
     pub(crate) fn draw(&self, s: &State) -> RigFrame {
-        rig::build(&self.pose, &self.spec, s, eyes(s))
+        rig::build(&self.pose, &self.spec, &self.worn, s, eyes(s))
     }
 
     /// 换动作时给一下压扁或拉长，看起来才有力。

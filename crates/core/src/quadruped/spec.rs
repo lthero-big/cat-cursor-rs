@@ -16,7 +16,6 @@ pub struct QuadrupedSpec {
     pub tail: Tail,
     pub outline: Rgb,
     pub outline_width: f32,
-    pub accessory: Option<Accessory>,
 }
 
 /// 花纹。数值与着色器一致。
@@ -103,17 +102,4 @@ pub enum Tail {
     Long { length: f32, fluff: f32 },
     /// 短圆尾。`white` 为白色绒球。
     Puff { size: f32, white: bool },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccessoryKind {
-    Collar,
-    Bow,
-    Santa,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Accessory {
-    pub kind: AccessoryKind,
-    pub color: Rgb,
 }

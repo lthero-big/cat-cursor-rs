@@ -41,7 +41,7 @@
 | `nose` | 整组可省。鼻头：`reach` 伸出多远（没有口鼻时约 `0.97`）、`drop`、`width`、`height`、`color` |
 | `tail` | `{"shape":"long","length":1,"fluff":1}` 长尾，或 `{"shape":"puff","size":1}` 短圆尾；后者可加 `"white":true` 变成白绒球 |
 | `outline` | 描边的 `color` 和 `width` |
-| `accessory` | 整组可省。`kind` 为 `collar` 项圈、`bow` 领结或 `santa` 圣诞帽，加 `color` |
+| `outfit` | 整组可省。默认穿戴，例如 `{ "neck": { "item": "collar", "colors": ["D8392F"] } }`。部位和款式见[如何添加一件服装](add-outfit.md) |
 
 现有的形状不够用时（例如大象的鼻子），需要在 `quadruped/spec.rs`、`rig.rs` 和 `character.rs` 里加一种。
 

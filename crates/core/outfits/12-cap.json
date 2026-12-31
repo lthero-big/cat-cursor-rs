@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "cap",
+  "name": "鸭舌帽",
+  "slot": "head",
+  "colors": ["3E8EDE", "2F4B8F"],
+  "shapes": [
+    { "type": "capsule", "from": [-1, 0, 14], "to": [0, 0, 16.5], "radii": [13.2, 12], "color": 1 },
+    { "type": "capsule", "from": [11, -8.5, 15.6], "to": [11, 8.5, 15.6], "radii": [2.4, 2.4], "color": 2 },
+    { "type": "capsule", "from": [14, -8.2, 15.2], "to": [14, 8.2, 15.2], "radii": [2.4, 2.4], "color": 2 },
+    { "type": "capsule", "from": [17, -7.4, 14.6], "to": [17, 7.4, 14.6], "radii": [2.4, 2.4], "color": 2 },
+    { "type": "capsule", "from": [19.8, -5.8, 13.8], "to": [19.8, 5.8, 13.8], "radii": [2.4, 2.4], "color": 2 },
+    { "type": "capsule", "from": [22, -3.4, 13], "to": [22, 3.4, 13], "radii": [2.4, 2.4], "color": 2 },
+    { "type": "capsule", "from": [-1, 0, 28], "to": [-1, 0, 28.2], "radii": [2, 2], "color": 2 }
+  ]
+}

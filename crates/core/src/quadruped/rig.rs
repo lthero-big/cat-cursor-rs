@@ -1,9 +1,21 @@
-use super::{AccessoryKind, EarShape, Eyes, Pose, QuadrupedSpec, Rgb, Tail};
-use crate::{math::*, Act, State, ORIGIN};
+use super::{dress::Dressed, EarShape, Eyes, Pose, QuadrupedSpec, Rgb, Tail};
+use crate::{math::*, Act, Slot, State, ORIGIN};
 use bytemuck::{Pod, Zeroable};
 
 /// 着色器一次最多能画多少段骨头。
-pub const MAX_PRIMS: usize = 100;
+pub const MAX_PRIMS: usize = 128;
+/// 角色自己最多用多少段：躯干、脖子、头、口鼻、耳朵 4、腿 12、尾巴 18。
+const BARE_PRIMS: usize = 38;
+// 穿满六件也不会超过上限。改了任何一个数，这里会在编译时检查。
+const _: () = {
+    let (mut most, mut i) = (BARE_PRIMS, 0);
+    while i < Slot::ALL.len() {
+        let feet = if matches!(Slot::ALL[i], Slot::Feet) { 4 } else { 1 };
+        most += Slot::ALL[i].budget() * feet;
+        i += 1;
+    }
+    assert!(most <= MAX_PRIMS);
+};
 
 /// 一段圆头骨头，已投影到画布上。
 #[repr(C)]
@@ -18,6 +30,19 @@ pub struct Prim {
     pub up: [f32; 4],
     /// 部位、t0、t1、哪一侧的耳朵（1 或 -1）。
     pub info: [f32; 4],
+    /// 服装和白绒球自己的颜色；其他部位由花纹决定。
+    pub color: [f32; 4],
+}
+
+/// 给一个身体部位染色。`color.w` 为 0 表示不染。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Paint {
+    pub color: [f32; 4],
+    /// 条纹的颜色；w 是条数。
+    pub stripe: [f32; 4],
+    /// 沿骨头从哪里到哪里。
+    pub range: [f32; 4],
 }
 
 /// 着色器要的其他数据。布局与 `cat.wgsl` 里的 `U` 一致。
@@ -39,7 +64,6 @@ pub struct Uniforms {
     pub line: [f32; 4],
     /// w：是否画耳朵内侧。
     pub inner: [f32; 4],
-    pub acc: [f32; 4],
     /// w：是否用这个颜色，否则跟着花纹走。
     pub socks: [f32; 4],
     pub muzzle: [f32; 4],
@@ -53,11 +77,13 @@ pub struct Uniforms {
     pub p3: [f32; 4],
     /// 鼻头的宽、高、下移。
     pub p4: [f32; 4],
+    /// 衣服的染色，按部位编号排列；后 7 个是鞋子的，盖在衣服上面。
+    pub paint: [Paint; 14],
 }
 
 /// 部位编号，与着色器一致。
 #[derive(Clone, Copy)]
-enum Part {
+pub(super) enum Part {
     Body = 0,
     Neck,
     Head,
@@ -68,8 +94,10 @@ enum Part {
     Paw,
     Ear,
     Tail,
-    Accessory,
-    White,
+    /// 服装的主色。
+    Cloth,
+    /// 服装的辅色和白绒球，明暗比主色浅一些。
+    Trim,
     Muzzle,
 }
 
@@ -84,16 +112,16 @@ pub struct RigFrame {
     pub paw: V2,
 }
 
-struct Rig<'a> {
-    pose: &'a Pose,
+pub(super) struct Rig<'a> {
+    pub pose: &'a Pose,
     heading: (f32, f32),
     roll_x: (f32, f32),
     roll_y: (f32, f32),
-    rolling: bool,
-    f: V3,
-    l: V3,
-    u: V3,
-    hs: f32,
+    pub rolling: bool,
+    pub f: V3,
+    pub l: V3,
+    pub u: V3,
+    pub hs: f32,
     prims: Vec<Prim>,
 }
 
@@ -107,15 +135,18 @@ fn ground(w: V3) -> V2 {
     v2(w.x + w.z * 0.24 + ORIGIN.0, (w.y - w.z * 0.02) * CAM_SIN + ORIGIN.1 - 1.0)
 }
 
+const WHITE: Rgb = [0.985, 0.98, 0.96];
+
 /// 添加一段骨头时可省略的细节。
 #[derive(Clone, Copy)]
-struct Extra {
-    up: V3,
-    t0: f32,
-    t1: f32,
-    side: f32,
+pub(super) struct Extra {
+    pub up: V3,
+    pub t0: f32,
+    pub t1: f32,
+    pub side: f32,
+    pub color: Rgb,
 }
-const UP: Extra = Extra { up: v3(0.0, 0.0, 1.0), t0: 0.0, t1: 1.0, side: 0.0 };
+pub(super) const UP: Extra = Extra { up: v3(0.0, 0.0, 1.0), t0: 0.0, t1: 1.0, side: 0.0, color: [0.0; 3] };
 
 impl Rig<'_> {
     fn rot(&self, v: V3) -> V3 {
@@ -153,7 +184,7 @@ impl Rig<'_> {
     fn on_head(&self, f: f32, l: f32, u: f32) -> V3 {
         self.pose.head + (self.f * f + self.l * l + self.u * u) * self.hs
     }
-    fn add(&mut self, (a, ra): (V3, f32), (b, rb): (V3, f32), part: Part, blend: f32, e: Extra) {
+    pub fn add(&mut self, (a, ra): (V3, f32), (b, rb): (V3, f32), part: Part, blend: f32, e: Extra) {
         let (wa, wb) = (self.world(a), self.world(b));
         let (ga, gb) = (ground(wa), ground(wb));
         self.prims.push(Prim {
@@ -162,6 +193,7 @@ impl Rig<'_> {
             sh: [ga.x, ga.y, gb.x, gb.y],
             up: self.view_dir(e.up).with(blend),
             info: [part as u8 as f32, e.t0, e.t1, e.side],
+            color: rgb(e.color, 1.0),
         });
     }
     fn leg(&mut self, root: V3, paw: V3, front: bool) {
@@ -223,8 +255,14 @@ impl Rig<'_> {
         let (length, fluff) = match *tail {
             Tail::Puff { size, white } => {
                 let n = pose.hip + v3(-hip_r * 0.95, 0.0, 4.0);
-                let part = if white { Part::White } else { Part::Tail };
-                self.add((n, 7.0 * size), (n + v3(-1.0, 0.0, 1.0), 7.0 * size), part, 1.0, UP);
+                let part = if white { Part::Trim } else { Part::Tail };
+                self.add(
+                    (n, 7.0 * size),
+                    (n + v3(-1.0, 0.0, 1.0), 7.0 * size),
+                    part,
+                    1.0,
+                    Extra { color: WHITE, ..UP },
+                );
                 return;
             }
             Tail::Long { length, fluff } => (length, fluff),
@@ -245,7 +283,7 @@ impl Rig<'_> {
                 q.z = q.z.max(4.5);
             }
             let (t0, t1) = (i as f32 / n, (i + 1) as f32 / n);
-            let e = Extra { up: v3(-1.0, 0.0, 0.0), t0, t1, side: 0.0 };
+            let e = Extra { up: v3(-1.0, 0.0, 0.0), t0, t1, ..UP };
             self.add((p, radius(t0)), (q, radius(t1)), Part::Tail, if i == 0 { 7.0 } else { 1.5 }, e);
             p = q;
             // 越靠近尾尖卷得越多，并有一道慢波传过去。
@@ -255,53 +293,9 @@ impl Rig<'_> {
             sd += (pose.tail_side_curl + pose.tail_wave * sin(time * 3.2 - w * 3.4)) * share;
         }
     }
-
-    fn accessory(&mut self, kind: AccessoryKind, chub: f32, time: f32) {
-        let pose = self.pose;
-        let ring = |i: i32| i as f32 / 10.0 * 2.0 * PI;
-        if kind == AccessoryKind::Santa {
-            let tilt = sin(time * 2.0) * 2.0;
-            let mut prev = self.on_head(1.0, 12.5, 14.5);
-            for i in 1..=10 {
-                let a = ring(i);
-                let q = self.on_head(1.0 + 10.0 * -sin(a), 12.5 * cos(a), 14.5);
-                self.add((prev, 3.6), (q, 3.6), Part::White, 0.0, UP);
-                prev = q;
-            }
-            let (low, bend) = (self.on_head(0.0, 0.0, 17.0), self.on_head(-5.0, 4.0, 33.0));
-            let end = self.on_head(-12.0, 14.0 + tilt, 34.0);
-            self.add((low, 11.5), (bend, 5.5), Part::Accessory, 0.0, UP);
-            self.add((bend, 5.5), (end, 2.6), Part::Accessory, 1.0, UP);
-            let (a, b) = (self.on_head(-13.0, 18.0 + tilt, 30.0), self.on_head(-13.0, 18.0 + tilt, 30.1));
-            self.add((a, 4.8), (b, 4.8), Part::White, 0.0, UP);
-            return;
-        }
-        // 项圈和领结都绕脖子一圈
-        let n = V3::mix(pose.chest, pose.head, 0.42);
-        let f = (pose.head - pose.chest).unit();
-        let fw = (v3(f.z, 0.0, -f.x) + v3(0.001, 0.0, 0.0)).unit();
-        let r = 12.6 * chub.max(self.hs);
-        let mut prev = n + fw * (r * 0.9);
-        for i in 1..=10 {
-            let a = ring(i);
-            let q = n + (fw * (cos(a) * 0.9) + v3(0.0, 1.0, 0.0) * sin(a)) * r;
-            self.add((prev, 2.6), (q, 2.6), Part::Accessory, 0.0, UP);
-            prev = q;
-        }
-        let c = n + fw * (r + 2.5) - f;
-        if kind == AccessoryKind::Collar {
-            self.add((c - f * 2.5, 4.0), (c - f * 3.0, 4.0), Part::White, 0.0, UP);
-        } else {
-            for y in [1.0, -1.0] {
-                let end = c + v3(0.0, y * 8.5, 0.0) + f * 0.5;
-                self.add((c + v3(0.0, y, 0.0), 1.6), (end, 5.0), Part::Accessory, 0.0, UP);
-            }
-            self.add((c + fw * 2.0, 2.6), (c + fw * 2.0, 2.5), Part::White, 0.0, UP);
-        }
-    }
 }
 
-fn rgb(c: Rgb, w: f32) -> [f32; 4] {
+pub(super) fn rgb(c: Rgb, w: f32) -> [f32; 4] {
     [c[0], c[1], c[2], w]
 }
 fn maybe(c: Option<Rgb>) -> [f32; 4] {
@@ -315,7 +309,7 @@ fn flag(on: bool) -> f32 {
     }
 }
 
-pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, state: &State, eyes: Eyes) -> RigFrame {
+pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &State, eyes: Eyes) -> RigFrame {
     let time = state.time;
     // 头的三个方向
     let ((syaw, cyaw), (sp, cp), (sr, cr)) =
@@ -334,7 +328,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, state: &State, eyes: Eyes
         l: l0 * cr + u0 * sr,
         u: u0 * cr - l0 * sr,
         hs,
-        prims: Vec::with_capacity(64),
+        prims: Vec::with_capacity(MAX_PRIMS),
     };
 
     // 躯干和头
@@ -358,9 +352,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, state: &State, eyes: Eyes
     r.leg(pose.hip + v3(-1.0, 7.0, -3.0), pose.hl, false);
     r.leg(pose.hip + v3(-1.0, -7.0, -3.0), pose.hr, false);
     r.tail(&spec.tail, hip_r, time);
-    if let Some(a) = &spec.accessory {
-        r.accessory(a.kind, spec.chub, time);
-    }
+    let paint = r.dress(worn, spec, hip_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
 
     // 脸的方位、颜色和开关
@@ -383,7 +375,6 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, state: &State, eyes: Eyes
         outline: rgb(spec.outline, 1.0),
         line: rgb(line, 1.0),
         inner: maybe(spec.ears.inner),
-        acc: maybe(spec.accessory.as_ref().map(|a| a.color)),
         socks: maybe(coat.socks),
         muzzle: maybe(spec.muzzle.as_ref().and_then(|m| m.color)),
         nose: nose.map_or([0.0; 4], |n| rgb(n.color, n.reach)),
@@ -391,6 +382,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, state: &State, eyes: Eyes
         p2: [pose.mouth, spinner, spec.eyes.pupil_size, spec.eyes.size],
         p3: [0.17, flag(spec.ears.shape == EarShape::Round), flag(coat.blaze), flag(spec.ears.both_marked)],
         p4: nose.map_or([0.0; 4], |n| [n.width, n.height, n.drop, 0.0]),
+        paint,
     };
     let tips = [13.0, -13.0].map(|l| r.flat(r.on_head(-4.0, l, 38.0)).y);
     let lead = ((pose.fr.x - pose.fl.x) / 12.0 + 0.5).clamp(0.0, 1.0);

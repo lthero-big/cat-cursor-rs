@@ -1,5 +1,5 @@
 use crate::{Renderer, Skin, View};
-use cat_core::{Character, Drawing, Puppet, State, CANVAS};
+use cat_core::{Character, Drawing, Outfit, Puppet, State, Wardrobe, CANVAS};
 use image::RgbaImage;
 
 /// 不开窗口，直接画成图片。没有显卡时会用系统的软件渲染。
@@ -36,6 +36,21 @@ impl Offscreen {
         let mut puppet = Puppet::new(c);
         puppet.snap(state);
         self.image(&puppet.draw(state), skin, scale)
+    }
+
+    /// 与 [`Offscreen::still`] 相同，但穿上指定的搭配。同时返回穿不上的服装和原因。
+    pub fn dressed(
+        &self,
+        c: &Character,
+        outfit: &Outfit,
+        wardrobe: &Wardrobe,
+        state: &State,
+        scale: f32,
+    ) -> Result<(RgbaImage, Vec<String>), String> {
+        let mut puppet = Puppet::new(c);
+        let problems = puppet.wear(outfit, wardrobe);
+        puppet.snap(state);
+        Ok((self.image(&puppet.draw(state), &self.load(c)?, scale)?, problems))
     }
 
     pub fn image(&self, drawing: &Drawing, skin: &Skin, scale: f32) -> Result<RgbaImage, String> {

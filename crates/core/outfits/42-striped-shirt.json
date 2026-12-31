@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "striped-shirt",
+  "name": "条纹衫",
+  "slot": "body",
+  "colors": ["FBFAF5", "2F4B8F"],
+  "shapes": [
+    { "type": "paint", "on": "torso", "from": 0.2, "to": 1, "stripes": 4, "color": 1 },
+    { "type": "paint", "on": "neck", "from": 0, "to": 0.3, "color": 1 },
+    { "type": "paint", "on": "upper_arm", "from": 0, "to": 1, "stripes": 2, "color": 1 }
+  ]
+}

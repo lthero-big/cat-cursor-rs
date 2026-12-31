@@ -1,0 +1,261 @@
+use cat_core::{math::PI, quadruped::*, *};
+use serde_json::{json, Value};
+
+const BEANIE: &str = include_str!("../outfits/14-beanie.json");
+
+fn load(json: &str) -> Result<Garment, String> {
+    Garment::parse("test.json", json.as_bytes()).map_err(|e| e.to_string())
+}
+fn broken(change: impl FnOnce(&mut Value)) -> String {
+    let mut v: Value = serde_json::from_str(BEANIE).unwrap();
+    change(&mut v);
+    load(&v.to_string()).expect_err("应当报错")
+}
+fn animals() -> Vec<Character> {
+    builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect()
+}
+fn frame(c: &Character, o: &Outfit, s: &State) -> RigFrame {
+    let mut p = Puppet::new(c);
+    assert_eq!(p.wear(o, Wardrobe::builtin()), Vec::<String>::new());
+    p.snap(s);
+    let Drawing::Rig(f) = p.draw(s) else { panic!() };
+    *f
+}
+/// 每个部位都穿上占形状最多的一件。
+fn fullest() -> Outfit {
+    let mut o = Outfit::default();
+    for s in Slot::ALL {
+        let cost = |g: &&Garment| g.shapes.iter().map(Shape::cost).sum::<usize>();
+        o.set(s, Wardrobe::builtin().in_slot(s).max_by_key(cost).map(|g| Worn::new(&g.id)));
+    }
+    o
+}
+
+#[test]
+fn every_planned_garment_is_there() {
+    let count = Slot::ALL.map(|s| Wardrobe::builtin().in_slot(s).count());
+    assert_eq!(count, [4, 3, 3, 3, 2, 3]);
+}
+
+#[test]
+fn default_outfits_exist() {
+    for c in builtins() {
+        let problems = Puppet::new(&c).wear(&c.outfit, Wardrobe::builtin());
+        assert!(problems.is_empty(), "{}：{problems:?}", c.id);
+    }
+}
+
+#[test]
+fn six_garments_fit_the_limit_in_every_move() {
+    let (outfit, mut most) = (fullest(), 0);
+    for c in animals() {
+        for act in Act::ALL {
+            for i in 0..12 {
+                let f = frame(&c, &outfit, &State::still(act, i as f32 * 0.21, i as f32 * PI / 6.0, 1.6));
+                most = most.max(f.prims.len());
+                let numbers: &[f32] = bytemuck::cast_slice(&f.prims);
+                assert!(numbers.iter().all(|x| x.is_finite()), "{} {act:?}", c.id);
+            }
+        }
+    }
+    assert!(most <= MAX_PRIMS && most > 100, "最多 {most} 个形状");
+}
+
+/// 部位编号，与着色器一致。
+const PAW: f32 = 7.0;
+const CLOTH: f32 = 10.0;
+
+#[test]
+fn shoes_stay_on_all_four_feet() {
+    let mut o = Outfit::default();
+    o.set(Slot::Feet, Some(Worn::new("sneakers")));
+    for mut c in animals() {
+        c.outfit = Outfit::default();
+        for act in Act::ALL {
+            for i in 0..12 {
+                let f = frame(&c, &o, &State::still(act, i as f32 * 0.21, i as f32, 1.6));
+                let paws: Vec<_> = f.prims.iter().filter(|p| p.info[0] == PAW).collect();
+                let shoes: Vec<_> = f.prims.iter().filter(|p| p.info[0] == CLOTH).collect();
+                assert_eq!((paws.len(), shoes.len()), (4, 4));
+                for (p, s) in paws.iter().zip(shoes) {
+                    for (x, y) in [(p.a, s.a), (p.b, s.b)] {
+                        let gap = (0..3).map(|k| (x[k] - y[k]).powi(2)).sum::<f32>().sqrt();
+                        // 离得够近、又更粗，脚就完全包在鞋里
+                        assert!(gap < 2.0 && y[3] > x[3], "{} {act:?}：鞋子离脚 {gap}", c.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn each_slot_has_its_own_colour() {
+    let c = &animals()[0];
+    let s = State::still(Act::Walk, 0.3, -2.3, 1.6);
+    let plain = frame(c, &fullest(), &s);
+    let mut touched = vec![0; plain.prims.len()];
+    for slot in Slot::ALL {
+        let mut o = fullest();
+        let mut w = o.get(slot).unwrap().clone();
+        w.colors = vec![[0.1, 0.2, 0.3], [0.3, 0.2, 0.1]];
+        o.set(slot, Some(w));
+        let f = frame(c, &o, &s);
+        for (i, (a, b)) in plain.prims.iter().zip(&f.prims).enumerate() {
+            assert_eq!((a.a, a.b, a.info), (b.a, b.b, b.info), "改颜色不该改变形状");
+            touched[i] += (a.color != b.color) as i32;
+        }
+        let paint = plain.uniforms.paint != f.uniforms.paint;
+        assert!(slot != Slot::Body || paint);
+        assert!(paint || plain.prims != f.prims, "{slot:?} 的颜色没有变化");
+    }
+    assert!(touched.iter().all(|t| *t <= 1), "有形状被两个部位同时改了颜色");
+    let clothes = plain.prims.iter().zip(&touched).filter(|(p, _)| p.info[0] == 10.0 || p.info[0] == 11.0);
+    assert!(clothes.into_iter().all(|(_, t)| *t == 1), "有服装改不了颜色");
+}
+
+#[test]
+fn boots_go_over_sleeves() {
+    let c = &animals()[0];
+    let mut o = Outfit::default();
+    o.set(Slot::Body, Some(Worn::new("sweater")));
+    o.set(Slot::Feet, Some(Worn::new("rain-boots")));
+    let paint = frame(c, &o, &State::default()).uniforms.paint;
+    let forearm = 4;
+    assert!(paint[forearm].color[3] == 1.0 && paint[forearm + 7].color[3] == 1.0, "袖子和靴筒应各自保留");
+}
+
+#[test]
+fn outfits_survive_saving() {
+    for seed in 0..200 {
+        let o = Outfit::random(Wardrobe::builtin(), seed);
+        assert_eq!(Outfit::parse("x", o.to_json().to_string().as_bytes()).unwrap(), o);
+    }
+    let empty = Outfit::default();
+    assert_eq!(Outfit::parse("x", empty.to_json().to_string().as_bytes()).unwrap(), empty);
+}
+
+#[test]
+fn characters_survive_saving() {
+    let png = include_bytes!("../characters/frog.png");
+    for (i, mut c) in builtins().into_iter().enumerate() {
+        for changed in [false, true] {
+            if changed {
+                c.outfit = Outfit::random(Wardrobe::builtin(), i as u64);
+                if let Look::Quadruped(s) = &mut c.look {
+                    s.coat.fur = [1.0, 0.2, 0.4];
+                    s.coat.fur2 = [0.0, 0.2, 0.6];
+                    s.coat.pattern = Pattern::Spots;
+                    s.eyes.color = [0.2, 0.8, 0.4];
+                    // 正好取到允许范围的两端
+                    (s.eyes.pupil_size, s.eyes.size, s.ears.size) = (1.0, 0.3, 0.2);
+                }
+            }
+            let text = c.to_json().to_string();
+            let back = Character::parse("x", text.as_bytes(), |_| Ok(png.to_vec())).unwrap();
+            assert_eq!(back, c, "{text}");
+        }
+    }
+}
+
+#[test]
+fn random_is_repeatable_varied_and_leaves_the_coat_alone() {
+    let w = Wardrobe::builtin();
+    let all: Vec<_> = (0..300).map(|s| Outfit::random(w, s)).collect();
+    assert!((0..300).all(|s| Outfit::random(w, s) == all[s as usize]));
+    assert!(all.iter().all(|o| !o.is_empty()));
+    for g in w.items() {
+        assert!(all.iter().any(|o| o.get(g.slot).is_some_and(|x| x.item == g.id)), "{} 从没出现", g.id);
+    }
+    for s in Slot::ALL {
+        assert!(all.iter().any(|o| o.get(s).is_none()), "{s:?} 从没空过");
+    }
+    assert!(Outfit::random(&Wardrobe::default(), 1).is_empty());
+}
+
+#[test]
+fn unknown_or_misplaced_items_are_reported_and_skipped() {
+    let c = &animals()[0];
+    let mut o = Outfit::default();
+    o.set(Slot::Head, Some(Worn::new("crown")));
+    o.set(Slot::Eyes, Some(Worn::new("beanie")));
+    o.set(Slot::Neck, Some(Worn::new("collar")));
+    let mut p = Puppet::new(c);
+    let problems = p.wear(&o, Wardrobe::builtin());
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].contains("crown") && problems[1].contains("eyes"));
+    let Drawing::Rig(f) = p.draw(&State::default()) else { panic!() };
+    assert_eq!(f.prims.iter().filter(|p| p.info[0] >= CLOTH).count(), 11, "项圈仍应穿上");
+    // 图片角色不能换装，也不出错
+    let frog = builtins().into_iter().find(|c| c.id == "frog").unwrap();
+    assert!(Puppet::new(&frog).wear(&o, Wardrobe::builtin()).is_empty());
+}
+
+#[test]
+fn errors_name_the_file_and_field() {
+    let cases: [(String, &str); 14] = [
+        (broken(|v| v["slot"] = json!("tail")), "slot 应为以下之一：head、eyes、neck、body、back、feet"),
+        (broken(|v| v["colors"] = json!([])), "colors 应为 1 到 2 个颜色"),
+        (broken(|v| v["colors"][1] = json!("red")), "colors[1] 应为六位颜色"),
+        (broken(|v| v["colors"] = json!(["D8392F"])), "shapes[0].color 用了辅色"),
+        (broken(|v| v["shapes"] = json!([])), "shapes 应为至少有一项的列表"),
+        (broken(|v| v["shapes"][0]["color"] = json!(3)), "shapes[0].color 应为"),
+        (broken(|v| v["shapes"][0]["color"] = json!(1.5)), "shapes[0].color 应为"),
+        (broken(|v| v["shapes"][1]["from"] = json!([1, 2])), "shapes[1].from 应为 3 个数字"),
+        (broken(|v| v["shapes"][1]["from"][2] = json!("up")), "shapes[1].from[2] 应为 -60 到 60"),
+        (broken(|v| v["shapes"][0]["type"] = json!("cube")), "shapes[0].type 应为以下之一：capsule、ring、paint"),
+        (broken(|v| v["shapes"][0]["mirror"] = json!(true)), "最多 16 个"),
+        (broken(|v| v["shapes"][0]["colour"] = json!(1)), "shapes[0].colour 是不认识的字段"),
+        (
+            broken(|v| v["shapes"][0] = json!({"type": "paint", "on": "torso", "from": 0, "to": 1, "color": 1})),
+            "slot 只能是 body 或 feet",
+        ),
+        (broken(|v| v["schema_version"] = json!(2)), "schema_version 应为 1，实际是 2"),
+    ];
+    for (error, want) in cases {
+        assert!(error.contains(want), "“{error}”里没有“{want}”");
+        assert!(error.contains("test.json"));
+    }
+}
+
+#[test]
+fn garbage_never_panics() {
+    for i in 0..BEANIE.trim_end().len() {
+        if BEANIE.is_char_boundary(i) {
+            assert!(load(&BEANIE[..i]).is_err());
+        }
+    }
+    let v: Value = serde_json::from_str(BEANIE).unwrap();
+    for bad in [json!(null), json!([]), json!({}), json!([{}]), json!(-1e300), json!(true), json!("x")] {
+        for key in v.as_object().unwrap().keys() {
+            let mut w = v.clone();
+            w[key] = bad.clone();
+            let _ = load(&w.to_string());
+        }
+        for key in v["shapes"][0].as_object().unwrap().keys() {
+            let mut w = v.clone();
+            w["shapes"][0][key] = bad.clone();
+            let _ = load(&w.to_string());
+        }
+        let _ = Outfit::parse("x", json!({"schema_version": 1, "head": bad}).to_string().as_bytes());
+    }
+}
+
+#[test]
+fn a_new_garment_only_needs_a_file() {
+    let dir = std::env::temp_dir().join(format!("cat-core-outfits-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let hat = BEANIE.replace("\"beanie\"", "\"party-hat\"");
+    std::fs::write(dir.join("a.json"), &hat).unwrap();
+    std::fs::write(dir.join("b.json"), "{").unwrap();
+    std::fs::write(dir.join("c.json"), &hat).unwrap();
+    std::fs::write(dir.join("d.json"), BEANIE).unwrap();
+    let mut w = Wardrobe::builtin().clone();
+    let bad = w.load_dir(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let files: Vec<_> = bad.iter().map(|e| e.file.as_str()).collect();
+    assert_eq!(files, ["b.json", "c.json", "d.json"], "坏文件和重复的 id 都要报告：{bad:?}");
+    let mut o = Outfit::default();
+    o.set(Slot::Head, Some(Worn::new("party-hat")));
+    assert!(Puppet::new(&animals()[0]).wear(&o, &w).is_empty());
+}

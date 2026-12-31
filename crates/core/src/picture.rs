@@ -4,6 +4,8 @@ use crate::{math::PI, Act, State, ORIGIN};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureSpec {
+    /// 图片的文件名。
+    pub file: String,
     /// 图片文件的内容（PNG）。
     pub png: Vec<u8>,
     pub placement: Placement,

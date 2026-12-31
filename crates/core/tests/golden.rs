@@ -26,7 +26,7 @@ fn still_poses_match_upstream() {
         let Drawing::Rig(f) = puppet.draw(&state) else { panic!("{} 不是骨骼角色", c.id) };
         let mut got = vec![0.0f64; 20];
         for (i, p) in f.prims.iter().enumerate() {
-            for (j, x) in bytemuck::cast_ref::<_, [f32; 20]>(p).iter().enumerate() {
+            for (j, x) in bytemuck::cast_ref::<_, [f32; 24]>(p)[..20].iter().enumerate() {
                 got[j] += *x as f64 * (i + 1) as f64;
             }
         }
