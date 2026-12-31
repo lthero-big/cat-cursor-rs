@@ -75,7 +75,7 @@ impl Follower {
         self.clear_typing();
         self.state.held = false;
         self.state.push = 0.0;
-        self.state.turn_rate = 0.0;
+        self.unsettle();
         self.state.play(Act::Idle, true);
     }
 
@@ -185,6 +185,7 @@ impl Follower {
         self.gap = hypot(m.p.x - self.pos.x, m.p.y - self.pos.y);
         if self.eating() {
             self.clear_typing();
+            self.unsettle();
             return;
         }
         let over = self.hit_test(m.p);
@@ -203,6 +204,7 @@ impl Follower {
                 self.pos = p2(origin.x + dx, origin.y + dy);
                 if m.left {
                     self.state.play(Act::Lift, false);
+                    self.settle(dt, None);
                 } else {
                     self.set_home(Some(self.pos));
                 }
@@ -216,6 +218,7 @@ impl Follower {
         if let Some(f) = self.food {
             self.stop_ball();
             self.clear_typing();
+            self.unsettle();
             if !self.try_bite(dt) {
                 self.walk_to(f.pos, dt);
             }
@@ -226,18 +229,18 @@ impl Follower {
         }
         if self.pos != home {
             self.clear_typing();
+            self.unsettle();
             self.walk_to(home, dt);
             return;
         }
-        if self.gap < 160.0 * k {
-            let target = if self.state.bat.is_some() {
-                // 扒拉时正对光标，爪子才不会穿过身体。
-                libm::atan2((m.p.y - home.y) / CAM_SIN as f64, m.p.x - home.x) as f32
-            } else {
-                libm::atan2(m.p.y - home.y - 35.0 * k, m.p.x - home.x) as f32
-            };
-            self.face(target, dt);
+        if self.rest.is_none() {
+            // 刚停下：先站着转好身，过一会儿再坐下。
+            self.idle = 0.0;
+            self.reset_idle_move_timer();
         }
+        // 光标在边界上抖动时，不要一会儿看一会儿不看。
+        let range = if self.rest.is_some_and(|r| r.watching) { 185.0 } else { 160.0 };
+        self.settle(dt, (self.gap < range * k).then_some(m.p));
         let shake = if over && self.hit_test(last) {
             self.shake(dt, m.p.x - last.x, false).map(|_| Act::Purr)
         } else {
@@ -256,10 +259,6 @@ impl Follower {
         self.update_typing(dt, m.typed, shake.is_some());
         if self.typing_active {
             self.calm = 0.0;
-            if self.gap >= 160.0 * k && sin(self.state.heading) > 0.0 {
-                let front = if cos(self.state.heading) <= 0.0 { -2.35 } else { -0.8 };
-                self.face(front, dt);
-            }
         }
         // 仅复用闲置、抚摸与键盘互动逻辑，不把桌面上其他窗口的鼠标输入传给角色。
         self.choose(&MouseSample::default(), self.state.act, shake, false, 0.0, 0.0, k, body);

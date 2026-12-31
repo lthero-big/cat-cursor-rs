@@ -135,7 +135,8 @@ fn disabled_matches_pre_change_baseline_frame_by_frame() {
     let cases = [
         ("midnight", false, 5400usize, 0x0724dd0a7c797f87u64, 1979u32, 450u32),
         ("frog", false, 5400, 0x6958ffb6aaa2951a, 1979, 450),
-        ("midnight", true, 1800, 0x91cfc2c960443668, 901, 0),
+        // 桌宠停稳后改为正面或侧面朝外，这一条随之更新；上面两条跟随模式的不变。
+        ("midnight", true, 1800, 0x551bd5693c746d82, 901, 0),
     ];
     for (id, desktop, frames, expected_hash, expected_play, expected_sleep) in cases {
         let (h, p, sl, _) = run_disabled_trace(id, desktop, frames);
