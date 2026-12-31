@@ -60,7 +60,9 @@ pub struct State {
     pub key_right_press: f32,
     /// 当前打字节奏快慢，0..1；打得越快数值越高。
     pub key_tempo: f32,
-    /// 累计落爪拍数，供小键盘轮换按压位置（纯视觉，不涉及按键内容）。
+    pub key_zones: [crate::KeyZone; 2],
+    zone_age: [Option<f32>; 2],
+    /// 累计落爪拍数。
     pub key_taps: u32,
     /// 上一个动作。
     pub from: Act,
@@ -101,6 +103,8 @@ impl Default for State {
             key_right_press: 0.0,
             key_tempo: 0.0,
             key_taps: 0,
+            key_zones: crate::KeyZone::REST,
+            zone_age: [None; 2],
             from: Act::Idle,
             starts: 0,
             spin_offset: 0.0,
@@ -192,14 +196,16 @@ impl State {
         self.toy.spot(self.toy_time)
     }
 
-    /// 触发一次落爪踩键（左右爪交替由上层状态机决定）。
-    pub fn tap_key(&mut self, left: bool) {
-        if left {
-            self.key_left_press = 1.0;
-        } else {
-            self.key_right_press = 1.0;
-        }
+    pub fn tap_zone(&mut self, zone: crate::KeyZone) {
+        let i = usize::from(!zone.left());
+        self.key_zones[i] = zone;
+        self.zone_age[i] = Some(0.);
         self.key_taps = self.key_taps.wrapping_add(1);
+    }
+
+    /// 无区域信息时沿用交替节奏。
+    pub fn tap_key(&mut self, left: bool) {
+        self.tap_zone(crate::KeyZone::REST[usize::from(!left)]);
     }
 
     fn spin_return(&self, dt: f32) -> f32 {
@@ -208,7 +214,8 @@ impl State {
 
     /// 打断呼噜后，回正和转身共用原来的转速上限。
     pub(crate) fn turn_limit(&self, dt: f32) -> f32 {
-        15.0 * dt - self.spin_return(dt).abs()
+        // 伸爪时转身会放大爪尖位移，随键盘收起恢复常速。
+        ((15. - 9. * self.key_show.sqrt()) * dt - self.spin_return(dt).abs()).max(0.)
     }
 
     pub fn step(&mut self, dt: f32, rng: &mut Rng) {
@@ -234,6 +241,17 @@ impl State {
         let press_decay = libm::expf(-(8.5 + 6.5 * self.key_tempo) * dt);
         self.key_left_press *= press_decay;
         self.key_right_press *= press_decay;
+        // 在最小拍距内完成抬落，换区时爪子已回到上方。
+        for (age, press) in self.zone_age.iter_mut().zip([&mut self.key_left_press, &mut self.key_right_press]) {
+            if let Some(t) = age {
+                *t += dt;
+                let u = (1. - (*t - 0.045).abs() / 0.045).max(0.);
+                *press = u * u * (3. - 2. * u);
+                if *t >= 0.09 {
+                    *age = None;
+                }
+            }
+        }
         if self.act != Act::Type {
             self.key_tempo *= libm::expf(-6.0 * dt);
         }

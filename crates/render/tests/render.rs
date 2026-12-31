@@ -189,7 +189,9 @@ fn colours_do_not_leak_between_slots() {
     let s = State::still(Act::Walk, 0.3, -2.3, 1.6);
     let picture = |paint: Option<Slot>| {
         let mut o = Outfit::default();
-        for (slot, item) in Slot::ALL.into_iter().zip(["cap", "sunglasses", "headphones", "scarf", "sweater", "cape", "sneakers"]) {
+        for (slot, item) in
+            Slot::ALL.into_iter().zip(["cap", "sunglasses", "headphones", "scarf", "sweater", "cape", "sneakers"])
+        {
             let c = if paint == Some(slot) { [1.0, 0.0, 1.0] } else { [0.5; 3] };
             o.set(slot, Some(Worn { item: item.into(), colors: vec![c, c] }));
         }
@@ -235,7 +237,7 @@ fn keyboard_visible_under_character_in_all_four_orientations() {
                     show: s.key_show,
                     left_press: s.key_left_press,
                     right_press: s.key_right_press,
-                    taps: s.key_taps,
+                    zones: s.key_zones,
                     accent: Rgb::new(r, g, b),
                 },
                 RenderTarget::new(1.0),
@@ -318,10 +320,7 @@ fn idle_moves_stay_whole_and_in_bounds() {
         // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机）
         let check_all_outfits = matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster");
         let variants: Vec<Option<&Outfit>> = if check_all_outfits {
-            std::iter::once(None)
-                .chain(outfits.iter().map(Some))
-                .chain([Some(&headphones), Some(&earbuds)])
-                .collect()
+            std::iter::once(None).chain(outfits.iter().map(Some)).chain([Some(&headphones), Some(&earbuds)]).collect()
         } else {
             vec![None, Some(&outfits[0])]
         };

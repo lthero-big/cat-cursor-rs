@@ -40,9 +40,7 @@ use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, ReleaseMutex, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId,
     MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW, SendMessageTimeoutW, TranslateMessage, MB_ICONWARNING,
@@ -319,7 +317,8 @@ fn follow_mouse(
     let mut from_pet = false;
     let mut suppress = false;
     let scale = scene.scale();
-    let mut last_input = None;
+    let mut keyboard = window::Keyboard::default();
+    keyboard.sync(overlay.hwnd, origin.is_none() && store.settings().enabled && store.settings().keyboard_interact)?;
     let mut ball = ball::Ball::new()?;
     let audio = cat_audio::Audio::new().map_err(|e| log(&e.to_string())).ok();
     let mut volume = system::Volume::new();
@@ -566,12 +565,9 @@ fn follow_mouse(
         // 等待和卡顿后不让动画跳一大步。
         let dt = (now - before).as_secs_f64().clamp(0.0005, 0.05);
         before = now;
-        // 仅比较系统最后输入时间，不注册键盘设备，不读取按键。
-        let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
-        let typed = unsafe { GetLastInputInfo(&mut info) }.as_bool()
-            && last_input.replace(info.dwTime).is_some_and(|prev| prev != info.dwTime)
-            && !news.mouse_event
-            && !INBOX.get().mouse_event;
+        keyboard
+            .sync(overlay.hwnd, origin.is_none() && store.settings().enabled && store.settings().keyboard_interact)?;
+        let (typed, key_zone) = keyboard.sample(&news);
         let changed = volume.as_mut().and_then(system::Volume::change);
         if !store.settings().enabled {
             continue;
@@ -619,6 +615,7 @@ fn follow_mouse(
         let mut mouse = MouseSample {
             p,
             typed,
+            key_zone,
             left: unsafe { GetAsyncKeyState(primary.0.into()) } < 0,
             right: unsafe { GetAsyncKeyState(if swapped { VK_LBUTTON } else { VK_RBUTTON }.0.into()) } < 0,
             other: unsafe { GetAsyncKeyState(VK_MBUTTON.0.into()) } < 0,
@@ -640,6 +637,7 @@ fn follow_mouse(
             mouse.right_clicks = 0;
             mouse.other_clicks = 0;
             mouse.typed = false;
+            mouse.key_zone = None;
             mouse.scroll = 0.;
         }
         if let Some(step) = &script {

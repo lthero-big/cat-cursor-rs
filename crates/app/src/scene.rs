@@ -169,7 +169,7 @@ impl<'a> Scene<'a> {
             show: state.key_show,
             left_press: state.key_left_press,
             right_press: state.key_right_press,
-            taps: state.key_taps,
+            zones: state.key_zones,
             accent: cat_effects::Rgb::new(r, g, b),
         })
     }
@@ -639,4 +639,32 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn rapid_typing_frame_cost() {
+    let all = cat_core::builtins();
+    let mut settings = cat_settings::Settings::default();
+    settings.keyboard_interact = true;
+    let mut scene = Scene::new(&all[0], 1, &settings);
+    let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+    let p = p2(500., 500.);
+    scene.cat.jump(p);
+    let mut canvas = cat_effects::Canvas::default();
+    let mut times = Vec::new();
+    for frame in 0..3720 {
+        let start = std::time::Instant::now();
+        let zone = (frame % 2 == 0).then_some(cat_core::KeyZone::ALL[(frame / 2) % 15]);
+        scene.step(1. / 60., &MouseSample { p, typed: zone.is_some(), key_zone: zone, ..Default::default() }, options);
+        std::hint::black_box(scene.draw());
+        if let Some(keys) = scene.keyboard() {
+            std::hint::black_box(canvas.keyboard(&keys, cat_effects::RenderTarget::new(1.)));
+        }
+        if frame >= 120 {
+            times.push(start.elapsed().as_nanos());
+            assert_eq!(scene.cat.state.act, Act::Type);
+        }
+    }
+    times.sort_unstable();
+    println!("30 Hz input, 3600 frames, CPU ns: median {} p95 {} p99 {}", times[1800], times[3420], times[3564]);
 }

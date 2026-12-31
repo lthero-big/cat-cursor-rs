@@ -10,6 +10,8 @@ mod act;
 mod character;
 mod follower;
 mod idle;
+mod keyboard;
+pub use keyboard::KeyZone;
 pub mod math;
 mod outfit;
 mod picture;

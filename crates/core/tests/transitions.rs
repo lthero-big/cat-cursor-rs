@@ -693,3 +693,96 @@ fn pet_turns_without_jumps() {
         }
     }
 }
+
+// rig 按左前、右前、左后、右后生成 Part::Paw，检查实际绘制的两个前爪尖。
+fn front_tips(body: &Puppet, state: &State) -> [(f32, f32); 2] {
+    let Drawing::Rig(rig) = body.draw(state) else { unreachable!() };
+    let mut paws = rig.prims.iter().filter(|p| p.info[0] == 7.);
+    std::array::from_fn(|_| {
+        let tip = paws.next().unwrap().b;
+        (tip[0], tip[1])
+    })
+}
+
+#[test]
+fn typing_front_paws_survive_interruptions() {
+    const MOVE: usize = 0;
+    const CLICK: usize = 1;
+    const OFF: usize = 2;
+    const PET_OFF: usize = 3;
+    const FALLBACK: usize = 4;
+    const DIAGONAL: usize = 5;
+    let mut maxima = [0f32; 6];
+    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "puppy" | "bunny")) {
+        for (desktop, offset) in [false, true].into_iter().flat_map(|d| (0..15).map(move |z| (d, z))) {
+            let at = p2(500., 500.);
+            let mut cat = Follower::new(c.anchor, 7);
+            cat.jump(at);
+            cat.size = 0.72;
+            cat.keyboard_interact = true;
+            cat.idle_moves = false;
+            cat.bat_cursor = false;
+            if desktop {
+                cat.set_home(Some(at));
+            }
+            cat.state.heading = -0.8;
+            let mut body = Puppet::new(c);
+            body.snap(&cat.state);
+            let still = MouseSample { p: at, ..Default::default() };
+            // 轮换 15 个起始区域，在 24 个连续时刻分别打断。最后测无区域交替踩键。
+            for n in 0..240 {
+                let typed = n >= 90 && n % 6 == 0;
+                let key_zone = (typed && n < 223).then_some(KeyZone::ALL[(offset + n / 6) % 15]);
+                let before = (n >= 223).then(|| front_tips(&body, &cat.state));
+                cat.step(DT, &MouseSample { typed, key_zone, ..still }, &mut body);
+                if n < 199 {
+                    continue;
+                }
+                assert_eq!(cat.state.act, Act::Type);
+                let tips = front_tips(&body, &cat.state);
+                let mut measure = |i: usize, prev: [(f32, f32); 2], now: [(f32, f32); 2]| {
+                    for ((x, y), (u, v)) in prev.into_iter().zip(now) {
+                        maxima[i] = maxima[i].max((x - u).hypot(y - v));
+                    }
+                };
+                if let Some(before) = before {
+                    // 从第一拍降级输入开始，排除前一次区域按压的回程。
+                    if n >= 228 {
+                        measure(FALLBACK, before, tips);
+                    }
+                    continue;
+                }
+                let cases: &[usize] = if desktop { &[PET_OFF] } else { &[MOVE, CLICK, OFF, DIAGONAL] };
+                for &kind in cases {
+                    let mut f = cat.clone();
+                    let Puppet::Quadruped(q) = &body else { unreachable!() };
+                    let mut b = Puppet::Quadruped(q.clone());
+                    let mut prev = tips;
+                    for k in 0..12 {
+                        let mut m = still;
+                        match kind {
+                            MOVE => m.p.x += 25. * k as f64,
+                            DIAGONAL => m.p = p2(500. + 9. * k as f64, 540.),
+                            CLICK => {
+                                m.left = k < 8;
+                                m.left_clicks = u32::from(k == 0);
+                            }
+                            _ => f.keyboard_interact = false,
+                        }
+                        f.step(DT, &m, &mut b);
+                        if k > 0 {
+                            assert_ne!(f.state.act, Act::Type);
+                        }
+                        let now = front_tips(&b, &f.state);
+                        measure(kind, prev, now);
+                        prev = now;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("移动、点击、跟随关闭、桌宠关闭、降级落爪、斜向移动 {maxima:?}");
+    for (peak, limit) in maxima.into_iter().zip([10., 11.5, 3.6, 2., 6., 11.]) {
+        assert!(peak <= limit, "{peak} > {limit}");
+    }
+}

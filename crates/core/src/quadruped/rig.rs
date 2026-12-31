@@ -79,6 +79,9 @@ pub struct Uniforms {
     pub p4: [f32; 4],
     /// 屁股小「x」在视图空间的朝向；w 为半臂长（以臀部半径为 1），0 表示不画。
     pub butt: [f32; 4],
+    /// 小「x」两条对角笔画在视图空间的单位方向（已在 CPU 预旋转 45°）。
+    pub butt_d1: [f32; 4],
+    pub butt_d2: [f32; 4],
     /// 衣服的染色，按部位编号排列；后 7 个是鞋子的，盖在衣服上面。
     pub paint: [Paint; 14],
 }
@@ -372,7 +375,14 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     let butt_z = ((-axis.z * 0.25).clamp(-0.15, 0.0) - 0.06 - tail_drop).clamp(-0.56, 0.0);
     let butt_x = -(1.0 - butt_z * butt_z).max(0.01).sqrt();
     let butt_local = v3(butt_x, 0.0, butt_z).unit();
-    let butt_arm = (3.1 / hip_r).clamp(0.15, 0.24);
+    let butt_f = r.view_dir(butt_local);
+    let butt_arm = if butt_f.z > 0.15 { (3.1 / hip_r).clamp(0.15, 0.24) } else { 0.0 };
+    let body_up = r.view_dir(back.up);
+    let butt_l = V3::cross(body_up, butt_f).unit();
+    let butt_u = V3::cross(butt_f, butt_l);
+    let inv_s2 = std::f32::consts::FRAC_1_SQRT_2;
+    let butt_d1 = (butt_l + butt_u) * inv_s2;
+    let butt_d2 = (butt_l - butt_u) * inv_s2;
     let uniforms = Uniforms {
         view: [0.0, 0.0, r.prims.len() as f32, time],
         head_c: hc.with(19.0 * hs),
@@ -393,7 +403,9 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
         p2: [pose.mouth, spinner, spec.eyes.pupil_size, spec.eyes.size],
         p3: [0.17, flag(spec.ears.shape == EarShape::Round), flag(coat.blaze), flag(spec.ears.both_marked)],
         p4: nose.map_or([0.0; 4], |n| [n.width, n.height, n.drop, 0.0]),
-        butt: r.view_dir(butt_local).with(butt_arm),
+        butt: butt_f.with(butt_arm),
+        butt_d1: butt_d1.with(0.0),
+        butt_d2: butt_d2.with(0.0),
         paint,
     };
     let tips = [13.0, -13.0].map(|l| r.flat(r.on_head(-4.0, l, 38.0)).y);

@@ -27,8 +27,8 @@ pub struct KeyboardInput {
     pub left_press: f32,
     /// 右前爪按压强度（`0.0..=1.0`），驱动右侧键帽下陷与反馈。
     pub right_press: f32,
-    /// 累计落爪拍数，用于在左右键区轮换高亮键帽（纯视觉，不对应真实按键）。
-    pub taps: u32,
+    /// 左右前爪各自的落点。
+    pub zones: [cat_core::KeyZone; 2],
     /// 强调色（用于按下键帽微亮与指示灯）。
     pub accent: Rgb,
 }
@@ -40,7 +40,7 @@ impl Default for KeyboardInput {
             show: 1.0,
             left_press: 0.0,
             right_press: 0.0,
-            taps: 0,
+            zones: cat_core::KeyZone::REST,
             accent: DEFAULT_ACCENT,
         }
     }
@@ -70,11 +70,7 @@ pub(crate) fn paint_keyboard(pixmap: &mut Pixmap, input: &KeyboardInput, target:
     if !is_keyboard_visible(input) {
         return;
     }
-    let scale = if target.scale.is_finite() && target.scale > 0.0 {
-        target.scale
-    } else {
-        1.0
-    };
+    let scale = if target.scale.is_finite() && target.scale > 0.0 { target.scale } else { 1.0 };
     let base_tx = canvas_transform(pixmap.height(), scale, target.offset.x, target.offset.y);
     draw_keyboard(pixmap, input, base_tx);
 }
@@ -114,11 +110,7 @@ fn draw_keyboard(pixmap: &mut Pixmap, input: &KeyboardInput, tx: Transform) {
     let k = input.show.clamp(0.0, 1.0);
     let lp = input.left_press.clamp(0.0, 1.0);
     let rp = input.right_press.clamp(0.0, 1.0);
-    let p = Proj {
-        ch: libm::cosf(input.heading),
-        sh: libm::sinf(input.heading),
-        k,
-    };
+    let p = Proj { ch: libm::cosf(input.heading), sh: libm::sinf(input.heading), k };
 
     let x0 = KB_CENTER_X - KB_HALF_D;
     let x1 = KB_CENTER_X + KB_HALF_D;
@@ -136,12 +128,7 @@ fn draw_keyboard(pixmap: &mut Pixmap, input: &KeyboardInput, tx: Transform) {
     ];
     if let Some(path) = quad_path(shadow_quad) {
         let alpha = (0.16 * k).clamp(0.0, 1.0);
-        fill_path(
-            pixmap,
-            &path,
-            Color::from_rgba(0.0, 0.0, 0.0, alpha).unwrap_or(Color::TRANSPARENT),
-            tx,
-        );
+        fill_path(pixmap, &path, Color::from_rgba(0.0, 0.0, 0.0, alpha).unwrap_or(Color::TRANSPARENT), tx);
     }
 
     // 键盘底座 8 个顶点（底面 4 点 + 顶面 4 点）
@@ -213,41 +200,17 @@ fn draw_keyboard(pixmap: &mut Pixmap, input: &KeyboardInput, tx: Transform) {
         is_space: bool,
     }
 
-    let mut keys: Vec<KeyDef> = Vec::with_capacity(16);
-    // 根据 taps 轮换左右侧最深按下的键位（纯视觉变化，与按键内容无关）
-    let left_pick = (input.taps / 2) as usize % 6;
-    let right_pick = (input.taps / 2 + 2) as usize % 6;
-
-    // 后排（远侧）与中排（主行）：每排 6 颗键帽（左 3 + 右 3）
-    let rows = [(40.5f32, 45.6f32, 0usize), (34.0, 39.1, 1)];
-    for (xa, xb, row_idx) in rows {
-        for col in 0..6usize {
-            let step = (KB_HALF_W - 2.6) * 2.0 / 6.0;
-            let ya = y1 - 2.6 - (col as f32 + 1.0) * step + 0.55;
-            let yb = y1 - 2.6 - (col as f32) * step - 0.55;
-            let is_left = col < 3;
-            let idx = row_idx * 3 + if is_left { col } else { col - 3 };
-            let press = if is_left {
-                if idx == left_pick { lp } else { lp * 0.28 }
-            } else if idx == right_pick {
-                rp
-            } else {
-                rp * 0.28
-            };
-            keys.push(KeyDef { xa, xb, ya, yb, press, is_space: false });
-        }
-    }
-    // 前排（近侧）：左修饰键 + 中间空格键 + 右修饰键
-    keys.push(KeyDef { xa: 27.6, xb: 32.4, ya: 14.8, yb: 25.8, press: lp * 0.35, is_space: false });
-    keys.push(KeyDef {
-        xa: 27.6,
-        xb: 32.4,
-        ya: -13.6,
-        yb: 13.6,
-        press: lp.max(rp) * 0.38,
-        is_space: true,
+    let mut keys = cat_core::KeyZone::ALL.map(|zone| {
+        let (x, y, dx, dy) = zone.geometry();
+        let press = if input.zones[0] == zone {
+            lp
+        } else if input.zones[1] == zone {
+            rp
+        } else {
+            0.
+        };
+        KeyDef { xa: x - dx, xb: x + dx, ya: y - dy, yb: y + dy, press, is_space: zone == cat_core::KeyZone::SPACE }
     });
-    keys.push(KeyDef { xa: 27.6, xb: 32.4, ya: -25.8, yb: -14.8, press: rp * 0.35, is_space: false });
 
     // 画家算法：先画远键再画近键
     keys.sort_by(|a, b| {
@@ -298,11 +261,7 @@ fn draw_keyboard(pixmap: &mut Pixmap, input: &KeyboardInput, tx: Transform) {
         }
 
         // 键帽顶面（按下时混合柔和强调色）
-        let top_c = lerp_rgb(
-            if key.is_space { space_base } else { key_base },
-            input.accent,
-            press * 0.55,
-        );
+        let top_c = lerp_rgb(if key.is_space { space_base } else { key_base }, input.accent, press * 0.55);
         if let Some(top) = quad_path([kt00, kt01, kt11, kt10]) {
             fill_path(pixmap, &top, rgb_alpha(top_c, 1.0), tx);
             stroke_path(pixmap, &top, key_line, 0.55, tx);
