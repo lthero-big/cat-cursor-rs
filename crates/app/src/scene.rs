@@ -3,9 +3,24 @@ use crate::options::Options;
 use cat_audio::Sound;
 use cat_core::{
     math::{p2, P2},
-    Act, Character, Drawing, Follower, MouseSample, Plaything, Puppet, State, Toy,
+    Act, Character, Drawing, Follower, MouseSample, Outfit, Plaything, Puppet, State, Toy, Wardrobe,
 };
 use cat_effects::{Anchors, EffectInput, EffectKind, ToyInput, ToyKind, Vec2};
+
+/// 静止的小鱼干只提交一次。进食、出现和消失期间逐帧画。
+#[derive(Default)]
+pub struct FoodCache {
+    still: Option<((i32, i32), f64)>,
+}
+
+impl FoodCache {
+    pub fn needs_draw(&mut self, at: (i32, i32), scale: f64, age: f64, eating: bool) -> bool {
+        let next = (!eating && (0.24..=59.75).contains(&age)).then_some((at, scale));
+        let changed = next.is_none() || self.still != next;
+        self.still = next;
+        changed
+    }
+}
 
 pub struct Scene<'a> {
     pub character: &'a Character,
@@ -29,20 +44,76 @@ impl<'a> Scene<'a> {
             Setting::Fish => Plaything::Fish,
         };
         let mut body = Puppet::new(character);
+        if let Some(value) = settings.outfits.get(&character.id) {
+            if let Ok(outfit) = Outfit::parse(&character.id, value.to_string().as_bytes()) {
+                body.wear(&outfit, Wardrobe::builtin());
+            }
+        }
         body.snap(&cat.state);
         Self { character, cat, body, dpi: 1. }
     }
+
+    pub fn dress(&mut self, settings: &mut cat_settings::Settings, seed: Option<u64>) {
+        if matches!(self.body, Puppet::Picture(..)) {
+            return;
+        }
+        let wardrobe = Wardrobe::builtin();
+        let id = &self.character.id;
+        if let Some(seed) = seed {
+            let mut outfit = Outfit::random(wardrobe, seed);
+            if settings.outfits.get(id) == Some(&outfit.to_json()) {
+                outfit = Outfit::random(wardrobe, seed.wrapping_add(1));
+            }
+            settings.outfits.insert(id.clone(), outfit.to_json());
+            self.body.wear(&outfit, wardrobe);
+        } else {
+            settings.outfits.remove(id);
+            self.body.wear(&self.character.outfit, wardrobe);
+        }
+    }
+
+    pub fn offer(&mut self, at: P2, area: cat_core::Screen) {
+        let k = self.cat.scale();
+        let direction = if at.x > (area.min.x + area.max.x) * 0.5 { -1. } else { 1. };
+        let distance = if self.cat.home().is_some() { 150. } else { 30. };
+        let clamp = |x: f64, lo: f64, hi: f64| if lo <= hi { x.clamp(lo, hi) } else { (lo + hi) * 0.5 };
+        self.cat.feed(p2(
+            clamp(at.x + direction * distance * k, area.min.x + 60. * k, area.max.x - 60. * k),
+            clamp(at.y, area.min.y + 20. * k, area.max.y - 110. * k),
+        ));
+    }
+
+    pub fn saved_feet(settings: &cat_settings::Settings) -> Option<P2> {
+        let [x, y] = settings.pet_position?;
+        let dpi = settings.pet_dpi;
+        (dpi > 0.).then(|| p2(x * dpi, -y * dpi))
+    }
+
+    pub fn save_home(&self, settings: &mut cat_settings::Settings) {
+        if let Some(p) = self.cat.home() {
+            settings.pet_position = Some([p.x, p.y]);
+            settings.pet_dpi = self.dpi;
+        }
+    }
+
+    pub fn physical(&self, p: P2) -> P2 {
+        p2(p.x * self.dpi, -p.y * self.dpi)
+    }
+
+    pub fn logical(&self, x: i32, y: i32) -> P2 {
+        p2(f64::from(x) / self.dpi, -f64::from(y) / self.dpi)
+    }
+
     /// Windows 桌面使用物理像素，跟随、拖动与摇晃阈值使用逻辑坐标。
     pub fn cursor(&mut self, x: i32, y: i32, dpi: f64) -> P2 {
         if dpi != self.dpi {
-            let pos = self.cat.pos;
-            self.cat.jump(p2(pos.x * self.dpi / dpi, pos.y * self.dpi / dpi));
+            self.cat.rescale_desktop(self.dpi / dpi);
             self.dpi = dpi;
         }
-        p2(f64::from(x) / dpi, -f64::from(y) / dpi)
+        self.logical(x, y)
     }
     pub fn feet(&self) -> P2 {
-        p2(self.cat.pos.x * self.dpi, -self.cat.pos.y * self.dpi)
+        self.physical(self.cat.pos)
     }
     pub fn scale(&self) -> f64 {
         self.cat.scale() * self.dpi
@@ -75,7 +146,7 @@ impl<'a> Scene<'a> {
         let old = self.cat.pos;
         self.cat.step(dt, m, &mut self.body);
         // 醒来后由核心限速，普通跟随才把 11/22 换算成用户设置的速率。
-        if !self.cat.catching_up() {
+        if self.cat.home().is_none() && !self.cat.catching_up() {
             let (base, rate) = if m.left { (22., options.follow_dragging) } else { (11., options.follow) };
             let ratio = (-rate * dt).exp_m1() / (-base * dt).exp_m1();
             self.cat.pos.x = old.x + (self.cat.pos.x - old.x) * ratio;
@@ -259,5 +330,111 @@ mod tests {
             let scene = Scene::new(&c, 1, &settings);
             assert_eq!(scene.cat.toy, Plaything::Fish);
         }
+    }
+    #[test]
+    fn resting_food_skips_3600_window_updates() {
+        let mut cache = FoodCache::default();
+        assert!(cache.needs_draw((100, 200), 1., 1., false));
+        let redraws = (1..=3600).filter(|i| cache.needs_draw((100, 200), 1., 1. + *i as f64 / 120., false)).count();
+        assert_eq!(redraws, 0);
+        assert!(cache.needs_draw((100, 200), 1.5, 32., false));
+        assert!(cache.needs_draw((100, 200), 1.5, 33., true));
+        assert!(cache.needs_draw((100, 200), 1.5, 33.1, true));
+        assert!(cache.needs_draw((100, 200), 1.5, 59.9, false));
+    }
+
+    fn rig(scene: &Scene) -> Box<cat_core::quadruped::RigFrame> {
+        let Drawing::Rig(rig) = scene.draw() else { panic!() };
+        rig
+    }
+
+    #[test]
+    fn wardrobe_and_home_survive_restart() {
+        let dir = std::env::temp_dir().join(format!("cat-cursor-restart-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let all = cat_core::builtins();
+        let mut store = cat_settings::Store::open(&dir).unwrap();
+        let c = &all[0];
+        let mut scene = Scene::new(c, 1, store.settings());
+        let before = rig(&scene);
+        let home = scene.cursor(-930, 630, 1.5);
+        scene.cat.set_home(Some(home));
+        store
+            .update(|s| {
+                s.follow_cursor = false;
+                scene.save_home(s);
+                scene.dress(s, Some(77));
+            })
+            .unwrap();
+        let dressed = rig(&scene);
+        assert_eq!(before.uniforms.fur, dressed.uniforms.fur);
+        assert_eq!(before.uniforms.fur2, dressed.uniforms.fur2);
+        assert_ne!(before.prims, dressed.prims);
+        let mut other = Scene::new(&all[1], 1, store.settings());
+        store.update(|s| other.dress(s, Some(91))).unwrap();
+        store.flush().unwrap();
+        drop(store);
+        let store = cat_settings::Store::open(&dir).unwrap();
+        let mut saved = store.settings().clone();
+        assert!(!saved.follow_cursor);
+        assert_eq!(Scene::saved_feet(&saved), Some(p2(-930., 630.)));
+        let mut restored = Scene::new(c, 1, &saved);
+        assert_eq!(rig(&restored).prims, dressed.prims);
+        restored.dress(&mut saved, None);
+        assert_eq!(rig(&restored).prims, before.prims);
+        assert_eq!(saved.outfits.len(), 1);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn drag_across_dpi_preserves_grip_food_and_drop() {
+        let all = cat_core::builtins();
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        for (start, end) in [(1., 1.), (1.5, 1.5), (1., 1.5), (1.5, 1.)] {
+            let mut s = Scene::new(&all[0], 1, &Default::default());
+            let home = s.cursor(300, 600, start);
+            s.cat.set_home(Some(home));
+            let hit = s.logical(300, 579);
+            assert!(s.cat.hit_test(hit));
+            assert!(!s.cat.hit_test(s.logical(400, 579)));
+            s.cat.feed(s.logical(600, 600));
+            s.step(0.016, &MouseSample { p: hit, left: true, left_clicks: 1, ..Default::default() }, options);
+            assert!(s.cat.grabbed());
+            let p = s.cursor(-300, 429, end);
+            for left in [true, false] {
+                s.step(0.016, &MouseSample { p, left, ..Default::default() }, options);
+                assert_eq!(s.feet(), p2(-300., 450.));
+            }
+            assert_eq!(s.physical(s.cat.food().unwrap().pos), p2(600., 600.));
+            assert_eq!(s.cat.home(), Some(s.cat.pos));
+            let mut saved = cat_settings::Settings::default();
+            s.save_home(&mut saved);
+            assert_eq!(Scene::saved_feet(&saved), Some(s.feet()));
+            s.cat.set_home(None);
+            s.step(0.016, &MouseSample { p: p2(1500., 0.), ..Default::default() }, options);
+            assert!(s.cat.catching_up());
+            assert!(s.feet().x < 0.);
+        }
+    }
+
+    #[test]
+    fn pet_walks_to_one_fish_then_returns() {
+        let all = cat_core::builtins();
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let mut scene = Scene::new(&all[0], 1, &Default::default());
+        let area = cat_core::Screen { min: p2(-1200., -800.), max: p2(0., 0.) };
+        let home = p2(-60., -600.);
+        scene.cat.set_home(Some(home));
+        scene.offer(home, area);
+        assert!(scene.cat.food().unwrap().pos.x < home.x);
+        assert!(!scene.cat.feed(home));
+        let mut ate = false;
+        for _ in 0..300 {
+            scene.step(0.016, &Default::default(), options);
+            ate |= scene.cat.state.act == Act::Eat;
+        }
+        assert!(ate && scene.cat.food().is_none());
+        assert_eq!(scene.cat.pos, home);
     }
 }

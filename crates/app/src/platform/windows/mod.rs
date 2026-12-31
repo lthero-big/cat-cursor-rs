@@ -5,6 +5,7 @@ mod present;
 mod window;
 
 mod ball;
+mod desktop;
 mod system;
 mod tray;
 use crate::options::{Command, Options};
@@ -150,8 +151,9 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
     let selected = all.iter().find(|c| c.id == store.settings().selected).unwrap_or(&all[0]);
     let seed = u64::from(std::process::id());
     let mut scene = Scene::new(selected, seed, store.settings());
-    let initial = scene.cursor(at.x, at.y, dpi);
-    scene.cat.jump(initial);
+    desktop::restore(&mut scene, &mut store, at)?;
+    let mut fish = desktop::Fish::default();
+    let mut interactive = false;
     let scale = scene.scale();
     let mut last_input = None;
     let mut ball = ball::Ball::new()?;
@@ -213,7 +215,7 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             tray.add()?;
         }
         let cmd = if news.menu {
-            let cmd = tray.menu(at, store.settings(), &all, ball.yarn.is_present())?;
+            let cmd = tray.menu(at, store.settings(), &all, ball.yarn.is_present(), scene.cat.food().is_some())?;
             // 菜单运行自己的消息循环，关闭后重新采样位置，不重放菜单内的点击。
             at = cursor().unwrap_or(at);
             let mut pending = INBOX.get();
@@ -230,6 +232,20 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             tray::EXIT => {
                 store.flush()?;
                 return Ok(());
+            }
+            tray::FOLLOW => {
+                let follow = !store.settings().follow_cursor;
+                scene.cat.set_home((!follow).then_some(scene.cat.pos));
+                store.update(|s| s.follow_cursor = follow)?;
+                if !follow {
+                    pointer::restore();
+                    dot = None;
+                    desktop::fit(&mut scene, &mut store)?;
+                }
+            }
+            tray::RANDOM | tray::RESET => {
+                let choice = (cmd == tray::RANDOM).then_some(seed ^ scene.cat.state.time.to_bits() as u64);
+                store.update(|s| scene.dress(s, choice))?;
             }
             tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
             tray::BALL if ball.yarn.is_present() => ball.hide(),
@@ -252,6 +268,7 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
                 jump = true;
             } else {
                 ball.hide();
+                fish.hide();
                 pointer::restore();
                 dot = None;
             }
@@ -271,13 +288,20 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             continue;
         }
 
-        let p = scene.cursor(at.x, at.y, dot_scale);
         if jump {
-            scene.cat.jump(p);
+            desktop::restore(&mut scene, &mut store, at)?;
+        } else if (news.display_changed || news.settings_changed) && !scene.cat.grabbed() {
+            desktop::fit(&mut scene, &mut store)?;
+        }
+        let follow = store.settings().follow_cursor;
+        let p =
+            if follow || scene.cat.grabbed() { scene.cursor(at.x, at.y, dot_scale) } else { scene.logical(at.x, at.y) };
+        if cmd == tray::FEED {
+            desktop::feed(&mut scene, at)?;
         }
         // 切换主题时系统会重新加载指针，所以收到通知就补换，另外每 2 秒补一次。
         let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
-        if replace_pointer && (dot != Some(dot_scale) || stale) {
+        if follow && replace_pointer && (dot != Some(dot_scale) || stale) {
             if let Err(e) = pointer::replace(dot_scale) {
                 log(&format!("替换系统箭头失败：{e}"));
             }
@@ -312,11 +336,21 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             small: false,
         };
         ball.step(at, mouse.left, mouse.left_clicks > 0, dt)?;
+        let previous_home = scene.cat.home();
         if let Some(sound) = scene.step(dt, &mouse, options) {
             if let Some(audio) = audio.as_ref().filter(|_| store.settings().sounds) {
                 audio.play(sound, store.settings().sound_volume as f32);
             }
         }
+        if scene.cat.home() != previous_home {
+            desktop::fit(&mut scene, &mut store)?;
+        }
+        let accepts = !follow && (scene.cat.grabbed() || scene.cat.hit_test(scene.logical(at.x, at.y)));
+        if accepts != interactive {
+            overlay.interactive(accepts)?;
+            interactive = accepts;
+        }
+        fish.show(&scene)?;
         let scale = scene.scale();
 
         match presenter.show(&overlay, place(&scene, scale), &scene, scale) {
