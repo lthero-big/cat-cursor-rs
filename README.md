@@ -50,7 +50,7 @@ cat-cursor.exe --restore    退出程序并强制恢复系统箭头
 - 双击托盘爪印或右击选择“设置…”。换装和设置页可用滚轮浏览。点服装图片穿上，再点一次脱下；保存的搭配可以起名，并跨角色使用。
 - 跟随速度默认 24，拖动时按 40/24 倍换算。键盘互动默认关闭。
 - 设置窗口使用系统中文字体。Linux 安装 Noto Sans CJK 后，设置环境变量 `STUDIO_SHOTS` 为输出目录，运行 `cargo test --locked -p cat-cursor studio::tests::screenshots` 可离屏输出三档缩放预览。
-- 日志在 `%TEMP%\cat-cursor.log`，只有启动信息和错误。
+- 日志在 `%TEMP%\cat-cursor.log`，只有启动信息、设置窗口打开的每一步和错误。设置窗口出问题时，请附上最后几行。
 - 性能记录默认关闭，见 [性能](docs/performance.md)。
 - `cargo test` 不会动桌面。完整的桌面测试会控制鼠标，需手动运行：
   `cargo test -p cat-cursor --test desktop -- --ignored`

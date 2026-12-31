@@ -114,7 +114,7 @@ fn paint(c: u32) -> Paint<'static> {
     p
 }
 impl Canvas {
-    pub fn new(scale: f32) -> Result<Self, String> {
+    pub fn new(scale: f32, gpu: cat_render::Offscreen) -> Result<Self, String> {
         let base = Pixmap::new((960. * scale).round() as u32, (640. * scale).round() as u32).ok_or("窗口尺寸无效")?;
         Ok(Self {
             frame: base.clone(),
@@ -123,13 +123,23 @@ impl Canvas {
             scale,
             font: font(false)?,
             bold: font(true)?,
-            gpu: cat_render::Offscreen::new()?,
+            gpu,
             icons: HashMap::new(),
             doll: doll(),
             crops: HashMap::new(),
             garments: HashMap::new(),
             hits: vec![],
         })
+    }
+    pub fn gpu(&self) -> &cat_render::Offscreen {
+        &self.gpu
+    }
+    /// 换一个显卡设备，图片都重新画。
+    pub fn replace_gpu(&mut self, gpu: cat_render::Offscreen) {
+        self.gpu = gpu;
+        self.icons.clear();
+        self.crops.clear();
+        self.garments.clear();
     }
     pub fn resize(&mut self, scale: f32) -> bool {
         if (self.scale - scale).abs() < 0.001 {

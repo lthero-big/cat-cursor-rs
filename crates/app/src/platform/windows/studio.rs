@@ -1,6 +1,7 @@
 //! A separate message queue keeps preview readback off the overlay thread.
-use super::{desktop, scale_at, Result};
+use super::{desktop, fault, log, scale_at, Result};
 use crate::studio::{Action, Edit, Studio, NAME};
+use cat_render::Offscreen;
 use cat_settings::Settings;
 use std::{
     sync::mpsc::{channel, Receiver, Sender},
@@ -42,11 +43,21 @@ impl Host {
         let settings = settings.clone();
         let icon = icon.0 as usize;
         self.0 = Some(Session { send, events });
-        std::thread::spawn(move || {
-            if let Err(e) = run(settings, at, HICON(icon as _), requests, tx) {
-                super::report(&format!("设置窗口：{e}"))
+        let thread = std::thread::Builder::new().name("studio".into()).spawn(move || {
+            let run = || run(settings, at, HICON(icon as _), requests, tx).map_err(|e| e.to_string());
+            // 出错时只结束设置窗口，小猫照常运行。panic 的原因已由 panic 钩子写进日志。
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                .unwrap_or_else(|_| Err("程序内部错误，原因已写入日志".into()));
+            match done {
+                Ok(()) => step("已关闭"),
+                Err(e) => super::report(&format!(
+                    "设置窗口出错，已关闭：{e}。小猫会继续运行。可以重新打开设置；如果仍然出错，请重新启动程序。"
+                )),
             }
         });
+        if let Err(e) = thread {
+            step(&format!("线程无法启动（{e}）"));
+        }
     }
     pub fn sync(&self, s: &Settings) {
         if let Some(session) = &self.0 {
@@ -101,10 +112,43 @@ impl Drop for Window {
         }
     }
 }
+/// 每一步都写日志。驱动崩溃会带走整个程序，日志的最后一行就是出事的那一步。
+fn step(message: &str) {
+    log(&format!("设置窗口：{message}"));
+}
+/// 先用显卡，不行就用系统自带的软件渲染。
+fn open_gpu() -> Result<Offscreen> {
+    step("正在打开显卡");
+    let gpu = if fault::on("studio-gpu") { Err("测试：打不开显卡".into()) } else { Offscreen::new() };
+    match gpu {
+        Ok(gpu) => {
+            step(&format!("使用 {}", gpu.adapter));
+            Ok(gpu)
+        }
+        Err(e) => open_software(&e),
+    }
+}
+fn open_software(why: &str) -> Result<Offscreen> {
+    step(&format!("显卡不能用，改用软件渲染：{why}"));
+    let gpu = Offscreen::software()?;
+    step(&format!("使用 {}", gpu.adapter));
+    Ok(gpu)
+}
 fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events: Sender<Edit>) -> Result<()> {
     let work = desktop::work_area(at)?;
     let (width, height) = fit(scale_at(at), work);
-    let mut ui = Studio::new(s, width as f32 / 960.)?;
+    step(&format!("开始打开，{width}×{height} 像素"));
+    if fault::on("studio-error") {
+        return Err("测试：启动失败".into());
+    }
+    if fault::on("studio-panic") {
+        panic!("测试：启动时 panic");
+    }
+    let gpu = open_gpu()?;
+    step("正在读取字体");
+    let mut ui = Studio::new(s, width as f32 / 960., gpu)?;
+    let mut replaced = false;
+    step("正在创建窗口");
     let class = w!("CatCursorStudio");
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
@@ -133,6 +177,10 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
             None,
         )?);
         let hwnd = window.0;
+        // 与窗口同时释放：窗口关掉后马上再点“设置”，才会打开新的，而不是发给正在收尾的这个。
+        let requests = requests;
+        step("正在画第一帧");
+        let mut shown = false;
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let start = Instant::now();
@@ -230,6 +278,15 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
             let (w, h) = (frame.width() as i32, frame.height() as i32);
             pixels.clear();
             pixels.extend_from_slice(frame.data());
+            if let Some(e) = ui.gpu().fault() {
+                // 换过一次还出错，就没有别的办法了
+                if std::mem::replace(&mut replaced, true) {
+                    return Err(e.into());
+                }
+                ui.replace_gpu(open_software(&e)?);
+                dirty = true;
+                continue;
+            }
             for px in pixels.chunks_exact_mut(4) {
                 px.swap(0, 2)
             }
@@ -247,6 +304,12 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
             let dc = GetDC(Some(hwnd));
             StretchDIBits(dc, x, y, w, h, 0, 0, w, h, Some(pixels.as_ptr().cast()), &info, DIB_RGB_COLORS, SRCCOPY);
             ReleaseDC(Some(hwnd), dc);
+            if !std::mem::replace(&mut shown, true) {
+                step("已显示");
+                if fault::on("studio-lost") {
+                    ui.gpu().lose();
+                }
+            }
         }
     }
 }

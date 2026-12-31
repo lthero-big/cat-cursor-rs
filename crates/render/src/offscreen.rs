@@ -1,4 +1,4 @@
-use crate::{Layers, Renderer, Skin, View};
+use crate::{device, Layers, Renderer, Skin, View};
 use cat_core::{Character, Drawing, Outfit, Puppet, State, Wardrobe, CANVAS};
 use image::RgbaImage;
 
@@ -7,29 +7,46 @@ pub struct Offscreen {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
+    fault: device::Fault,
     /// 使用的显卡或软件渲染器。
     pub adapter: String,
 }
 
 impl Offscreen {
     pub fn new() -> Result<Self, String> {
-        Self::with_culling(true)
+        Self::open(true, false)
+    }
+
+    /// 只用系统自带的软件渲染，较慢，在显卡不能用时代替。
+    pub fn software() -> Result<Self, String> {
+        Self::open(true, true)
     }
 
     /// `cull` 为 `false` 时不走任何捷径，用来核对画面。见 [`Renderer::with_culling`]。
     pub fn with_culling(cull: bool) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .map_err(|e| format!("找不到可用的显卡或软件渲染器（{e}）"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .map_err(|e| format!("显卡无法启动（{e}）"))?;
-        let info = adapter.get_info();
-        Ok(Offscreen {
-            renderer: Renderer::with_culling(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, cull),
-            device,
-            queue,
-            adapter: format!("{}（{}）", info.name, info.backend),
-        })
+        Self::open(cull, false)
+    }
+
+    fn open(cull: bool, software: bool) -> Result<Self, String> {
+        let gpu = device::open(&device::instance(), None, software, wgpu::Features::empty())?;
+        let renderer = Renderer::with_culling(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm, cull);
+        match gpu.fault.get() {
+            Some(e) => Err(format!("显卡无法准备画面（{e}）")),
+            None => {
+                Ok(Offscreen { renderer, device: gpu.device, queue: gpu.queue, fault: gpu.fault, adapter: gpu.name })
+            }
+        }
+    }
+
+    /// 显卡出错的原因。有值时画不出图，要重新建一个。
+    pub fn fault(&self) -> Option<String> {
+        self.fault.get()
+    }
+
+    /// 主动丢掉设备，测试恢复用。
+    pub fn lose(&self) {
+        self.device.destroy();
+        self.fault.set("测试：设备丢失");
     }
 
     pub fn load(&self, c: &Character) -> Result<Skin, String> {
@@ -68,6 +85,18 @@ impl Offscreen {
 
     /// 角色上面再盖上小图。
     pub fn image_with(&self, drawing: &Drawing, skin: &Skin, scale: f32, layers: &Layers) -> Result<RgbaImage, String> {
+        let image = self.read(drawing, skin, scale, layers);
+        if let Err(e) = &image {
+            self.fault.set(e);
+        }
+        // 出错时读到的内容不可信
+        match self.fault() {
+            Some(e) => Err(e),
+            None => image,
+        }
+    }
+
+    fn read(&self, drawing: &Drawing, skin: &Skin, scale: f32, layers: &Layers) -> Result<RgbaImage, String> {
         let [w, h] = [CANVAS.0, CANVAS.1].map(|x| (x * scale).round().max(1.0) as u32);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen"),

@@ -210,7 +210,7 @@ pub struct Studio {
     seed: u64,
 }
 impl Studio {
-    pub fn new(settings: Settings, scale: f32) -> Result<Self, String> {
+    pub fn new(settings: Settings, scale: f32, gpu: cat_render::Offscreen) -> Result<Self, String> {
         Ok(Self {
             settings,
             all: cat_core::builtins(),
@@ -222,12 +222,20 @@ impl Studio {
             hsv: [0.; 3],
             typing: String::new(),
             fresh: false,
-            canvas: Canvas::new(scale)?,
+            canvas: Canvas::new(scale, gpu)?,
             dirty: true,
             full: true,
             seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
                 as u64,
         })
+    }
+    pub fn gpu(&self) -> &cat_render::Offscreen {
+        self.canvas.gpu()
+    }
+    /// 显卡出错后换一个设备继续，当前页面和没保存的输入都保留。
+    pub fn replace_gpu(&mut self, gpu: cat_render::Offscreen) {
+        self.canvas.replace_gpu(gpu);
+        self.dirty = true;
     }
     pub fn resize(&mut self, scale: f32) {
         self.dirty |= self.canvas.resize(scale);
@@ -480,7 +488,7 @@ mod tests {
     fn studio(z: i32, selected: &str) -> Option<Studio> {
         let mut s = Settings::default();
         s.selected = selected.into();
-        match Studio::new(s, z as f32 / 100.) {
+        match Studio::new(s, z as f32 / 100., cat_render::Offscreen::new().unwrap()) {
             Ok(mut ui) => {
                 ui.seed = 1011;
                 ui.frame(0.6);
@@ -508,6 +516,22 @@ mod tests {
     }
     fn current(ui: &Studio) -> Outfit {
         outfit(&ui.settings, &ui.all[selected(&ui.settings, &ui.all)])
+    }
+    /// 显卡出错后换成软件渲染，页面不变，画面与出错前相同。
+    #[test]
+    fn survives_a_lost_gpu() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(1));
+        ui.expose();
+        let before = ui.frame(0.6).2.clone();
+        ui.gpu().lose();
+        ui.frame(0.6);
+        assert!(ui.gpu().fault().is_some());
+        ui.replace_gpu(cat_render::Offscreen::software().unwrap());
+        let after = ui.frame(0.6).2;
+        assert!(before.data() == after.data());
+        assert_eq!((ui.page, ui.gpu().fault()), (1, None));
     }
     #[test]
     fn wardrobe_page() {

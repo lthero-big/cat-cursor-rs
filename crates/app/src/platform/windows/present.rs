@@ -24,10 +24,7 @@ pub enum Presenter {
 
 impl Presenter {
     pub fn new(display: Display, overlay: &Overlay, size: (u32, u32)) -> Result<Self> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::DX12;
-        descriptor.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
-        let instance = wgpu::Instance::new(descriptor);
+        let instance = cat_render::device::instance();
         if display == Display::Layered {
             let (gpu, _) = Gpu::new(&instance, None)?;
             return Ok(Self::Layered { picture: Picture::new(size)?, off: Offscreen::new(&gpu, size), gpu });
@@ -61,6 +58,12 @@ impl Presenter {
         match self {
             Self::Direct { gpu, .. } | Self::Layered { gpu, .. } => &gpu.name,
         }
+    }
+
+    /// 主动丢掉设备，测试恢复用。
+    pub fn lose(&self) {
+        let (Self::Direct { gpu, .. } | Self::Layered { gpu, .. }) = self;
+        gpu.device.destroy();
     }
 
     pub fn timings(&self) -> Vec<f32> {
@@ -104,8 +107,8 @@ impl Presenter {
             }
         }
         let (Self::Direct { gpu, .. } | Self::Layered { gpu, .. }) = self;
-        if gpu.failed() {
-            return Err("显卡设备已丢失或出错".into());
+        if let Some(e) = gpu.fault() {
+            return Err(format!("显卡设备已丢失或出错（{e}）").into());
         }
         Ok(())
     }

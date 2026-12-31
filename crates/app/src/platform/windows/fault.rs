@@ -1,0 +1,41 @@
+//! 自动测试用：人为制造故障。不设置 `CAT_CURSOR_FAULT` 时什么也不做。
+//!
+//! | 值 | 故障 |
+//! |---|---|
+//! | `studio-error` | 设置窗口启动时返回错误 |
+//! | `studio-panic` | 设置窗口启动时 panic |
+//! | `studio-gpu` | 设置窗口打不开显卡 |
+//! | `studio-lost` | 设置窗口显示后丢失显卡设备 |
+//! | `display` | 小猫丢失显卡设备，且前三次重建失败 |
+use super::{present::Presenter, Result};
+
+pub fn on(name: &str) -> bool {
+    std::env::var_os("CAT_CURSOR_FAULT").is_some_and(|v| v == name)
+}
+
+/// 小猫显示部分的故障。
+pub struct Display {
+    lose: bool,
+    failures: u32,
+}
+
+impl Display {
+    pub fn new() -> Self {
+        let on = on("display");
+        Self { lose: on, failures: if on { 3 } else { 0 } }
+    }
+
+    pub fn lose(&mut self, presenter: &Presenter) {
+        if std::mem::take(&mut self.lose) {
+            presenter.lose();
+        }
+    }
+
+    pub fn rebuild(&mut self) -> Result<()> {
+        if self.failures > 0 {
+            self.failures -= 1;
+            return Err("测试：重建失败".into());
+        }
+        Ok(())
+    }
+}

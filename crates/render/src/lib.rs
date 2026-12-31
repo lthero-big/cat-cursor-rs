@@ -3,6 +3,7 @@
 //! 输出是预乘透明度，目标贴图要用非 sRGB 格式（例如 `Bgra8Unorm`），颜色才与上游一致。
 
 mod clip;
+pub mod device;
 mod layer;
 mod offscreen;
 mod sticker;
