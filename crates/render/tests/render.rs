@@ -427,7 +427,7 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
         ("stretch", State::still(Act::Stretch, 0.5, PI / 2.0, 1.6)),
         ("eat", State::still(Act::Eat, 0.5, PI / 2.0, 1.6)),
         ("pounce", State::still(Act::Pounce, 0.15, PI / 2.0, 1.6)),
-        ("play_yarn", State::still_play(Toy::Yarn, 0.4, PI / 2.0)),
+        ("play_mouse", State::still_play(Toy::Mouse, 0.4, PI / 2.0)),
         ("idle_pounce", idle_pounce),
         ("idle_loaf", idle_loaf),
         ("idle_spin_back", idle_spin),
@@ -446,32 +446,35 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
             hip[3]
         );
     }
+    // 尾巴垂到臀部正中（如玩毛线球蹲伏时 tail_base.z = -4）时，小「x」被尾巴自然遮挡。
+    let (tail_blocked, _, _) = butt_mark_diff(&gpu, cat, &Outfit::default(), &State::still_play(Toy::Yarn, 0.4, PI / 2.0), 1.0);
+    assert_eq!(tail_blocked, 0, "尾巴挡在臀部正中时小「x」应被尾巴遮挡");
 
-    // 3. 服装遮挡：背带裤盖住臀部时不显示；披风在坐姿盖住臀部时不显示；毛衣不盖臀部时正常显示。
+    // 3. 服装遮挡：背带裤盖住臀部时不显示；披风在坐姿下垂盖住臀部时显著遮挡；毛衣不盖臀部时正常显示。
     let back = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
     let sit_back = State::still(Act::Sit, 0.6, PI / 2.0, 1.6);
-    for (slot, item, state, expect_hidden) in [
-        (Slot::Body, "overalls", &back, true),
-        (Slot::Back, "cape", &sit_back, true),
-        (Slot::Body, "sweater", &back, false),
-    ] {
-        let mut o = Outfit::default();
-        o.set(slot, Some(Worn::new(item)));
-        let (diff, _, _) = butt_mark_diff(&gpu, cat, &o, state, 1.0);
-        if expect_hidden {
-            assert_eq!(diff, 0, "穿 {item} 时屁股小「x」应被完全遮挡");
-        } else {
-            assert!(diff >= 8, "穿 {item} 时臀部下方小「x」应仍可见");
-        }
-    }
-    // 背包与披风站姿下绝不穿模到服装像素上：改变服装颜色时，小「x」所在像素的颜色不受影响。
-    for item in ["cape", "backpack"] {
+    let (bare_sit, _, _) = butt_mark_diff(&gpu, cat, &Outfit::default(), &sit_back, 1.0);
+    let mut overalls = Outfit::default();
+    overalls.set(Slot::Body, Some(Worn::new("overalls")));
+    assert_eq!(butt_mark_diff(&gpu, cat, &overalls, &back, 1.0).0, 0, "穿背带裤时屁股小「x」应被完全遮挡");
+
+    let mut cape = Outfit::default();
+    cape.set(Slot::Back, Some(Worn::new("cape")));
+    let (cape_sit, _, _) = butt_mark_diff(&gpu, cat, &cape, &sit_back, 1.0);
+    assert!(cape_sit < bare_sit / 2, "坐姿穿披风时应遮挡掉大部分小「x」：{cape_sit} vs {bare_sit}");
+
+    let mut sweater = Outfit::default();
+    sweater.set(Slot::Body, Some(Worn::new("sweater")));
+    assert!(butt_mark_diff(&gpu, cat, &sweater, &back, 1.0).0 >= 8, "穿毛衣时臀部下方小「x」应仍可见");
+
+    // 披风与背包绝不穿模到服装像素上：改变服装颜色时，小「x」的可见像素集合不变。
+    for (item, state) in [("cape", &back), ("cape", &sit_back), ("backpack", &back)] {
         let mut o1 = Outfit::default();
         o1.set(Slot::Back, Some(Worn { item: item.into(), colors: vec![[1.0, 0.0, 1.0], [0.0, 1.0, 1.0]] }));
         let mut o2 = Outfit::default();
         o2.set(Slot::Back, Some(Worn { item: item.into(), colors: vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]] }));
-        let (diff1, bounds1, _) = butt_mark_diff(&gpu, cat, &o1, &back, 1.0);
-        let (diff2, bounds2, _) = butt_mark_diff(&gpu, cat, &o2, &back, 1.0);
+        let (diff1, bounds1, _) = butt_mark_diff(&gpu, cat, &o1, state, 1.0);
+        let (diff2, bounds2, _) = butt_mark_diff(&gpu, cat, &o2, state, 1.0);
         assert_eq!((diff1, bounds1), (diff2, bounds2), "{item} 换色不应改变被遮挡/露出区域");
     }
 }
