@@ -462,6 +462,11 @@ mod tests {
             Err(e) => panic!("{e}"),
         }
     }
+    /// 软件显卡驱动同时开几个设备会崩溃，用到画面的测试要排队。
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        GPU.lock().unwrap_or_else(|e| e.into_inner())
+    }
     /// 点一下最上层的这个控件，像用户那样按位置点。
     fn press(ui: &mut Studio, want: Action) -> Option<Edit> {
         let (r, _) = *ui.canvas.hits.iter().rfind(|(_, a)| *a == want).unwrap_or_else(|| panic!("没有 {want:?}"));
@@ -478,6 +483,7 @@ mod tests {
     }
     #[test]
     fn wardrobe_page() {
+        let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
         press(&mut ui, Page(1));
         // 穿上、再点一次脱下、换一件、不戴
@@ -552,6 +558,7 @@ mod tests {
     /// 服装图片只画一次；界面没变时只更新预览那一小块。
     #[test]
     fn cached() {
+        let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
         press(&mut ui, Page(1));
         let n = ui.canvas.garments.len();
@@ -566,6 +573,7 @@ mod tests {
     }
     #[test]
     fn screenshots() {
+        let _alone = alone();
         let Some(dir) = std::env::var_os("STUDIO_SHOTS") else { return };
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
