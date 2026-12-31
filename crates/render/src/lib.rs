@@ -4,6 +4,7 @@
 
 mod offscreen;
 mod sticker;
+mod timer;
 
 pub use offscreen::Offscreen;
 
@@ -38,6 +39,7 @@ pub struct Renderer {
     picture_uniforms: wgpu::Buffer,
     picture_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
+    timer: Option<timer::Timer>,
 }
 
 const PICTURE_UNIFORMS: u64 = 64;
@@ -108,7 +110,18 @@ impl Renderer {
             rig_prims,
             picture,
             picture_uniforms,
+            timer: None,
         }
+    }
+
+    /// 开始测量显卡耗时。设备要启用 `TIMESTAMP_QUERY`，否则什么也不做。
+    pub fn measure(&mut self) {
+        self.timer = timer::Timer::new(&self.device, &self.queue);
+    }
+
+    /// 取走新得到的显卡耗时，毫秒。结果会晚几帧。
+    pub fn timings(&self) -> Vec<f32> {
+        self.timer.as_ref().map_or(Vec::new(), |t| t.take(&self.device))
     }
 
     /// 准备一个角色。图片角色的图片打不开时返回原因。
@@ -177,6 +190,7 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: self.timer.as_ref().and_then(timer::Timer::writes),
                 ..Default::default()
             });
             pass.set_pipeline(pipeline);
@@ -185,7 +199,10 @@ impl Renderer {
             }
             pass.draw(0..3, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
+        match &self.timer {
+            Some(timer) => timer.submit(&self.queue, encoder),
+            None => drop(self.queue.submit([encoder.finish()])),
+        }
     }
 
     fn write_rig(&self, f: &RigFrame, v: View) {

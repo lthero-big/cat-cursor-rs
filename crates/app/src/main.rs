@@ -3,7 +3,9 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod options;
+mod perf;
 mod platform;
+mod playback;
 mod render;
 mod scene;
 

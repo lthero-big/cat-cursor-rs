@@ -1,4 +1,5 @@
 //! 用 wgpu 把图形画到任意目标上，不涉及窗口。
+use crate::perf::{self, Phase};
 use crate::scene::Scene;
 use cat_effects::{FontData, FontSet};
 use cat_render::{Renderer, Skin, View};
@@ -44,6 +45,12 @@ impl Gpu {
         let adapter = pick(false).or_else(|_| pick(true))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: wgpu::Limits::downlevel_defaults(),
+            // 测量时才需要；显卡不支持就不测这一项。
+            required_features: if perf::on() {
+                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))?;
@@ -54,7 +61,10 @@ impl Gpu {
         let flag = failed.clone();
         device.on_uncaptured_error(Arc::new(move |_: wgpu::Error| flag.store(true, Ordering::Relaxed)));
 
-        let renderer = Renderer::new(&device, &queue, FORMAT);
+        let mut renderer = Renderer::new(&device, &queue, FORMAT);
+        if perf::on() {
+            renderer.measure();
+        }
         let blend = wgpu::util::TextureBlitterBuilder::new(&device, FORMAT)
             .blend_state(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
             .build();
@@ -76,12 +86,20 @@ impl Gpu {
         }
         let info = adapter.get_info();
         let name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
-        Ok((Self { device, queue, renderer, blend, blend_behind, skin: None, effect: None, fonts, failed, name }, adapter))
+        Ok((
+            Self { device, queue, renderer, blend, blend_behind, skin: None, effect: None, fonts, failed, name },
+            adapter,
+        ))
     }
 
     /// 设备已丢失或出错，需要整个重建。
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
+    }
+
+    /// 新得到的显卡耗时，毫秒。
+    pub fn timings(&self) -> Vec<f32> {
+        self.renderer.timings()
     }
 
     fn draw(&mut self, target: &wgpu::Texture, scene: &Scene, scale: f64) -> Result<(), Box<dyn Error>> {
@@ -101,10 +119,14 @@ impl Gpu {
         let input = scene.effect(&drawing);
         let size = target.size();
         let viewport = cat_effects::RenderTarget::new(scale).with_size(size.width, size.height);
-        let keyboard = scene.keyboard().map(|kb| (true, cat_effects::render_keyboard(&kb, viewport)));
-        let toy = scene.toy().map(|toy| (false, cat_effects::render_toy(&toy, viewport)));
-        let effect = cat_effects::is_effect_visible(&input)
-            .then(|| (false, cat_effects::render_effect(&input, &self.fonts, viewport)));
+        let (keyboard, toy, effect) = perf::time(Phase::Effects, || {
+            (
+                scene.keyboard().map(|kb| (true, cat_effects::render_keyboard(&kb, viewport))),
+                scene.toy().map(|toy| (false, cat_effects::render_toy(&toy, viewport))),
+                cat_effects::is_effect_visible(&input)
+                    .then(|| (false, cat_effects::render_effect(&input, &self.fonts, viewport))),
+            )
+        });
         // 小键盘用 DST_OVER 画在角色下层（前爪压在键帽上）；玩具与特效画在上层。
         for (behind, image) in keyboard.into_iter().chain(toy).chain(effect) {
             if self.effect.as_ref().is_none_or(|tex| tex.size() != size) {
@@ -136,8 +158,8 @@ impl Gpu {
     }
 
     pub fn present(&mut self, frame: wgpu::SurfaceTexture, scene: &Scene, scale: f64) -> Result<(), Box<dyn Error>> {
-        self.draw(&frame.texture, scene, scale)?;
-        self.queue.present(frame);
+        perf::time(Phase::Draw, || self.draw(&frame.texture, scene, scale))?;
+        perf::time(Phase::Present, || self.queue.present(frame));
         Ok(())
     }
 
@@ -149,7 +171,15 @@ impl Gpu {
         scale: f64,
         take: impl FnOnce(&mut dyn Iterator<Item = &[u8]>),
     ) -> Result<(), Box<dyn Error>> {
-        self.draw(&off.texture, scene, scale)?;
+        perf::time(Phase::Draw, || self.draw(&off.texture, scene, scale))?;
+        perf::time(Phase::Present, || self.read_back(off, take))
+    }
+
+    fn read_back(
+        &self,
+        off: &Offscreen,
+        take: impl FnOnce(&mut dyn Iterator<Item = &[u8]>),
+    ) -> Result<(), Box<dyn Error>> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             off.texture.as_image_copy(),

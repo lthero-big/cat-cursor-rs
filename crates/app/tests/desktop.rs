@@ -305,6 +305,34 @@ fn check(display: &str, own: &[[u8; 4]]) {
     assert_all_gone(own, "强制结束进程树");
 }
 
+/// 播放内置操作并生成性能日志：自己退出，不动光标和系统箭头，日志里没有用户名和路径。
+fn plays_back_and_logs(own: &[[u8; 4]]) {
+    let file = std::env::temp_dir().join(format!("cat-cursor-perf-{}.txt", std::process::id()));
+    unsafe { SetCursorPos(37, 41) }.unwrap();
+    let mut child = exe(&["--perf-log", file.to_str().unwrap(), "--playback", "ci"]);
+    wait_for("播放结束", 60, || {
+        assert!(arrow() == own, "播放时替换了系统箭头");
+        child.try_wait().unwrap().is_some()
+    });
+    assert!(child.wait().unwrap().success());
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.unwrap();
+    assert_eq!((at.x, at.y), (37, 41), "播放时移动了真实光标");
+    let text = std::fs::read_to_string(&file).unwrap();
+    println!("{text}");
+    if let Some(dir) = std::env::var_os("CAT_CURSOR_SHOTS") {
+        std::fs::copy(&file, std::path::Path::new(&dir).join("perf-log.txt")).unwrap();
+    }
+    std::fs::remove_file(&file).unwrap();
+    for part in
+        ["==== ci ====", "刷新率", "跟随", "停手", "点击", "翻滚", "气泡", "穿满服装", "玩玩具", "踩键盘", "毛线球停住"]
+    {
+        assert!(text.contains(part), "日志缺少 {part}");
+    }
+    assert!(!text.contains(":\\") && !text.contains(&std::env::var("USERNAME").unwrap()), "日志里有路径或用户名");
+    assert_all_gone(own, "播放后");
+}
+
 /// 桌面只有一个，所以各项检查放在同一个测试里依次进行。
 #[test]
 #[ignore = "会控制鼠标并替换系统箭头"]
@@ -330,4 +358,6 @@ fn works_on_a_real_desktop() {
     assert!(exe(&["--quit"]).wait().unwrap().success());
     assert!(second.wait().unwrap().success());
     assert_all_gone(&own, "接替后退出");
+
+    plays_back_and_logs(&own);
 }

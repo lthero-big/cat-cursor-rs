@@ -15,6 +15,14 @@ impl Ball {
         self.yarn.remove();
         self.window.show(false);
     }
+    /// 放在 `at` 旁边不动，或收起。
+    pub fn toggle(&mut self, at: POINT, scale: f64) {
+        if self.yarn.is_present() {
+            self.hide();
+        } else {
+            self.yarn.toss_with_velocity(f64::from(at.x) + 160. * scale, at.y.into(), 0., 0., scale);
+        }
+    }
     pub fn step(&mut self, at: POINT, held: bool, just_pressed: bool, dt: f64) -> Result<()> {
         if !self.yarn.is_present() {
             return Ok(());
