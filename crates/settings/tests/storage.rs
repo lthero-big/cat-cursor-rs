@@ -81,11 +81,13 @@ fn auto_save_and_retry() -> io::Result<()> {
     store.flush()?;
     assert!(!serde_json::from_slice::<Settings>(&fs::read(&path)?)?.enabled);
     store.update(|s| s.enabled = true)?;
-    for _ in 0..100 {
+    // 等待 400ms 防抖自动保存落盘，避免在 Windows 上高频读文件与原子替换（MoveFileExW）撞车。
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    for _ in 0..25 {
         if serde_json::from_slice::<Settings>(&fs::read(&path)?)?.enabled {
             return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     panic!("automatic save timed out")
 }
