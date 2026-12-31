@@ -109,7 +109,7 @@ impl FontSet {
     }
 
     /// 将单行文字转换为以视觉包围盒中心为原点 `(0, 0)`、Y 轴向上的矢量路径。
-    pub(crate) fn build_centered_text_path(&self, text: &str, font_size: f32) -> Option<TextPath> {
+    pub fn build_centered_text_path(&self, text: &str, font_size: f32) -> Option<TextPath> {
         if text.is_empty() || font_size <= 0.0 || self.fonts.is_empty() {
             return None;
         }
@@ -180,7 +180,7 @@ impl FontSet {
     }
 }
 
-pub(crate) struct TextPath {
+pub struct TextPath {
     pub path: SkiaPath,
     pub width: f32,
     #[allow(dead_code)]

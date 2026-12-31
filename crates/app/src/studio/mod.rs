@@ -1,0 +1,739 @@
+//! Shared by the Windows host and headless screenshot tests.
+mod pages;
+mod paint;
+mod wardrobe;
+use cat_core::{Character, Garment, Look, Outfit, Slot, Wardrobe, Worn};
+use cat_settings::{Plaything, Settings};
+use paint::Canvas;
+use tiny_skia::Pixmap;
+
+pub const NAME: &str = "小猫光标";
+/// The same 36-unit paw artwork feeds the title bar and Win32 icon.
+pub const PAW: [(i32, i32, i32); 7] =
+    [(8, 17, 3), (15, 11, 3), (22, 11, 3), (28, 17, 3), (14, 24, 5), (22, 24, 5), (18, 21, 5)];
+pub const BRAND: u32 = 0xd9512c;
+pub fn icon_pixels() -> [u32; 1024] {
+    std::array::from_fn(|i| {
+        let x = ((i % 32) as i32 * 36 + 18) / 32;
+        let y = ((31 - i / 32) as i32 * 36 + 18) / 32;
+        if PAW.iter().any(|&(a, b, r)| (x - a).pow(2) + (y - b).pow(2) <= r * r) {
+            0xffffffff
+        } else if (x - x.clamp(11, 25)).pow(2) + (y - y.clamp(11, 25)).pow(2) <= 121 {
+            0xff000000 | BRAND
+        } else {
+            0
+        }
+    })
+}
+pub fn name(c: &Character) -> &str {
+    match c.id.as_str() {
+        "midnight" => "黑猫",
+        "marmalade" => "橘猫",
+        "tuxedo" => "奶牛猫",
+        "calico" => "三花猫",
+        "siamese" => "暹罗猫",
+        "smoke" => "灰猫",
+        "fox" => "狐狸",
+        "bunny" => "兔子",
+        "bear" => "小熊",
+        "puppy" => "小狗",
+        "santa" => "圣诞猫",
+        "frog" => "青蛙",
+        "hamster" => "仓鼠",
+        _ => &c.name,
+    }
+}
+fn selected(s: &Settings, all: &[Character]) -> usize {
+    all.iter().position(|c| c.id == s.selected).unwrap_or(0)
+}
+pub fn outfit(s: &Settings, c: &Character) -> Outfit {
+    s.outfits
+        .get(&c.id)
+        .and_then(|v| Outfit::parse("outfit", v.to_string().as_bytes()).ok())
+        .unwrap_or_else(|| c.outfit.clone())
+}
+/// 搭配的名称，最多八个字，空位为 `\0`。
+pub type Label = [char; 8];
+fn label(s: &str) -> Label {
+    let mut v = ['\0'; 8];
+    v.iter_mut().zip(s.trim().chars()).for_each(|(to, c)| *to = c);
+    v
+}
+/// 保存的搭配：在搭配的内容之外多一个 `name`。
+fn preset(v: &serde_json::Value) -> Option<(String, Outfit)> {
+    let mut v = v.as_object()?.clone();
+    let name = v.remove("name").and_then(|n| n.as_str().map(str::to_owned)).unwrap_or_else(|| "搭配".into());
+    Some((name, Outfit::parse("preset", serde_json::Value::Object(v).to_string().as_bytes()).ok()?))
+}
+/// 还没用过的默认名称。
+fn unused(s: &Settings) -> String {
+    let taken: Vec<_> = s.presets.iter().filter_map(preset).map(|v| v.0).collect();
+    (1..).map(|n| format!("搭配 {n}")).find(|n| !taken.contains(n)).unwrap()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Field {
+    Size,
+    Opacity,
+    Volume,
+    Hide,
+    Dot,
+    Nap,
+    Audio,
+    Keys,
+    Speed,
+    Toy,
+    Bat,
+    /// 睡醒后、晕倒醒来后多久追光标。
+    SleepWait,
+    FallWait,
+    Chase,
+}
+/// 醒后追光标速度的慢、中、快三档。
+pub const LIMITS: [f64; 3] = [1200., 1600., 2400.];
+use Field::*;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Page(usize),
+    Pick(usize),
+    Follow(bool),
+    Toggle(Field),
+    Slide(Field),
+    /// 加减按钮，每次一档。
+    Step(Field, i32),
+    Limit(usize),
+    ToyMenu,
+    ToyPick(usize),
+    /// 换装页切换部位。
+    Tab(usize),
+    Wear(Slot, Option<usize>),
+    Palette(Slot, usize),
+    Color(Slot, usize, u32),
+    /// 取色框里的饱和度与明度、色相。
+    Shade,
+    Hue,
+    Random,
+    Clear,
+    Save,
+    ConfirmSave(Label),
+    Load(usize),
+    Delete(usize),
+    ConfirmDelete(usize),
+    Cancel,
+    /// 点在弹窗的空白处，什么也不做。
+    Hold,
+    Close,
+}
+use Action::*;
+/// 一次修改：操作、滑块位置和随机种子。
+pub type Edit = (Action, f64, u64);
+pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u64) {
+    let c = &all[selected(s, all)];
+    let w = Wardrobe::builtin();
+
+    match a {
+        Pick(i) => s.selected = all[i].id.clone(),
+        Follow(on) => s.follow_cursor = on,
+        Toggle(Hide) => s.hide_pointer = !s.hide_pointer,
+        Toggle(Dot) if s.hide_pointer => s.show_dot = !s.show_dot,
+        Toggle(Nap) => s.naps = !s.naps,
+        Toggle(Audio) => s.sounds = !s.sounds,
+        Toggle(Keys) => s.keyboard_interact = !s.keyboard_interact,
+        Slide(Size) => s.size = (36. + 114. * value).round(),
+        Slide(Opacity) => s.opacity = (30. + 70. * value).round() / 100.,
+        Slide(Volume) if s.sounds => s.sound_volume = (5. + 95. * value).round() / 100.,
+        Toggle(Bat) => s.bat_cursor = !s.bat_cursor,
+        Step(Speed, d) => s.follow_speed = (s.follow_speed + d as f64).clamp(1., 120.),
+        Step(SleepWait, d) => s.sleep_wait = (s.sleep_wait + d as f64 / 2.).clamp(0., 5.),
+        Step(FallWait, d) => s.fall_wait = (s.fall_wait + d as f64 / 2.).clamp(0., 5.),
+        Limit(i) => s.chase_limit = LIMITS[i],
+        ToyPick(i) => s.toy = Plaything::ALL[i],
+        _ if matches!(c.look, Look::Picture(_)) => (),
+        ConfirmSave(label) => {
+            let name: String = label.iter().take_while(|c| **c != '\0').collect();
+            let mut v = outfit(s, c).to_json();
+            v["name"] = if name.is_empty() { unused(s) } else { name }.into();
+            s.presets.push(v)
+        }
+        ConfirmDelete(i) if i < s.presets.len() => {
+            s.presets.remove(i);
+        }
+        Load(i) if i < s.presets.len() => {
+            if let Some((_, o)) = preset(&s.presets[i]) {
+                s.outfits.insert(c.id.clone(), o.to_json());
+            }
+        }
+        Wear(..) | Color(..) | Random | Clear => {
+            let mut o = outfit(s, c);
+            match a {
+                Wear(slot, i) => o.set(slot, i.map(|j| Worn::new(&w.items()[j].id))),
+                Color(slot, k, rgb) => {
+                    if let Some(mut item) = o.get(slot).cloned() {
+                        if let Some(g) = w.get(&item.item) {
+                            item.colors.extend_from_slice(&g.colors[item.colors.len().min(g.colors.len())..]);
+                            if let Some(v) = item.colors.get_mut(k) {
+                                *v = wardrobe::rgb(rgb);
+                            }
+                            o.set(slot, Some(item));
+                        }
+                    }
+                }
+                Random => o = Outfit::random(w, seed),
+                Clear => o = Outfit::default(),
+                _ => (),
+            }
+            s.outfits.insert(c.id.clone(), o.to_json());
+        }
+        _ => (),
+    }
+}
+
+pub struct Studio {
+    pub settings: Settings,
+    all: Vec<Character>,
+    page: usize,
+    scroll: i32,
+    /// 换装页正在看的部位，`Slot::ALL` 里的序号。
+    slot: usize,
+    popup: Option<Action>,
+    /// 正在拖动的控件和它的范围。
+    drag: Option<(Action, paint::Rect)>,
+    /// 取色框的当前颜色。灰色没有色相，所以要单独记住。
+    hsv: [f32; 3],
+    /// 正在输入的搭配名称。`fresh` 表示还是默认名称，一输入就整个换掉。
+    typing: String,
+    fresh: bool,
+    canvas: Canvas,
+    dirty: bool,
+    /// 下一帧要给出整个窗口，而不只是预览。
+    full: bool,
+    seed: u64,
+}
+impl Studio {
+    pub fn new(settings: Settings, scale: f32) -> Result<Self, String> {
+        Ok(Self {
+            settings,
+            all: cat_core::builtins(),
+            page: 0,
+            scroll: 0,
+            slot: 0,
+            popup: None,
+            drag: None,
+            hsv: [0.; 3],
+            typing: String::new(),
+            fresh: false,
+            canvas: Canvas::new(scale)?,
+            dirty: true,
+            full: true,
+            seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+                as u64,
+        })
+    }
+    pub fn resize(&mut self, scale: f32) {
+        self.dirty |= self.canvas.resize(scale);
+    }
+    pub fn sync(&mut self, s: Settings) {
+        self.settings = s;
+        self.popup = None;
+        self.drag = None;
+        self.dirty = true;
+    }
+    pub fn wheel(&mut self, delta: i32) {
+        if self.popup.is_some() {
+            return;
+        }
+        // 换装页按点滚动，画的时候再限制范围；设置页按行滚动
+        self.scroll = match self.page {
+            1 => (self.scroll + delta * 48).max(0),
+            2 => (self.scroll + delta).clamp(0, pages::overflow()),
+            _ => 0,
+        };
+        self.dirty = true;
+    }
+    pub fn release(&mut self) {
+        self.drag = None;
+    }
+    pub fn input(&mut self, x: i32, y: i32, down: bool) -> Option<Edit> {
+        if down {
+            self.drag = None;
+            let hit = self.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).copied();
+            let open = self.popup.take();
+            self.dirty = true;
+            let (r, a) = hit?;
+            match a {
+                Page(i) => {
+                    self.page = i;
+                    self.scroll = 0;
+                    return None;
+                }
+                Tab(i) => {
+                    self.slot = i;
+                    self.scroll = 0;
+                    return None;
+                }
+                Palette(slot, k) => {
+                    // 点在取色框自己的空白处时保持原样
+                    if open != Some(a) {
+                        let o = outfit(&self.settings, &self.all[selected(&self.settings, &self.all)]);
+                        let now = wardrobe::worn(&o, slot).and_then(|w| w.1.get(k).copied());
+                        self.hsv = wardrobe::to_hsv(now?);
+                    }
+                    self.popup = Some(a);
+                    return None;
+                }
+                Save => {
+                    self.typing = unused(&self.settings);
+                    self.fresh = true;
+                    self.popup = Some(a);
+                    return None;
+                }
+                ToyMenu | Delete(_) => {
+                    self.popup = Some(a);
+                    return None;
+                }
+                Hold => {
+                    self.popup = open;
+                    return None;
+                }
+                Cancel => return None,
+                Slide(_) => {
+                    let r = paint::Rect { x: r.x + 9, w: r.w - 18, ..r };
+                    self.drag = Some((a, r))
+                }
+                Shade | Hue => {
+                    self.popup = open;
+                    self.drag = Some((a, r))
+                }
+                _ => return self.apply(a, 0.),
+            }
+        }
+        let (a, r) = self.drag?;
+        let [u, v] = [(x - r.x) as f64 / r.w as f64, (y - r.y) as f64 / r.h as f64].map(|v| v.clamp(0., 1.));
+        match (a, self.popup) {
+            (Slide(_), _) => self.apply(a, u),
+            (_, Some(Palette(slot, k))) => {
+                if a == Hue {
+                    self.hsv[0] = u as f32
+                } else {
+                    (self.hsv[1], self.hsv[2]) = (u as f32, 1. - v as f32)
+                }
+                self.apply(Color(slot, k, wardrobe::from_hsv(self.hsv)), 0.)
+            }
+            _ => None,
+        }
+    }
+    /// 正在输入名称时，输入法候选窗的位置。
+    pub fn caret(&self) -> Option<(i32, i32)> {
+        (self.popup == Some(Save)).then_some(wardrobe::CARET)
+    }
+    /// 键盘输入，只在起名时有用。
+    pub fn typed(&mut self, ch: char) -> Option<Edit> {
+        if ch == '\u{1b}' && self.popup.take().is_some() {
+            self.drag = None;
+            self.dirty = true;
+        }
+        if self.popup != Some(Save) {
+            return None;
+        }
+        self.dirty = true;
+        match ch {
+            '\r' => {
+                self.popup = None;
+                return self.apply(ConfirmSave(label(&self.typing)), 0.);
+            }
+            '\u{8}' if !self.fresh => drop(self.typing.pop()),
+            '\u{8}' => self.typing.clear(),
+            _ if ch.is_control() => return None,
+            _ => {
+                if self.fresh {
+                    self.typing.clear()
+                }
+                if self.typing.chars().count() < label("").len() {
+                    self.typing.push(ch)
+                }
+            }
+        }
+        self.fresh = false;
+        None
+    }
+    fn apply(&mut self, a: Action, v: f64) -> Option<Edit> {
+        self.seed = self.seed.wrapping_add(1);
+        edit(&mut self.settings, &self.all, a, v, self.seed);
+        if matches!(a, ConfirmSave(_)) {
+            self.scroll = i32::MAX / 2 // 滚到底，让新的搭配露出来
+        }
+        self.dirty = true;
+        Some((a, v, self.seed))
+    }
+    /// 窗口内容丢失后，下一帧重新给出整个窗口。
+    pub fn expose(&mut self) {
+        self.full = true;
+    }
+    /// 要更新的图片和位置（像素）。界面没变时只有预览里的角色。
+    pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+        let i = selected(&self.settings, &self.all);
+        let o = outfit(&self.settings, &self.all[i]);
+        if self.dirty {
+            self.paint(i, &o);
+            self.dirty = false;
+            self.full = true;
+        }
+        let full = std::mem::take(&mut self.full);
+        self.canvas.animate(&self.all[i], &o, time, full)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cat_settings::Store;
+    #[test]
+    fn persist_every_control() {
+        let all = cat_core::builtins();
+        let dir = std::env::temp_dir().join(format!("studio-test-{}", std::process::id()));
+        let mut store = Store::open(&dir).unwrap();
+        let mut live = crate::scene::Scene::new(&all[1], 1, store.settings());
+        let mut apply = |a, v| store.update(|s| edit(s, &all, a, v, 7)).unwrap();
+        for a in [
+            Pick(1),
+            Follow(false),
+            Toggle(Keys),
+            Toggle(Nap),
+            ToyPick(3),
+            Toggle(Dot),
+            Toggle(Hide),
+            Step(Speed, 1),
+            Toggle(Bat),
+            Step(SleepWait, 1),
+            Step(FallWait, -1),
+            Limit(2),
+            Wear(Slot::Head, Some(0)),
+            Color(Slot::Head, 0, 0x114422),
+            ConfirmSave(label("秋日出游")),
+            Random,
+            ConfirmSave(label("")),
+            Clear,
+            Load(0),
+            ConfirmDelete(1),
+        ] {
+            apply(a, 0.)
+        }
+        apply(Slide(Size), 2.);
+        apply(Slide(Opacity), -1.);
+        apply(Slide(Volume), 0.);
+        apply(Toggle(Audio), 0.);
+        apply(Slide(Volume), 1.);
+        let s = store.settings().clone();
+        assert_eq!((s.size, s.opacity, s.sound_volume, s.follow_speed), (150., 0.3, 0.05, 25.));
+        assert!(!s.naps && !s.follow_cursor && !s.sounds && s.keyboard_interact && !s.hide_pointer && !s.show_dot);
+        assert_eq!((s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor), (3., 1., 2400., false));
+        assert_eq!(s.toy, Plaything::Mouse);
+        assert_eq!(s.selected, "marmalade");
+        assert_eq!(s.presets.len(), 1);
+        let (name, look) = preset(&s.presets[0]).unwrap();
+        assert_eq!((name.as_str(), &look), ("秋日出游", &outfit(&s, &all[1])));
+        assert_eq!(outfit(&s, &all[1]).get(Slot::Head).unwrap().colors[0], [17., 68., 34.].map(|v| v / 255.));
+        live.apply(&s, true);
+        assert_eq!(live.alpha, 77);
+        assert_eq!(live.cat.size, 1.5);
+        assert!(live.cat.keyboard_interact && !live.cat.allow_sleep);
+        assert_eq!(live.cat.toy, cat_core::Plaything::Mouse);
+        let motion = |c: &cat_core::Follower| (c.sleep_wait, c.fall_wait, c.chase_limit, c.bat_cursor);
+        assert_eq!(motion(&live.cat), (3., 1., 2400., false));
+        let scene = crate::scene::Scene::new(&all[1], 1, &s);
+        assert_eq!(scene.alpha, 77);
+        assert!(scene.cat.keyboard_interact && !scene.cat.allow_sleep);
+        assert_eq!(scene.cat.size, 1.5);
+        assert_eq!(motion(&scene.cat), motion(&live.cat));
+        // 等待时间到头后不再变化
+        for _ in 0..12 {
+            store.update(|s| edit(s, &all, Step(SleepWait, 1), 0., 7)).unwrap();
+            store.update(|s| edit(s, &all, Step(FallWait, -1), 0., 7)).unwrap();
+        }
+        let s = store.settings().clone();
+        assert_eq!((s.sleep_wait, s.fall_wait), (5., 0.));
+        store.flush().unwrap();
+        drop(store);
+        assert_eq!(&s, Store::open(&dir).unwrap().settings());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn colors_round_trip() {
+        for c in [0, 0xffffff, 0x808080, 0x2f8f83, 0xf2c53d, 0xff0000, 0x00ff00, 0x0000ff, 0xee5e90] {
+            assert_eq!(wardrobe::from_hsv(wardrobe::to_hsv(c)), c, "{c:06x}");
+        }
+    }
+    #[test]
+    fn preset_names() {
+        let all = cat_core::builtins();
+        let mut s = Settings::default();
+        for name in ["", "雨天散步", "", "这个名字实在是太长了"] {
+            edit(&mut s, &all, ConfirmSave(label(name)), 0., 0)
+        }
+        let names = |s: &Settings| s.presets.iter().map(|v| preset(v).unwrap().0).collect::<Vec<_>>();
+        assert_eq!(names(&s), ["搭配 1", "雨天散步", "搭配 2", "这个名字实在是太"]);
+        edit(&mut s, &all, ConfirmDelete(0), 0., 0);
+        edit(&mut s, &all, ConfirmSave(label("")), 0., 0);
+        assert_eq!(names(&s), ["雨天散步", "搭配 2", "这个名字实在是太", "搭配 1"]);
+    }
+    /// 没有中文字体的电脑（例如 CI）画不了界面，跳过。
+    fn studio(z: i32, selected: &str) -> Option<Studio> {
+        let mut s = Settings::default();
+        s.selected = selected.into();
+        match Studio::new(s, z as f32 / 100.) {
+            Ok(mut ui) => {
+                ui.seed = 1011;
+                ui.frame(0.6);
+                Some(ui)
+            }
+            Err(e) if e.contains("字体") && std::env::var_os("STUDIO_SHOTS").is_none() => None,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    /// 软件显卡驱动同时开几个设备会崩溃，用到画面的测试要排队。
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        GPU.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// 点一下最上层的这个控件，像用户那样按位置点。
+    fn press(ui: &mut Studio, want: Action) -> Option<Edit> {
+        let (r, _) = *ui.canvas.hits.iter().rfind(|(_, a)| *a == want).unwrap_or_else(|| panic!("没有 {want:?}"));
+        let out = ui.input(r.x + r.w / 2, r.y + r.h / 2, true);
+        ui.release();
+        ui.frame(0.6);
+        out
+    }
+    fn garment(id: &str) -> Option<usize> {
+        Some(Wardrobe::builtin().items().iter().position(|g| g.id == id).unwrap())
+    }
+    fn current(ui: &Studio) -> Outfit {
+        outfit(&ui.settings, &ui.all[selected(&ui.settings, &ui.all)])
+    }
+    #[test]
+    fn wardrobe_page() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(1));
+        // 穿上、再点一次脱下、换一件、不戴
+        press(&mut ui, Wear(Slot::Head, garment("beanie")));
+        assert_eq!(current(&ui).get(Slot::Head).unwrap().item, "beanie");
+        press(&mut ui, Wear(Slot::Head, None));
+        assert_eq!(current(&ui).get(Slot::Head), None);
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, Color(..) | Palette(..))), "没穿时不显示颜色");
+        press(&mut ui, Wear(Slot::Head, garment("cap")));
+        press(&mut ui, Color(Slot::Head, 1, 0xd8392f));
+        assert_eq!(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1, [0x3e8ede, 0xd8392f]);
+        // 取色框：拖到右上角是最鲜艳的颜色，点空白处不关闭
+        press(&mut ui, Palette(Slot::Head, 0));
+        press(&mut ui, Palette(Slot::Head, 0));
+        ui.input(900, 263, true);
+        ui.input(2000, 0, false);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.popup, Some(Palette(Slot::Head, 0)));
+        let [r, g, b] = wardrobe::rgb(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1[0]);
+        assert!(r.max(g).max(b) == 1. && r.min(g).min(b) == 0.);
+        press(&mut ui, Cancel);
+        assert_eq!(ui.popup, None);
+        // 只有一种颜色的服装没有辅色
+        press(&mut ui, Tab(1));
+        press(&mut ui, Wear(Slot::Eyes, garment("round-glasses")));
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, Palette(_, 1))));
+        // 起名保存：先整个替换默认名称，退格删一个字
+        press(&mut ui, Save);
+        assert!(ui.caret().is_some());
+        for c in "晚宴会\u{8}".chars() {
+            assert_eq!(ui.typed(c), None);
+        }
+        assert!(matches!(ui.typed('\r'), Some((ConfirmSave(_), ..))));
+        ui.frame(0.6);
+        assert_eq!(preset(&ui.settings.presets[0]).unwrap(), ("晚宴".into(), current(&ui)));
+        press(&mut ui, Save);
+        ui.typed('\u{1b}');
+        ui.frame(0.6);
+        assert_eq!((ui.popup, ui.settings.presets.len()), (None, 1));
+        // 脱下全部后再穿回来，然后删除
+        press(&mut ui, Clear);
+        assert!(current(&ui).is_empty());
+        press(&mut ui, Load(0));
+        assert_eq!(current(&ui).get(Slot::Eyes).unwrap().item, "round-glasses");
+        press(&mut ui, Delete(0));
+        press(&mut ui, ConfirmDelete(0));
+        assert!(ui.settings.presets.is_empty());
+        // 内容超过一屏时可以滚到底，滚出去的不再响应点击，两个按钮仍在原处
+        for _ in 0..7 {
+            ui.apply(ConfirmSave(label("")), 0.);
+        }
+        ui.frame(0.6);
+        assert!(ui.scroll > 0);
+        press(&mut ui, Delete(6));
+        press(&mut ui, Cancel);
+        assert!(ui
+            .canvas
+            .hits
+            .iter()
+            .all(|(r, a)| r.y >= wardrobe::TOP || matches!(a, Page(_) | Close | Clear | Random)));
+        press(&mut ui, Random);
+        ui.wheel(-100);
+        ui.frame(0.6);
+        assert_eq!(ui.scroll, 0);
+        // 图片角色没有任何换装控件
+        press(&mut ui, Page(0));
+        let frog = ui.all.iter().position(|c| c.id == "frog").unwrap();
+        press(&mut ui, Pick(frog));
+        press(&mut ui, Page(1));
+        assert!(ui.canvas.hits.iter().all(|(_, a)| matches!(a, Page(_) | Close)));
+    }
+    /// 新选项点得到；托盘改动会同步过来；玩具菜单无论滚到哪里都在按钮旁边，不出窗口。
+    #[test]
+    fn settings_page() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(2));
+        let mut menus = 0;
+        for _ in 0..=pages::overflow() {
+            if let Some(&(r, _)) = ui.canvas.hits.iter().find(|(_, a)| *a == ToyMenu) {
+                press(&mut ui, ToyMenu);
+                let rows: Vec<_> =
+                    ui.canvas.hits.iter().filter(|(_, a)| matches!(a, ToyPick(_))).map(|(r, _)| *r).collect();
+                let (top, bottom) = (rows[0].y, rows[5].y + rows[5].h);
+                assert!(top > 68 && bottom < 640, "{top}..{bottom}");
+                assert!(bottom <= r.y || top >= r.y + r.h, "菜单盖住了按钮：{top}..{bottom}，{}", r.y);
+                press(&mut ui, ToyPick(3));
+                assert_eq!((ui.settings.toy, ui.popup), (Plaything::Mouse, None));
+                menus += 1;
+            }
+            ui.wheel(1);
+            ui.frame(0.6);
+        }
+        assert!(menus > 5);
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Slide(Volume)), "滚到底能看到最后一项");
+        press(&mut ui, Toggle(Bat));
+        press(&mut ui, Step(SleepWait, 1));
+        press(&mut ui, Step(FallWait, 1));
+        press(&mut ui, Limit(0));
+        let s = &ui.settings;
+        assert_eq!((s.bat_cursor, s.sleep_wait, s.fall_wait, s.chase_limit), (false, 3., 2., 1200.));
+        let mut tray = ui.settings.clone();
+        tray.sleep_wait = 5.;
+        ui.sync(tray);
+        ui.frame(0.6);
+        press(&mut ui, Step(SleepWait, -1));
+        assert_eq!(ui.settings.sleep_wait, 4.5);
+    }
+    /// 服装图片只画一次；界面没变时只更新预览那一小块。
+    #[test]
+    fn cached() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(1));
+        let n = ui.canvas.garments.len();
+        assert_eq!(n, Wardrobe::builtin().in_slot(Slot::Head).count());
+        let (_, y, part) = ui.frame(1.7);
+        assert!(y > 0 && part.width() < 300 && part.height() < 300);
+        press(&mut ui, Page(0));
+        press(&mut ui, Page(1));
+        assert_eq!(ui.canvas.garments.len(), n);
+        ui.expose();
+        assert_eq!(ui.frame(1.7).2.width(), 960);
+    }
+    #[test]
+    fn screenshots() {
+        let _alone = alone();
+        let Some(dir) = std::env::var_os("STUDIO_SHOTS") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for z in [100, 150, 200] {
+            let mut ui = studio(z, "marmalade").unwrap();
+            let shot = |ui: &mut Studio, label: &str| {
+                ui.expose();
+                let (_, _, frame) = ui.frame(0.6);
+                assert_eq!((frame.width(), frame.height()), (960 * z as u32 / 100, 640 * z as u32 / 100));
+                frame.save_png(dir.join(format!("{label}-{z}.png"))).unwrap();
+            };
+            shot(&mut ui, "01-characters");
+            let first = ui.frame(0.7).2.data().to_vec();
+            assert_ne!(first, ui.frame(1.7).2.data());
+            let before = std::time::Instant::now();
+            for n in 0..10 {
+                ui.frame(2. + n as f32 / 30.);
+            }
+            let time = before.elapsed() / 10;
+            press(&mut ui, Page(1));
+            shot(&mut ui, "02-empty");
+            let looks = [
+                ("秋日出游", ["beanie", "round-glasses", "bow", "striped-shirt", "backpack", "sneakers"]),
+                ("雨天散步", ["cap", "", "", "overalls", "", "rain-boots"]),
+                ("晚宴", ["top-hat", "sunglasses", "", "", "cape", "ankle-boots"]),
+            ];
+            for (name, ids) in looks {
+                for (slot, id) in ["head", "eyes", "neck", "body", "back", "feet"].into_iter().zip(ids) {
+                    let slot = Slot::ALL.into_iter().find(|s| s.key() == slot).unwrap();
+                    ui.apply(Wear(slot, if id.is_empty() { None } else { garment(id) }), 0.);
+                }
+                ui.apply(ConfirmSave(label(name)), 0.);
+            }
+            ui.apply(Load(0), 0.);
+            let before = std::time::Instant::now();
+            ui.frame(0.6);
+            std::fs::write(
+                dir.join(format!("time-{z}.txt")),
+                format!("preview {time:.2?}, page {:.2?}", before.elapsed()),
+            )
+            .unwrap();
+            for (i, slot) in Slot::ALL.into_iter().enumerate() {
+                press(&mut ui, Tab(i));
+                shot(&mut ui, &format!("03-{}", slot.key()));
+            }
+            press(&mut ui, Tab(0));
+            press(&mut ui, Color(Slot::Head, 0, 0xfbfaf5));
+            shot(&mut ui, "04-recolored");
+            press(&mut ui, Palette(Slot::Head, 1));
+            ui.input(800, 394, true);
+            ui.release();
+            shot(&mut ui, "05-picker");
+            press(&mut ui, Cancel);
+            shot(&mut ui, "06-custom");
+            press(&mut ui, Save);
+            shot(&mut ui, "07-save");
+            press(&mut ui, ConfirmSave(label("搭配 1")));
+            shot(&mut ui, "08-bottom");
+            press(&mut ui, Delete(3));
+            shot(&mut ui, "09-delete");
+            press(&mut ui, ConfirmDelete(3));
+            press(&mut ui, Page(2));
+            shot(&mut ui, "10-settings");
+            press(&mut ui, ToyMenu);
+            shot(&mut ui, "13-toys");
+            press(&mut ui, Cancel);
+            ui.wheel(5);
+            ui.frame(0.6);
+            press(&mut ui, ToyMenu);
+            shot(&mut ui, "14-toys-scrolled");
+            press(&mut ui, Cancel);
+            ui.wheel(-5);
+            ui.frame(0.6);
+            let click = |ui: &mut Studio, x, y| {
+                ui.input(x, y, true);
+                ui.release();
+                ui.frame(0.6);
+            };
+            click(&mut ui, 890, 310);
+            assert!(!ui.settings.hide_pointer);
+            click(&mut ui, 890, 356);
+            assert!(ui.settings.show_dot);
+            ui.wheel(10);
+            shot(&mut ui, "11-sound");
+            click(&mut ui, 890, 540);
+            assert!(!ui.settings.sounds);
+            click(&mut ui, 790, 586);
+            assert_eq!(ui.settings.sound_volume, 0.5);
+            click(&mut ui, 890, 540);
+            click(&mut ui, 813, 586);
+            assert_eq!(ui.settings.sound_volume, 1.);
+            let mut ui = studio(z, "frog").unwrap();
+            press(&mut ui, Page(1));
+            shot(&mut ui, "12-picture");
+        }
+    }
+}

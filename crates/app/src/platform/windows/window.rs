@@ -27,6 +27,7 @@ pub struct Inbox {
     pub settings_changed: bool,
     pub quit: bool,
     pub menu: bool,
+    pub studio: bool,
     pub restart: bool,
 }
 
@@ -93,7 +94,7 @@ impl Overlay {
             let hwnd = CreateWindowExW(
                 style,
                 name,
-                w!("Cat Cursor"),
+                &windows::core::HSTRING::from(crate::studio::NAME),
                 WS_POPUP,
                 0,
                 0,
@@ -147,7 +148,8 @@ impl Drop for Overlay {
 
 extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        super::tray::CALLBACK if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) => note(|i| i.menu = true),
+        super::tray::CALLBACK if lparam.0 as u32 == WM_LBUTTONDBLCLK => note(|i| i.studio = true),
+        super::tray::CALLBACK if lparam.0 as u32 == WM_RBUTTONUP => note(|i| i.menu = true),
         m if m >= 0xc000 && m == RESTART.get() => note(|i| i.restart = true),
         WM_INPUT => read_mouse(lparam),
         WM_HOTKEY => note(|i| i.toggles += 1),

@@ -26,12 +26,25 @@ pub struct Scene<'a> {
     pub character: &'a Character,
     pub cat: Follower,
     body: Puppet,
+    pub alpha: u8,
     dpi: f64,
 }
 
 impl<'a> Scene<'a> {
     pub fn new(character: &'a Character, seed: u64, settings: &cat_settings::Settings) -> Self {
         let mut cat = Follower::new(character.anchor, seed);
+        Self::configure(&mut cat, settings);
+        let mut body = Puppet::new(character);
+        if let Some(value) = settings.outfits.get(&character.id) {
+            if let Ok(outfit) = Outfit::parse(&character.id, value.to_string().as_bytes()) {
+                body.wear(&outfit, Wardrobe::builtin());
+            }
+        }
+        body.snap(&cat.state);
+        Self { character, cat, body, dpi: 1., alpha: (settings.opacity * 255.).round() as u8 }
+    }
+
+    fn configure(cat: &mut Follower, settings: &cat_settings::Settings) {
         cat.size = settings.size / 100.;
         cat.allow_sleep = settings.naps;
         cat.keyboard_interact = settings.keyboard_interact;
@@ -44,25 +57,18 @@ impl<'a> Scene<'a> {
             Setting::Feather => Plaything::Feather,
             Setting::Fish => Plaything::Fish,
         };
-        let mut body = Puppet::new(character);
-        if let Some(value) = settings.outfits.get(&character.id) {
-            if let Ok(outfit) = Outfit::parse(&character.id, value.to_string().as_bytes()) {
-                body.wear(&outfit, Wardrobe::builtin());
-            }
+        cat.sleep_wait = settings.sleep_wait;
+        cat.fall_wait = settings.fall_wait;
+        cat.chase_limit = settings.chase_limit;
+        cat.bat_cursor = settings.bat_cursor;
+    }
+    pub fn apply(&mut self, settings: &cat_settings::Settings, clothes: bool) {
+        Self::configure(&mut self.cat, settings);
+        self.alpha = (settings.opacity * 255.).round() as u8;
+        if clothes {
+            self.body.wear(&crate::studio::outfit(settings, self.character), Wardrobe::builtin());
         }
-        body.snap(&cat.state);
-        let mut scene = Self { character, cat, body, dpi: 1. };
-        scene.apply_motion(settings);
-        scene
     }
-
-    pub fn apply_motion(&mut self, s: &cat_settings::Settings) {
-        self.cat.sleep_wait = s.sleep_wait;
-        self.cat.fall_wait = s.fall_wait;
-        self.cat.chase_limit = s.chase_limit;
-        self.cat.bat_cursor = s.bat_cursor;
-    }
-
     pub fn dress(&mut self, settings: &mut cat_settings::Settings, seed: Option<u64>) {
         if matches!(self.body, Puppet::Picture(..)) {
             return;
