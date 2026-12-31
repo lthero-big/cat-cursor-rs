@@ -299,7 +299,7 @@ fn check(display: &str, own: &[[u8; 4]]) {
     pump(Duration::from_millis(700));
     let cat = overlay().unwrap();
     let r = rect(cat);
-    assert!(r.left < at.x && at.x < r.right && r.top < at.y && at.y < r.bottom, "猫没有跟到指针旁：{r:?}");
+    assert!(near_feet(cat, at), "猫没有跟到指针旁：{r:?}");
     Shot::take(cat, &format!("{display}-follow")).assert_cat("跟随后");
 
     // 不挡点击、不抢焦点、不进任务栏
@@ -413,14 +413,21 @@ fn assert_running(child: &mut Child) {
     assert!(!unsafe { IsHungAppWindow(cat) }.as_bool(), "小猫被系统判定为无响应");
 }
 
+/// 小猫的脚底是不是在 `at` 旁边。窗口比小猫大很多，只看窗口范围不够。
+fn near_feet(cat: HWND, at: POINT) -> bool {
+    let r = rect(cat);
+    // 与 `cat_core::CANVAS`、`ORIGIN` 的比例一致
+    let feet = POINT { x: (r.left + r.right) / 2, y: r.top + (r.bottom - r.top) * 162 / 220 };
+    (feet.x - at.x).abs() < 80 && (feet.y - at.y).abs() < 80
+}
+
 /// 移动光标，小猫应跟过来，说明它还在正常运行。
 fn assert_follows(child: &mut Child) {
     for at in [POINT { x: 250, y: 300 }, POINT { x: 700, y: 500 }] {
         unsafe { SetCursorPos(at.x, at.y) }.unwrap();
         wait_for("小猫跟到光标旁", 15, || {
             assert_running(child);
-            let r = rect(overlay().unwrap());
-            r.left < at.x && at.x < r.right && r.top < at.y && at.y < r.bottom
+            near_feet(overlay().unwrap(), at)
         });
     }
 }
@@ -805,7 +812,10 @@ fn survives_faults(own: &[[u8; 4]]) {
     });
     pump(Duration::from_millis(500));
     assert_eq!(log_of(&child).matches("显示失败").count(), 4, "{}", log_of(&child));
+    let start = Instant::now();
     assert_follows(&mut child);
+    wait_for("重建后画面上有小猫", 30, || Shot::take(overlay().unwrap(), "display-recovered").dark() > 0);
+    println!("重建后等了 {:?} 才看到猫", start.elapsed());
     pump(Duration::from_millis(700));
     Shot::take(overlay().unwrap(), "display-recovered").assert_cat("重建显示后");
     quit(child, own, "重建显示后退出");
