@@ -1,0 +1,274 @@
+//! Windows 系统层：主循环，以及启动、退出和互相接替。
+mod guard;
+mod pointer;
+mod present;
+mod window;
+
+use crate::follow::{Follower, Mouse};
+use crate::options::{Command, Display, Options};
+use crate::render::canvas_size;
+use crate::scene;
+use present::Presenter;
+use std::error::Error;
+use std::io::Write;
+use std::time::{Duration, Instant};
+use window::{Overlay, INBOX};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, POINT, WAIT_ABANDONED, WAIT_OBJECT_0,
+};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, ReleaseMutex, ResetEvent, SetEvent, WaitForSingleObject,
+    EVENT_MODIFY_STATE,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetCursorPos, GetSystemMetrics, MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW,
+    TranslateMessage, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+    SM_SWAPBUTTON, WM_QUIT,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const MUTEX: PCWSTR = w!("Local\\CatCursorRs.App");
+const QUIT: PCWSTR = w!("Local\\CatCursorRs.Quit");
+/// 等旧程序退出的最长时间（毫秒）。
+const TAKEOVER_MS: u32 = 5000;
+
+pub fn run(command: Command) -> Result<()> {
+    match command {
+        Command::Run(options) => start(options),
+        Command::Quit => quit_running(),
+        Command::Restore => {
+            let quit = quit_running();
+            pointer::reload()?;
+            quit
+        }
+        Command::LaunchGuard(pid) => guard::launch(pid),
+        Command::Guard(pid) => guard::run(pid),
+    }
+}
+
+/// 写日志并弹窗。设置 `CAT_CURSOR_QUIET` 时不弹窗，供自动测试使用。
+pub fn report(message: &str) {
+    log(message);
+    if std::env::var_os("CAT_CURSOR_QUIET").is_none() {
+        unsafe { MessageBoxW(None, &HSTRING::from(message), w!("Cat Cursor"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND) };
+    }
+}
+
+/// 日志只记录启动信息和错误，不记录任何鼠标活动。
+fn log(message: &str) {
+    let path = std::env::temp_dir().join("cat-cursor.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "[{}] {message}", std::process::id());
+    }
+}
+
+/// 自动关闭的系统句柄。
+struct Handle(HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// “正在运行”的标记。进程结束时系统会自动释放，所以强制结束后不会残留。
+struct Running(Handle);
+impl Running {
+    /// 在 `wait_ms` 内取得标记；仍有其他程序在运行时返回 `None`。
+    fn claim(wait_ms: u32) -> Result<Option<Self>> {
+        let mutex = Handle(unsafe { CreateMutexW(None, false, MUTEX) }?);
+        let got = unsafe { WaitForSingleObject(mutex.0, wait_ms) };
+        Ok((got == WAIT_OBJECT_0 || got == WAIT_ABANDONED).then_some(Self(mutex)))
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = unsafe { ReleaseMutex(self.0 .0) };
+    }
+}
+
+fn quit_running() -> Result<()> {
+    // 事件不存在，说明没有程序在运行。
+    if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, QUIT) } {
+        let event = Handle(event);
+        unsafe { SetEvent(event.0) }?;
+        Running::claim(TAKEOVER_MS)?.ok_or("正在运行的程序没有响应，请在任务管理器中结束它")?;
+    }
+    Ok(())
+}
+
+fn start(options: Options) -> Result<()> {
+    let quit = Handle(unsafe { CreateEventW(None, false, false, QUIT) }?);
+    // 已有一个在运行：请它退出，由新的接替，这样切换显示方式时不用先手动关闭。
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe { SetEvent(quit.0) }?;
+    }
+    let _running = Running::claim(TAKEOVER_MS)?.ok_or("另一个 Cat Cursor 没有响应，请在任务管理器中结束它")?;
+    unsafe { ResetEvent(quit.0) }?;
+
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        pointer::restore();
+        log(&info.to_string());
+        default_hook(info);
+    }));
+    let _restore = pointer::RestoreOnDrop;
+    // 没有守护进程就不替换指针，否则程序被强制结束后箭头无法恢复。
+    let guarded = guard::start();
+    if let Err(e) = &guarded {
+        log(&format!("守护进程启动失败，本次不替换系统箭头：{e}"));
+    }
+    follow_mouse(options, &quit, guarded.is_ok())
+}
+
+fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Result<()> {
+    let mut at = cursor().unwrap_or_default();
+    let mut scale = scale_at(at);
+    let overlay = Overlay::new(options.display, canvas_size(scale))?;
+    if let Err(e) = overlay.listen() {
+        log(&format!("点击和滚轮监听失败：{e}"));
+    }
+    if let Err(e) = overlay.register_hotkey() {
+        log(&format!("快捷键 Ctrl+Alt+Shift+C 注册失败，可能已被其他程序占用：{e}"));
+    }
+    let collar = match options.display {
+        Display::Wgpu => scene::COLLAR_WGPU,
+        Display::Layered => scene::COLLAR_LAYERED,
+    };
+    let mut cat = Follower::new(at.x.into(), at.y.into(), scale, options.follow, options.follow_dragging);
+
+    // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
+    let mut presenter = Presenter::new(options.display, &overlay, canvas_size(scale))?;
+    presenter.show(&overlay, place(&cat, scale), &scene::build(&cat, collar), scale)?;
+    overlay.show(true);
+    log(&format!("已启动：{:?}，{}，跟随 {}/{}", options.display, presenter.gpu_name(), options.follow, options.follow_dragging));
+
+    let mut enabled = true;
+    let mut dot: Option<f64> = None; // 圆点当前的缩放比例
+    let mut dot_checked = Instant::now();
+    let mut raised = Instant::now();
+    let mut before = Instant::now();
+    let mut failures = 0;
+    loop {
+        // 必须用 MsgWaitForMultipleObjectsEx 查看队列。只调用 PeekMessage 时，鼠标静止约 5 秒后
+        // 窗口会被系统当作无响应，猫身后出现黑框（上游 PR #88）。
+        let wait = if !enabled { 500 } else if cat.resting() { 33 } else { 0 };
+        if unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) } == WAIT_OBJECT_0 {
+            return Ok(());
+        }
+        let mut msg = MSG::default();
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
+                return Ok(());
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let news = INBOX.take();
+        if news.quit {
+            return Ok(());
+        }
+        // 权限提示等安全界面上读不到位置，保持原处。
+        at = cursor().unwrap_or(at);
+
+        if news.toggles % 2 == 1 {
+            enabled = !enabled;
+            overlay.show(enabled);
+            if enabled {
+                cat.jump(at.x.into(), at.y.into(), scale);
+            } else {
+                pointer::restore();
+                dot = None;
+            }
+        }
+        let now = Instant::now();
+        // 等待和卡顿后不让动画跳一大步。
+        let dt = (now - before).as_secs_f64().clamp(0.0005, 0.05);
+        before = now;
+        if !enabled {
+            continue;
+        }
+
+        // 切换主题时系统会重新加载指针，所以收到通知就补换，另外每 2 秒补一次。
+        let dot_scale = scale_at(at);
+        let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
+        if replace_pointer && (dot != Some(dot_scale) || stale) {
+            if let Err(e) = pointer::replace(dot_scale) {
+                log(&format!("替换系统箭头失败：{e}"));
+            }
+            dot = Some(dot_scale);
+            dot_checked = now;
+        }
+        // 其他置顶窗口（例如任务栏）可能会盖住猫。
+        if raised.elapsed() > Duration::from_millis(200) {
+            overlay.raise();
+            raised = now;
+        }
+
+        // 原始输入报告的是物理按键，左右互换时要换回来。
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        let mut clicks = news.clicks;
+        if swapped {
+            clicks.swap(0, 1);
+        }
+        let primary = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+        let mouse = Mouse {
+            x: at.x.into(),
+            y: at.y.into(),
+            left_held: unsafe { GetAsyncKeyState(primary.0.into()) } < 0,
+            clicks,
+            scroll: news.scroll,
+        };
+        cat.step(dt, &mouse, scale);
+        // 大小跟随猫所在的屏幕，圆点跟随指针所在的屏幕。
+        scale = scale_at(POINT { x: cat.x.round() as i32, y: cat.y.round() as i32 });
+
+        match presenter.show(&overlay, place(&cat, scale), &scene::build(&cat, collar), scale) {
+            Ok(()) => failures = 0,
+            Err(e) => {
+                // 显卡驱动更新或崩溃：重建一次，连续失败才放弃。
+                failures += 1;
+                log(&format!("显示失败（第 {failures} 次）：{e}"));
+                if failures > 3 {
+                    return Err(format!("显示失败，程序已停止：{e}").into());
+                }
+                drop(presenter);
+                presenter = Presenter::new(options.display, &overlay, canvas_size(scale))?;
+            }
+        }
+        // 与桌面合成器同步。合成器不可用时改为短暂等待，避免占满处理器。
+        if unsafe { DwmFlush() }.is_err() {
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+}
+
+/// 窗口左上角的位置。
+fn place(cat: &Follower, scale: f64) -> POINT {
+    POINT {
+        x: (cat.x - scene::FEET.0 * scale).round() as i32,
+        y: (cat.y - scene::FEET.1 * scale).round() as i32,
+    }
+}
+
+fn cursor() -> Option<POINT> {
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.ok().map(|()| at)
+}
+
+/// 某个位置所在屏幕的缩放比例，1.0 即 100%。
+fn scale_at(at: POINT) -> f64 {
+    let (mut x, mut y) = (0, 0);
+    let monitor = unsafe { MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST) };
+    match unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } {
+        Ok(()) if x > 0 => f64::from(x) / 96.0,
+        _ => 1.0,
+    }
+}
