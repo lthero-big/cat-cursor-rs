@@ -27,7 +27,15 @@ pub use crate::studio::LIMITS;
 pub const STUDIO: usize = SPEED + LIMITS.len();
 pub const UPDATE: usize = STUDIO + 1;
 pub const AUTO_UPDATE: usize = STUDIO + 2;
-pub const FIRST: usize = STUDIO + 3;
+pub const IDLE_MOVES: usize = STUDIO + 3;
+pub const FIRST: usize = STUDIO + 4;
+
+// 防止托盘命令编号落进区间匹配（BAT..STUDIO 或 FIRST..）导致误触发或闪退。
+const _: () = {
+    assert!(IDLE_MOVES >= STUDIO);
+    assert!(IDLE_MOVES < FIRST);
+    assert!(AUTO_UPDATE < IDLE_MOVES);
+};
 
 pub struct Tray {
     data: NOTIFYICONDATAW,
@@ -119,6 +127,7 @@ impl Tray {
             item(root.0, AUDIO, "音效", settings.sounds)?;
             item(root.0, KEYBOARD, "键盘互动", settings.keyboard_interact)?;
             item(root.0, BAT, "闲时扒拉光标", settings.bat_cursor)?;
+            item(root.0, IDLE_MOVES, "闲置小动作", settings.idle_moves)?;
             for (base, label, value) in
                 [(SLEEP, "睡醒后多久追光标", settings.sleep_wait), (FALL, "晕倒醒来后多久追光标", settings.fall_wait)]
             {

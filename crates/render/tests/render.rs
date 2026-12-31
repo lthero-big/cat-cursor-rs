@@ -304,16 +304,24 @@ fn bat_cursor_fits_canvas_with_shoes() {
 
 #[test]
 fn idle_moves_stay_whole_and_in_bounds() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let outfits = full_outfits();
+    let mut headphones = Outfit::default();
+    headphones.set(Slot::Ears, Some(Worn::new("headphones")));
+    let mut earbuds = Outfit::default();
+    earbuds.set(Slot::Ears, Some(Worn::new("earbuds")));
     let samples = [(0.22, -2.35), (0.38, -0.8), (0.55, 0.0), (0.63, PI / 2.0), (0.82, -1.57)];
     for c in builtins() {
         let skin = gpu.load(&c).unwrap();
         let mut puppet = cat_core::Puppet::new(&c);
-        // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机等）
+        // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机）
         let check_all_outfits = matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster");
         let variants: Vec<Option<&Outfit>> = if check_all_outfits {
-            std::iter::once(None).chain(outfits.iter().map(Some)).collect()
+            std::iter::once(None)
+                .chain(outfits.iter().map(Some))
+                .chain([Some(&headphones), Some(&earbuds)])
+                .collect()
         } else {
             vec![None, Some(&outfits[0])]
         };

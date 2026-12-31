@@ -420,35 +420,81 @@ fn chasing_the_ball_is_smooth() {
 fn idle_moves_enter_finish_and_yield() {
     for c in builtins() {
         for m in IdleMove::ALL {
-            // 覆盖完整自然结束、以及中途被奔跑/拍爪/打字/进食/玩耍打断，四足与图片角色均无硬切。
-            for (cut, next) in [
-                (1.0, Act::Idle),
-                (1.15, Act::Idle),
-                (0.5, Act::Run),
-                (0.58, Act::BothPaws),
-                (0.33, Act::Type),
-                (0.42, Act::Eat),
-                (0.67, Act::Play),
-            ] {
-                let mut s = State::default();
-                let mut body = Puppet::new(&c);
-                body.snap(&s);
-                let mut rng = Rng::new(1);
-                let end = (cut * m.duration() * 60.0).round() as usize;
-                let name = format!("{} {m:?} cut={cut} to {next:?}", c.id);
-                for n in 0..end + 36 {
-                    let before = s.clone();
-                    let drawing = body.draw(&s);
-                    if n == 0 {
-                        s.idle_move = Some(m);
+            // 覆盖站立/坐姿进入、完整自然结束、以及中途被奔跑/拍爪/打字/进食/玩耍/坐下打断，四足与图片角色均无硬切。
+            for start_act in [Act::Idle, Act::Sit] {
+                for (cut, next) in [
+                    (1.0, Act::Idle),
+                    (1.15, Act::Sit),
+                    (0.5, Act::Run),
+                    (0.58, Act::BothPaws),
+                    (0.33, Act::Type),
+                    (0.42, Act::Eat),
+                    (0.67, Act::Play),
+                ] {
+                    let mut s = State::still(start_act, 1.0, -2.3, 1.6);
+                    let mut body = Puppet::new(&c);
+                    body.snap(&s);
+                    let mut rng = Rng::new(1);
+                    let end = (cut * m.duration() * 60.0).round() as usize;
+                    let name = format!("{} {start_act:?}->{m:?} cut={cut} to {next:?}", c.id);
+                    for n in 0..end + 36 {
+                        let before = s.clone();
+                        let drawing = body.draw(&s);
+                        if n == 0 {
+                            s.play(Act::Idle, true);
+                            s.idle_move = Some(m);
+                        }
+                        if n == end {
+                            s.play(next, true);
+                            assert_eq!(s.idle_move, None);
+                        }
+                        s.step(DT as f32, &mut rng);
+                        body.tick(&s, DT as f32);
+                        compare(&before, drawing, &s, body.draw(&s), &name, n);
                     }
-                    if n == end {
-                        s.play(next, true);
-                        assert_eq!(s.idle_move, None);
-                    }
-                    s.step(DT as f32, &mut rng);
-                    body.tick(&s, DT as f32);
-                    compare(&before, drawing, &s, body.draw(&s), &name, n);
+                }
+            }
+        }
+    }
+
+    // 真实 Follower 调度下（随机闲置 + 睡醒/晕倒等待 + 移动/点击/打字打断），四足和图片角色均无硬切。
+    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "frog")) {
+        let mut cat = Follower::new(c.anchor, 7);
+        cat.size = 0.72;
+        cat.idle_moves = true;
+        cat.keyboard_interact = true;
+        cat.sleep_wait = 3.5;
+        cat.fall_wait = 3.5;
+        cat.jump(p2(500.0, 500.0));
+        let mut body = Puppet::new(c);
+        body.snap(&cat.state);
+        let at = |x: f64, y: f64| MouseSample { p: p2(x, y), ..Default::default() };
+        let mut saw_idle_move = false;
+        for n in 0..1800 {
+            let input = match n {
+                720 => at(760.0, 520.0),
+                721..780 => at(760.0, 520.0),
+                1200 => MouseSample { left: true, left_clicks: 1, ..at(760.0, 520.0) },
+                1450..1500 => MouseSample { typed: n % 5 == 0, ..at(760.0, 520.0) },
+                _ if n < 720 => at(500.0, 500.0),
+                _ => at(760.0, 520.0),
+            };
+            check(&mut cat, &mut body, input, &format!("follower-idle-{}", c.id), n);
+            saw_idle_move |= cat.state.idle_move.is_some();
+        }
+        assert!(saw_idle_move, "{} 应触发至少一次闲置小动作", c.id);
+
+        // 睡醒与晕倒后用闲置小动作填充等待时间，直到追上光标。
+        for from in [Act::Sleep, Act::Fall] {
+            for round in 0..6 {
+                let to = if round % 2 == 0 { p2(900.0, 500.0) } else { p2(100.0, 200.0) };
+                cat.state.play(from, true);
+                cat.state.t = 2.59;
+                for _ in 0..60 {
+                    body.tick(&cat.state, DT as f32);
+                }
+                for n in 0..540 {
+                    check(&mut cat, &mut body, at(to.x, to.y), &format!("wake-idle-{}", c.id), n);
                 }
             }
         }

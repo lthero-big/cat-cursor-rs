@@ -61,6 +61,7 @@ impl<'a> Scene<'a> {
         cat.fall_wait = settings.fall_wait;
         cat.chase_limit = settings.chase_limit;
         cat.bat_cursor = settings.bat_cursor;
+        cat.idle_moves = settings.idle_moves;
     }
     pub fn apply(&mut self, settings: &cat_settings::Settings, clothes: bool) {
         Self::configure(&mut self.cat, settings);
@@ -420,6 +421,18 @@ mod tests {
             let scene = Scene::new(&c, 1, &settings);
             assert_eq!(scene.cat.toy, Plaything::Fish);
         }
+    }
+
+    #[test]
+    fn idle_moves_default_on_and_respect_toggle() {
+        let all = cat_core::builtins();
+        let mut settings = cat_settings::Settings::default();
+        assert!(settings.idle_moves);
+        let mut scene = Scene::new(&all[0], 1, &settings);
+        assert!(scene.cat.idle_moves);
+        settings.idle_moves = false;
+        scene.apply(&settings, false);
+        assert!(!scene.cat.idle_moves);
     }
     #[test]
     fn keyboard_setting_defaults_off_and_drives_rendering() {

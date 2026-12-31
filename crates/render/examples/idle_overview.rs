@@ -21,14 +21,28 @@ fn main() {
     let gpu = Offscreen::new().unwrap();
     let all = builtins();
     let mut outfit = Outfit::default();
-    for (slot, id) in Slot::ALL.into_iter().zip(["beanie", "round-glasses", "bow", "sweater", "backpack", "sneakers"]) {
+    for (slot, id) in [
+        (Slot::Head, "beanie"),
+        (Slot::Eyes, "round-glasses"),
+        (Slot::Ears, "earbuds"),
+        (Slot::Neck, "bow"),
+        (Slot::Body, "sweater"),
+        (Slot::Back, "backpack"),
+        (Slot::Feet, "sneakers"),
+    ] {
         outfit.set(slot, Some(Worn::new(id)));
     }
-    // 狐狸额外穿披风 + 礼帽 + 雨靴，覆盖拖尾背饰、高帽和长靴的穿模检查。
+    // 狐狸额外穿披风 + 礼帽 + 头戴式耳机 + 雨靴，覆盖拖尾背饰、高帽、耳机和长靴的穿模检查。
     let mut cape_outfit = Outfit::default();
-    for (slot, id) in
-        Slot::ALL.into_iter().zip(["top-hat", "sunglasses", "scarf", "striped-shirt", "cape", "rain-boots"])
-    {
+    for (slot, id) in [
+        (Slot::Head, "top-hat"),
+        (Slot::Eyes, "sunglasses"),
+        (Slot::Ears, "headphones"),
+        (Slot::Neck, "scarf"),
+        (Slot::Body, "striped-shirt"),
+        (Slot::Back, "cape"),
+        (Slot::Feet, "rain-boots"),
+    ] {
         cape_outfit.set(slot, Some(Worn::new(id)));
     }
 
