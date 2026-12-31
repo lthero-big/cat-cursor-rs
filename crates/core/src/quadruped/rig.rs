@@ -369,7 +369,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
         Tail::Long { .. } => 0.0,
         Tail::Puff { size, .. } => 0.70 * (7.0 * size / hip_r).min(0.55),
     };
-    let butt_z = ((-axis.z * 0.65).max(-0.10) - 0.17 - puff_drop).clamp(-0.60, 0.45);
+    let butt_z = ((-axis.z * 0.25).clamp(-0.08, 0.08) - 0.18 - puff_drop).clamp(-0.60, 0.10);
     let butt_x = -(1.0 - butt_z * butt_z).max(0.01).sqrt();
     let butt_local = v3(butt_x, 0.0, butt_z).unit();
     let butt_arm = (3.1 / hip_r).clamp(0.15, 0.24);
