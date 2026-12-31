@@ -2,7 +2,7 @@
 //! 每帧做的事也不能悄悄变多。
 use cat_core::{builtins, Act, Character, Drawing, IdleMove, Look, Outfit, Puppet, Slot, State, Toy, Wardrobe, Worn};
 use cat_effects::{render_toy, Canvas, EffectInput, EffectKind, FontSet, RenderTarget, ToyInput, ToyKind};
-use cat_render::{Layer, Layers, Offscreen};
+use cat_render::{Layer, Layers};
 
 mod common;
 use common::one_at_a_time;
@@ -31,7 +31,7 @@ fn posed(c: &Character, outfit: &Outfit, state: &State) -> Drawing {
 /// 每个动作换一个角色、搭配、朝向和缩放，合起来覆盖所有动作 × 多套搭配。
 #[test]
 fn shortcuts_do_not_change_a_single_pixel() {
-    let _gpu = one_at_a_time();
+    let mut lock = one_at_a_time();
     let animals = animals();
     let states: Vec<State> = Act::ALL
         .into_iter()
@@ -47,7 +47,7 @@ fn shortcuts_do_not_change_a_single_pixel() {
             })
         }))
         .collect();
-    let (fast, slow) = (Offscreen::new().unwrap(), Offscreen::with_culling(false).unwrap());
+    let (fast, slow) = lock.pair();
     for (i, state) in states.iter().enumerate() {
         let outfits = [
             Outfit::default(),
@@ -69,8 +69,8 @@ fn shortcuts_do_not_change_a_single_pixel() {
 /// 图片角色也只画贴纸和影子所在的范围，画面不变。
 #[test]
 fn picture_characters_skip_the_empty_part() {
-    let _gpu = one_at_a_time();
-    let (fast, slow) = (Offscreen::new().unwrap(), Offscreen::with_culling(false).unwrap());
+    let mut lock = one_at_a_time();
+    let (fast, slow) = lock.pair();
     let mut png = Vec::new();
     let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([90, 180, 95, 255]));
     image::DynamicImage::ImageRgba8(img)
@@ -109,8 +109,8 @@ fn picture_characters_skip_the_empty_part() {
 /// 防止变慢：画角色的面积和骨头数量。上限略高于现值，超过时先确认是否必要，再改这里。
 #[test]
 fn characters_stay_within_budget() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     let whole = 240.0 * 220.0;
     let (mut bones, mut dressed_bones, mut areas) = (0, 0, Vec::new());
     for c in animals() {
@@ -154,8 +154,8 @@ fn characters_stay_within_budget() {
 /// 玩具和特效与角色一起提交一次，只上传有内容的区域；重复使用贴图。
 #[test]
 fn small_pictures_share_one_submit_and_upload_only_what_is_visible() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     let cat = &builtins()[0];
     let skin = gpu.load(cat).unwrap();
     let drawing = posed(cat, &Outfit::default(), &State::still(Act::LeftPaw, 0.2, -0.8, 1.6));

@@ -108,40 +108,38 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
             let husky = i32(u.p1.x) == HUSKY;
             let blaze = u.p3.z > 0.5;
             if part == BODY { m = ramp(-0.04, 0.18, -dorsal); }
-            else if part == NECK {
-                m = ramp(-0.05, 0.20, -dorsal + 0.18);
-                if blaze { m = max(m, ramp(0.08, 0.26, 1.0 - abs(t - 0.50) * 1.6)); }
-            } else if part == PAW { m = 1.0; }
-            else if part == FORELOW || part == HINDLOW { m = ramp(0.24, 0.60, t); }
-            else if (part == FORELEG || part == HINDLEG) && husky != blaze { m = ramp(0.36, 0.78, t); }
-            else if part == TAIL { m = select(ramp(-0.05, 0.26, -dorsal), ramp(0.68, 0.78, t), husky && blaze); }
-            else if part == MUZZLE { m = select(1.0, ramp(-0.1, 0.2, -dorsal + 0.35), husky && blaze); }
-            else if on_face && f > 0 {
-                if husky && !blaze {
-                    let al = abs(l);
-                    let c0 = max(1.0 - l * l * 14.0, 0.0);
-                    let c1 = max(1.0 - (al - 0.38) * (al - 0.38) * 15.0, 0.0);
-                    let e = max(al - 0.60, 0.0);
-                    m = ramp(0.05, -0.05, up - (0.26 - 0.21 * c0 * c0 + 0.17 * c1 * c1 - 0.55 * e * (e + 0.25)));
-                } else {
-                    let cheek = ramp(0.0, 0.08, select(0.56, 0.48, husky) - length(vec2f(l * select(0.84, 1.0, husky), up + 0.46)));
-                    let top = select(
-                        1.0 - ramp(0.085, 0.135, length(vec2f((abs(l) - 0.32) * 0.9, (up - 0.34) * 1.25))),
-                        ramp(0.0, 0.04, 0.125 - abs(l) - max(0.0, up) * 0.08) * step(up, 0.74) * step(-0.5, up),
-                        blaze,
-                    );
-                    m = max(cheek, top);
-                }
+            if part == NECK {
+                let collar = select(0.0, ramp(0.08, 0.26, 1.0 - abs(t - 0.50) * 1.6), blaze);
+                m = max(ramp(-0.05, 0.20, -dorsal + 0.18), collar);
+            }
+            if part == PAW { m = 1.0; }
+            if part == FORELOW || part == HINDLOW { m = ramp(0.24, 0.60, t); }
+            if (part == FORELEG || part == HINDLEG) && husky != blaze { m = ramp(0.36, 0.78, t); }
+            if part == TAIL { m = select(ramp(-0.05, 0.26, -dorsal), ramp(0.68, 0.78, t), husky && blaze); }
+            if part == MUZZLE { m = select(1.0, ramp(-0.1, 0.2, -dorsal + 0.35), husky && blaze); }
+            if on_face && f > 0 {
+                let al = abs(l);
+                let c0 = max(1.0 - l * l * 14.0, 0.0);
+                let c1 = max(1.0 - (al - 0.38) * (al - 0.38) * 15.0, 0.0);
+                let e = max(al - 0.60, 0.0);
+                let mask_h = ramp(0.05, -0.05, up - (0.26 - 0.21 * c0 * c0 + 0.17 * c1 * c1 - 0.55 * e * (e + 0.25)));
+                let cheek = ramp(0.0, 0.08, select(0.56, 0.48, husky) - length(vec2f(l * select(0.84, 1.0, husky), up + 0.46)));
+                let top = select(
+                    1.0 - ramp(0.085, 0.135, length(vec2f((al - 0.32) * 0.9, (up - 0.34) * 1.25))),
+                    ramp(0.0, 0.04, 0.125 - al - max(0.0, up) * 0.08) * step(up, 0.74) * step(-0.5, up),
+                    blaze,
+                );
+                m = select(max(cheek, top), mask_h, husky && !blaze);
             }
         }
         case MASK: {
             if part == EAR || part == MUZZLE { m = 1.0; }
-            else if on_face && f > 0 { m = 1.0 - ramp(0.24, 0.40, length(vec2f(l * 1.05, up + 0.34))); }
+            if on_face && f > 0 { m = 1.0 - ramp(0.24, 0.40, length(vec2f(l * 1.05, up + 0.34))); }
         }
         case FEATHER: {
             if part == BODY || part == NECK || part == TAIL { m = ramp(-0.2, 0.45, -dorsal + 0.12) * 0.75; }
-            else if part == FORELOW || part == HINDLOW || part == PAW { m = 0.45; }
-            else if part == MUZZLE { m = 0.30; }
+            if part == FORELOW || part == HINDLOW || part == PAW { m = 0.45; }
+            if part == MUZZLE { m = 0.30; }
         }
         default: {}
     }
