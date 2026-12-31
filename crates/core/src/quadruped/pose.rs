@@ -148,6 +148,8 @@ fn spring(a: &mut Pose, v: &mut Pose, goal: &Pose, rate: f32, dt: f32) {
 #[derive(Clone, Debug)]
 pub struct Quadruped {
     pub spec: QuadrupedSpec,
+    base_outline: Rgb,
+    base_outline_width: f32,
     pub pose: Pose,
     motion: Pose,
     starts: u32,
@@ -156,7 +158,21 @@ pub struct Quadruped {
 
 impl Quadruped {
     pub fn new(spec: QuadrupedSpec) -> Self {
-        Quadruped { spec, pose: REST, motion: Pose::default(), starts: 0, worn: Dressed::default() }
+        let base_outline = spec.outline;
+        let base_outline_width = spec.outline_width;
+        Quadruped {
+            spec,
+            base_outline,
+            base_outline_width,
+            pose: REST,
+            motion: Pose::default(),
+            starts: 0,
+            worn: Dressed::default(),
+        }
+    }
+    pub fn set_outline(&mut self, width_scale: f32, color: Option<Rgb>) {
+        self.spec.outline_width = self.base_outline_width * width_scale.clamp(0.0, 2.0);
+        self.spec.outline = color.unwrap_or(self.base_outline);
     }
     pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
         self.worn = Dressed::new(on);

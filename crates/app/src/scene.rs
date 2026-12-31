@@ -40,6 +40,7 @@ impl<'a> Scene<'a> {
                 body.wear(&outfit, Wardrobe::builtin());
             }
         }
+        body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         body.snap(&cat.state);
         Self { character, cat, body, dpi: 1., alpha: (settings.opacity * 255.).round() as u8 }
     }
@@ -66,6 +67,7 @@ impl<'a> Scene<'a> {
     pub fn apply(&mut self, settings: &cat_settings::Settings, clothes: bool) {
         Self::configure(&mut self.cat, settings);
         self.alpha = (settings.opacity * 255.).round() as u8;
+        self.body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         if clothes {
             self.body.wear(&crate::studio::outfit(settings, self.character), Wardrobe::builtin());
         }

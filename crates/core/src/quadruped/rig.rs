@@ -77,6 +77,8 @@ pub struct Uniforms {
     pub p3: [f32; 4],
     /// 鼻头的宽、高、下移。
     pub p4: [f32; 4],
+    /// 屁股小「x」在视图空间的朝向；w 为半臂长（以臀部半径为 1），0 表示不画。
+    pub butt: [f32; 4],
     /// 衣服的染色，按部位编号排列；后 7 个是鞋子的，盖在衣服上面。
     pub paint: [Paint; 14],
 }
@@ -362,6 +364,15 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     let line = coat.fur.map(|x| if lum < 0.25 { x + (1.0 - x) * 0.26 } else { x * 0.72 });
     let nose = spec.nose.as_ref();
     let spinner = if state.act == Act::Loading { frac(time * 1.1) } else { -1.0 };
+    // 屁股上的小「x」：跟躯干一起走；坐下时限制向下俯仰避免埋进地面，短圆尾角色按尾球大小略微下移。
+    let puff_drop = match spec.tail {
+        Tail::Long { .. } => 0.0,
+        Tail::Puff { size, .. } => 0.34 * size.min(1.2),
+    };
+    let butt_z = ((-axis.z).max(-0.18) - 0.16 - puff_drop).clamp(-0.62, 0.55);
+    let butt_x = -(1.0 - butt_z * butt_z).max(0.01).sqrt();
+    let butt_local = v3(butt_x, 0.0, butt_z).unit();
+    let butt_arm = (2.75 / hip_r).clamp(0.13, 0.21);
     let uniforms = Uniforms {
         view: [0.0, 0.0, r.prims.len() as f32, time],
         head_c: hc.with(19.0 * hs),
@@ -382,6 +393,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
         p2: [pose.mouth, spinner, spec.eyes.pupil_size, spec.eyes.size],
         p3: [0.17, flag(spec.ears.shape == EarShape::Round), flag(coat.blaze), flag(spec.ears.both_marked)],
         p4: nose.map_or([0.0; 4], |n| [n.width, n.height, n.drop, 0.0]),
+        butt: r.view_dir(butt_local).with(butt_arm),
         paint,
     };
     let tips = [13.0, -13.0].map(|l| r.flat(r.on_head(-4.0, l, 38.0)).y);

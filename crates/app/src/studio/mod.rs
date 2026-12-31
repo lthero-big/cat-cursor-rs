@@ -75,6 +75,8 @@ fn unused(s: &Settings) -> String {
 pub enum Field {
     Size,
     Opacity,
+    OutlineWidth,
+    OutlineColor,
     Volume,
     Hide,
     Dot,
@@ -110,6 +112,8 @@ pub enum Action {
     Wear(Slot, Option<usize>),
     Palette(Slot, usize),
     Color(Slot, usize, u32),
+    OutlineColorPick(Option<u32>),
+    OutlinePalette,
     /// 取色框里的饱和度与明度、色相。
     Shade,
     Hue,
@@ -151,6 +155,10 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Limit(i) => s.chase_limit = LIMITS[i],
         ToyPick(i) => s.toy = Plaything::ALL[i],
         _ if matches!(c.look, Look::Picture(_)) => (),
+        Slide(OutlineWidth) => s.outline_width = (200. * value).round() / 100.,
+        OutlineColorPick(color) if s.outline_width > 0. => {
+            s.outline_color = color.map(|n| format!("{n:06X}"));
+        }
         ConfirmSave(label) => {
             let name: String = label.iter().take_while(|c| **c != '\0').collect();
             let mut v = outfit(s, c).to_json();
@@ -291,6 +299,18 @@ impl Studio {
                     self.popup = Some(a);
                     return None;
                 }
+                OutlinePalette => {
+                    if open != Some(a) {
+                        let c = &self.all[selected(&self.settings, &self.all)];
+                        let base = match &c.look {
+                            Look::Quadruped(q) => wardrobe::hex(q.outline),
+                            Look::Picture(p) => wardrobe::hex(p.outline),
+                        };
+                        self.hsv = wardrobe::to_hsv(self.settings.outline_hex().unwrap_or(base));
+                    }
+                    self.popup = Some(a);
+                    return None;
+                }
                 Save => {
                     self.typing = unused(&self.settings);
                     self.fresh = true;
@@ -328,6 +348,14 @@ impl Studio {
                     (self.hsv[1], self.hsv[2]) = (u as f32, 1. - v as f32)
                 }
                 self.apply(Color(slot, k, wardrobe::from_hsv(self.hsv)), 0.)
+            }
+            (_, Some(OutlinePalette)) => {
+                if a == Hue {
+                    self.hsv[0] = u as f32
+                } else {
+                    (self.hsv[1], self.hsv[2]) = (u as f32, 1. - v as f32)
+                }
+                self.apply(OutlineColorPick(Some(wardrobe::from_hsv(self.hsv))), 0.)
             }
             _ => None,
         }
@@ -389,7 +417,8 @@ impl Studio {
             self.full = true;
         }
         let full = std::mem::take(&mut self.full);
-        self.canvas.animate(&self.all[i], &o, time, full)
+        let outline = (self.settings.outline_width as f32, self.settings.outline_rgb());
+        self.canvas.animate(&self.all[i], &o, outline, time, full)
     }
 }
 
@@ -747,16 +776,16 @@ mod tests {
             press(&mut ui, Cancel);
             ui.wheel(-5);
             ui.frame(0.6);
+            press(&mut ui, Toggle(Hide));
+            assert!(!ui.settings.hide_pointer);
             let click = |ui: &mut Studio, x, y| {
                 ui.input(x, y, true);
                 ui.release();
                 ui.frame(0.6);
             };
-            click(&mut ui, 890, 310);
-            assert!(!ui.settings.hide_pointer);
-            click(&mut ui, 890, 356);
+            click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(10);
+            ui.wheel(12);
             shot(&mut ui, "11-sound");
             click(&mut ui, 890, 540);
             assert!(!ui.settings.sounds);
