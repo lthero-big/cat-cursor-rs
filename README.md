@@ -16,6 +16,7 @@
 | `crates/core` | 共用核心：动作、骨骼、跟随逻辑、角色定义。不依赖任何操作系统 API，可在 Linux 上测试 |
 | `crates/render` | 用 `wgpu` 把角色画到贴图或 PNG 上，不管窗口 |
 | `crates/app` | 程序入口与系统层：透明窗口、指针替换、输入监听、托盘。各系统的代码放在 `src/platform/<系统>/` |
+| `crates/update` | 自动更新：检查、下载、验签、替换和换回旧版，尚未接入程序 |
 
 ## 常用命令
 
@@ -27,6 +28,7 @@ cargo run -p cat-render --bin outfits                     # 输出单件服装�
 
 - [如何添加新角色](docs/add-character.md)
 - [如何添加一件服装](docs/add-outfit.md)
+- [自动更新的接入、打包和测试](docs/update.md)
 - [与上游的关系、差异和未移植的检查](docs/porting.md)
 - [性能：怎么测量，以及防止变慢的检查](docs/performance.md)
 
