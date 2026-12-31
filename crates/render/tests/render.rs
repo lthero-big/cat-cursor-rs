@@ -5,6 +5,9 @@ use cat_effects::{render_keyboard, render_toy, KeyboardInput, RenderTarget, Rgb,
 use cat_render::Offscreen;
 use image::RgbaImage;
 
+mod common;
+use common::one_at_a_time;
+
 fn tile(gpu: &Offscreen, c: &Character, state: &State) -> RgbaImage {
     let skin = gpu.load(c).unwrap();
     gpu.still(c, &skin, state, 1.0).unwrap()
@@ -34,6 +37,7 @@ fn pieces(i: &RgbaImage) -> usize {
 
 #[test]
 fn every_character_and_move_is_whole_and_inside_the_canvas() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     for c in builtins() {
         for act in Act::ALL {
@@ -54,6 +58,7 @@ fn every_character_and_move_is_whole_and_inside_the_canvas() {
 
 #[test]
 fn same_state_gives_the_same_picture() {
+    let _gpu = one_at_a_time();
     let (a, b) = (Offscreen::new().unwrap(), Offscreen::new().unwrap());
     for c in builtins() {
         let s = State::still(Act::Walk, 0.3, -2.3, 1.6);
@@ -63,6 +68,7 @@ fn same_state_gives_the_same_picture() {
 
 #[test]
 fn every_character_and_toy_fits_inside_canvas() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let samples: [(Toy, ToyKind, &[f32]); 4] = [
         (Toy::Yarn, ToyKind::Yarn, &[0.15, 0.55, 3.25, 3.55]),
@@ -89,7 +95,12 @@ fn every_character_and_toy_fits_inside_canvas() {
                         }
                     }
                     if !bad.is_empty() {
-                        issues.push(format!("{what} body border hits={} first={:?} last={:?}", bad.len(), bad[0], bad[bad.len()-1]));
+                        issues.push(format!(
+                            "{what} body border hits={} first={:?} last={:?}",
+                            bad.len(),
+                            bad[0],
+                            bad[bad.len() - 1]
+                        ));
                     }
                     if pieces(&body) != 1 {
                         issues.push(format!("{what} pieces={}", pieces(&body)));
@@ -123,6 +134,7 @@ fn every_character_and_toy_fits_inside_canvas() {
 
 #[test]
 fn a_damaged_picture_is_an_error() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let mut frog = builtins().into_iter().find(|c| c.id == "frog").unwrap();
     let Look::Picture(spec) = &mut frog.look else { unreachable!() };
@@ -147,37 +159,31 @@ fn full_outfits() -> Vec<Outfit> {
 
 #[test]
 fn dressed_animals_are_whole_and_inside_the_canvas() {
+    let _gpu = one_at_a_time();
     let (outfits, all) = (full_outfits(), builtins());
-    let animals: Vec<_> = ["marmalade", "fox", "bunny", "bear", "puppy", "hamster"]
-        .map(|id| all.iter().find(|c| c.id == id).unwrap())
-        .to_vec();
-    std::thread::scope(|scope| {
-        for pair in animals.chunks(2) {
-            let outfits = &outfits;
-            scope.spawn(move || {
-                let gpu = Offscreen::new().unwrap();
-                for (c, outfit) in pair.iter().flat_map(|c| outfits.iter().map(move |o| (c, o))) {
-                    for act in Act::ALL {
-                        for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
-                            let what = format!("{} {act:?} {t} {heading} {outfit:?}", c.id);
-                            let s = State::still(act, t, heading, 1.6);
-                            let (i, _) = gpu.dressed(c, outfit, Wardrobe::builtin(), &s, 1.0).unwrap();
-                            let (w, h) = i.dimensions();
-                            let edge = |x, y| x == 0 || y == 0 || x == w - 1 || y == h - 1;
-                            let cut = i.enumerate_pixels().any(|(x, y, p)| edge(x, y) && p[3] >= 128);
-                            assert!(!cut, "{what}：被画布切掉");
-                            assert_eq!(pieces(&i), 1, "{what}：有东西脱落");
-                        }
-                    }
-                }
-            });
+    let animals =
+        ["marmalade", "fox", "bunny", "bear", "puppy", "hamster"].map(|id| all.iter().find(|c| c.id == id).unwrap());
+    let gpu = Offscreen::new().unwrap();
+    for (c, outfit) in animals.iter().flat_map(|c| outfits.iter().map(move |o| (c, o))) {
+        for act in Act::ALL {
+            for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
+                let what = format!("{} {act:?} {t} {heading} {outfit:?}", c.id);
+                let s = State::still(act, t, heading, 1.6);
+                let (i, _) = gpu.dressed(c, outfit, Wardrobe::builtin(), &s, 1.0).unwrap();
+                let (w, h) = i.dimensions();
+                let edge = |x, y| x == 0 || y == 0 || x == w - 1 || y == h - 1;
+                let cut = i.enumerate_pixels().any(|(x, y, p)| edge(x, y) && p[3] >= 128);
+                assert!(!cut, "{what}：被画布切掉");
+                assert_eq!(pieces(&i), 1, "{what}：有东西脱落");
+            }
         }
-    });
+    }
 }
 
 /// 真正画出来：六个部位各用一种颜色，每种都看得到；改一个部位只影响它自己的像素。
 #[test]
 fn colours_do_not_leak_between_slots() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let cat = &builtins()[0];
     let s = State::still(Act::Walk, 0.3, -2.3, 1.6);
@@ -207,6 +213,7 @@ fn colours_do_not_leak_between_slots() {
 /// 键盘画在角色下层（DST_OVER）时，在左、右、正、背四种朝向下都清晰可见且不越界。
 #[test]
 fn keyboard_visible_under_character_in_all_four_orientations() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let orientations = [
         ("left", PI),

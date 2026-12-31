@@ -58,24 +58,25 @@ pub fn is_keyboard_visible(input: &KeyboardInput) -> bool {
 /// 渲染单帧迷你小键盘到透明背景的预乘 RGBA 图像。
 pub fn render_keyboard(input: &KeyboardInput, target: RenderTarget) -> RgbaImage {
     let (width, height) = target.resolved_dimensions();
+    let Some(mut pixmap) = Pixmap::new(width, height) else {
+        return RgbaImage::transparent(width, height);
+    };
+    paint_keyboard(&mut pixmap, input, target);
+    pixmap_to_rgba(pixmap)
+}
+
+/// 画到已有的透明画布上。
+pub(crate) fn paint_keyboard(pixmap: &mut Pixmap, input: &KeyboardInput, target: RenderTarget) {
+    if !is_keyboard_visible(input) {
+        return;
+    }
     let scale = if target.scale.is_finite() && target.scale > 0.0 {
         target.scale
     } else {
         1.0
     };
-
-    let mut pixmap = match Pixmap::new(width, height) {
-        Some(p) => p,
-        None => return RgbaImage::transparent(width, height),
-    };
-
-    if !is_keyboard_visible(input) {
-        return pixmap_to_rgba(pixmap);
-    }
-
-    let base_tx = canvas_transform(height, scale, target.offset.x, target.offset.y);
-    draw_keyboard(&mut pixmap, input, base_tx);
-    pixmap_to_rgba(pixmap)
+    let base_tx = canvas_transform(pixmap.height(), scale, target.offset.x, target.offset.y);
+    draw_keyboard(pixmap, input, base_tx);
 }
 
 struct Proj {

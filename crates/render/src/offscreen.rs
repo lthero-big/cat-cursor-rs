@@ -1,4 +1,4 @@
-use crate::{Renderer, Skin, View};
+use crate::{Layers, Renderer, Skin, View};
 use cat_core::{Character, Drawing, Outfit, Puppet, State, Wardrobe, CANVAS};
 use image::RgbaImage;
 
@@ -13,6 +13,11 @@ pub struct Offscreen {
 
 impl Offscreen {
     pub fn new() -> Result<Self, String> {
+        Self::with_culling(true)
+    }
+
+    /// `cull` 为 `false` 时不走任何捷径，用来核对画面。见 [`Renderer::with_culling`]。
+    pub fn with_culling(cull: bool) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|e| format!("找不到可用的显卡或软件渲染器（{e}）"))?;
@@ -20,7 +25,7 @@ impl Offscreen {
             .map_err(|e| format!("显卡无法启动（{e}）"))?;
         let info = adapter.get_info();
         Ok(Offscreen {
-            renderer: Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm),
+            renderer: Renderer::with_culling(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, cull),
             device,
             queue,
             adapter: format!("{}（{}）", info.name, info.backend),
@@ -29,6 +34,10 @@ impl Offscreen {
 
     pub fn load(&self, c: &Character) -> Result<Skin, String> {
         self.renderer.load(c)
+    }
+
+    pub fn renderer(&self) -> &Renderer {
+        &self.renderer
     }
 
     /// 画出角色在 `state` 时的静态图，透明背景，大小是整张画布乘以 `scale`。
@@ -54,6 +63,11 @@ impl Offscreen {
     }
 
     pub fn image(&self, drawing: &Drawing, skin: &Skin, scale: f32) -> Result<RgbaImage, String> {
+        self.image_with(drawing, skin, scale, &Layers::default())
+    }
+
+    /// 角色上面再盖上小图。
+    pub fn image_with(&self, drawing: &Drawing, skin: &Skin, scale: f32, layers: &Layers) -> Result<RgbaImage, String> {
         let [w, h] = [CANVAS.0, CANVAS.1].map(|x| (x * scale).round().max(1.0) as u32);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen"),
@@ -67,7 +81,7 @@ impl Offscreen {
             texture_binding_view_dimension: None,
         });
         let view = View { scale, origin: [0.0; 2], height: h };
-        self.renderer.draw(drawing, skin, &texture.create_view(&Default::default()), view);
+        self.renderer.draw_with(drawing, skin, &texture.create_view(&Default::default()), view, layers);
 
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {

@@ -114,6 +114,10 @@ impl<'a> Scene<'a> {
         p2(f64::from(x) / self.dpi, -f64::from(y) / self.dpi)
     }
 
+    pub fn wear(&mut self, outfit: &Outfit) -> Vec<String> {
+        self.body.wear(outfit, Wardrobe::builtin())
+    }
+
     /// Windows 桌面使用物理像素，跟随、拖动与摇晃阈值使用逻辑坐标。
     pub fn cursor(&mut self, x: i32, y: i32, dpi: f64) -> P2 {
         if dpi != self.dpi {

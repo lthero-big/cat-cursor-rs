@@ -8,7 +8,9 @@ mod ball;
 mod desktop;
 mod system;
 mod tray;
-use crate::options::{Command, Options};
+mod usage;
+use crate::options::{Command, Options, Perf};
+use crate::perf::{self, Phase};
 use crate::render::canvas_size;
 use crate::scene::Scene;
 use cat_core::MouseSample;
@@ -18,6 +20,7 @@ use present::Presenter;
 use std::error::Error;
 use std::io::Write;
 use std::time::{Duration, Instant};
+use usage::{Meter, Play};
 use window::{Overlay, INBOX};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
@@ -47,7 +50,8 @@ const TAKEOVER_MS: u32 = 5000;
 
 pub fn run(command: Command) -> Result<()> {
     match command {
-        Command::Run(options) => start(options),
+        Command::Run(options) => start(options, None),
+        Command::Measure(options, perf) => start(options, Some(perf)),
         Command::Quit => quit_running(),
         Command::Restore => {
             let quit = quit_running();
@@ -111,7 +115,7 @@ fn quit_running() -> Result<()> {
     Ok(())
 }
 
-fn start(options: Options) -> Result<()> {
+fn start(options: Options, perf: Option<Perf>) -> Result<()> {
     let quit = Handle(unsafe { CreateEventW(None, false, false, QUIT) }?);
     // 已有一个在运行：请它退出，由新的接替，这样切换显示方式时不用先手动关闭。
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
@@ -128,15 +132,19 @@ fn start(options: Options) -> Result<()> {
     }));
     let _restore = pointer::RestoreOnDrop;
     // 没有守护进程就不替换指针，否则程序被强制结束后箭头无法恢复。
-    let guarded = guard::start();
+    // 播放内置操作时不碰系统箭头，也就不需要守护。
+    let playing = perf.as_ref().is_some_and(|p| p.playback.is_some());
+    let guarded = if playing { Err("正在播放内置操作".into()) } else { guard::start() };
     if let Err(e) = &guarded {
-        log(&format!("守护进程启动失败，本次不替换系统箭头：{e}"));
+        log(&format!("守护进程没有启动，本次不替换系统箭头：{e}"));
     }
-    follow_mouse(options, &quit, guarded.is_ok())
+    follow_mouse(options, &quit, guarded.is_ok(), perf)
 }
 
-fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Result<()> {
-    let mut at = cursor().unwrap_or_default();
+fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool, perf: Option<Perf>) -> Result<()> {
+    let meter = perf.map(Meter::new);
+    let origin = meter.as_ref().and_then(Meter::origin);
+    let mut at = origin.or_else(cursor).unwrap_or_default();
     let dpi = scale_at(at);
     let overlay = Overlay::new(options.display, canvas_size(dpi))?;
     if let Err(e) = overlay.listen() {
@@ -146,10 +154,20 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         log(&format!("快捷键 Ctrl+Alt+Shift+C 注册失败，可能已被其他程序占用：{e}"));
     }
     let dir = std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?;
-    let mut store = Store::open(std::path::Path::new(&dir).join("CatCursorRs"))?;
+    // 播放内置操作时用默认设置，不读也不改用户的设置。
+    let scratch =
+        origin.map(|_| Scratch(std::env::temp_dir().join(format!("cat-cursor-playback-{}", std::process::id()))));
+    let mut store = Store::open(match &scratch {
+        Some(scratch) => scratch.0.clone(),
+        None => std::path::Path::new(&dir).join("CatCursorRs"),
+    })?;
+    if scratch.is_some() {
+        store.update(|s| s.sounds = false)?;
+    }
     let all = cat_core::builtins();
     let selected = all.iter().find(|c| c.id == store.settings().selected).unwrap_or(&all[0]);
-    let seed = u64::from(std::process::id());
+    // 播放内置操作时每次的眨眼等随机动作也相同。
+    let seed = if origin.is_some() { 1 } else { std::process::id().into() };
     let mut scene = Scene::new(selected, seed, store.settings());
     desktop::restore(&mut scene, &mut store, at)?;
     let mut fish = desktop::Fish::default();
@@ -174,6 +192,11 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         options.follow_dragging
     ));
 
+    // 比显示部分后声明，所以先释放：写最后一段时显卡资源还在，占用才读得准。
+    let mut meter = meter;
+    if let Some(meter) = &mut meter {
+        meter.start(options.display, presenter.gpu_name(), at)?;
+    }
     let mut dot: Option<f64> = None; // 圆点当前的缩放比例
     let mut dot_checked = Instant::now();
     let mut raised = Instant::now();
@@ -210,7 +233,16 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             return Ok(());
         }
         // 权限提示等安全界面上读不到位置，保持原处。
-        at = cursor().unwrap_or(at);
+        let real = cursor().unwrap_or(at);
+        let mut script = None;
+        match meter.as_mut().map_or(Ok(Play::Off), |m| m.play(&mut scene))? {
+            Play::Off => at = real,
+            Play::Step(to, step) => (at, script) = (to, Some(step)),
+            Play::Over => return Ok(()),
+        }
+        if let Some(meter) = &mut meter {
+            meter.frame(presenter.timings())?;
+        }
 
         if news.restart {
             tray.add()?;
@@ -335,7 +367,7 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             clicks.swap(0, 1);
         }
         let primary = if swapped { VK_RBUTTON } else { VK_LBUTTON };
-        let mouse = MouseSample {
+        let mut mouse = MouseSample {
             p,
             typed,
             left: unsafe { GetAsyncKeyState(primary.0.into()) } < 0,
@@ -349,7 +381,13 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             busy: system::busy(),
             small: false,
         };
-        ball.step(at, mouse.left, mouse.left_clicks > 0, dt)?;
+        if let Some(step) = &script {
+            mouse = step.sample(p);
+            if step.ball != ball.yarn.is_present() {
+                ball.toggle(at, dot_scale);
+            }
+        }
+        perf::time(Phase::Ball, || ball.step(at, mouse.left, mouse.left_clicks > 0, dt))?;
         let previous_home = scene.cat.home();
         if short_nap
             && follow
@@ -359,7 +397,7 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         {
             scene.cat.idle = 81.;
         }
-        if let Some(sound) = scene.step(dt, &mouse, options) {
+        if let Some(sound) = perf::time(Phase::Step, || scene.step(dt, &mouse, options)) {
             if let Some(audio) = audio.as_ref().filter(|_| store.settings().sounds) {
                 audio.play(sound, store.settings().sound_volume as f32);
             }
@@ -389,9 +427,17 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             }
         }
         // 与桌面合成器同步。合成器不可用时改为短暂等待，避免占满处理器。
-        if unsafe { DwmFlush() }.is_err() {
+        if perf::time(Phase::Wait, || unsafe { DwmFlush() }).is_err() {
             std::thread::sleep(Duration::from_millis(8));
         }
+    }
+}
+
+/// 播放内置操作时用的临时设置目录，结束后删除。
+struct Scratch(std::path::PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
