@@ -464,11 +464,14 @@ mod tests {
         }
         apply(Slide(Size), 2.);
         apply(Slide(Opacity), -1.);
+        apply(Slide(OutlineWidth), 0.75);
+        apply(OutlineColorPick(Some(0x7ab8e8)), 0.);
         apply(Slide(Volume), 0.);
         apply(Toggle(Audio), 0.);
         apply(Slide(Volume), 1.);
         let s = store.settings().clone();
-        assert_eq!((s.size, s.opacity, s.sound_volume, s.follow_speed), (150., 0.3, 0.05, 25.));
+        assert_eq!((s.size, s.opacity, s.outline_width, s.sound_volume, s.follow_speed), (150., 0.3, 1.5, 0.05, 25.));
+        assert_eq!(s.outline_color.as_deref(), Some("7AB8E8"));
         assert!(!s.naps && !s.follow_cursor && !s.sounds && s.keyboard_interact && !s.hide_pointer && !s.show_dot);
         assert_eq!(
             (s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor, s.idle_moves),
@@ -688,6 +691,40 @@ mod tests {
         ui.frame(0.6);
         press(&mut ui, Step(SleepWait, -1));
         assert_eq!(ui.settings.sleep_wait, 4.5);
+        // 描边粗细与颜色：滚回顶部可调，归零时描边颜色置灰不可点，自定义取色可实时改预览；青蛙两项均置灰。
+        ui.wheel(-pages::overflow());
+        ui.frame(0.6);
+        let preview_default = ui.frame(0.6).2.data().to_vec();
+        press(&mut ui, OutlineColorPick(Some(0x7ab8e8)));
+        assert_eq!(ui.settings.outline_color.as_deref(), Some("7AB8E8"));
+        assert_ne!(preview_default, ui.frame(0.6).2.data(), "改描边颜色应实时更新预览");
+        press(&mut ui, OutlinePalette);
+        ui.input(900, 263, true);
+        ui.input(2000, 0, false);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.popup, Some(OutlinePalette));
+        assert!(ui.settings.outline_hex().is_some());
+        press(&mut ui, Cancel);
+        press(&mut ui, OutlineColorPick(None));
+        assert_eq!(ui.settings.outline_color, None);
+        // 描边粗细调到 0 后，描边颜色不可点击
+        let (r, _) = *ui.canvas.hits.iter().rfind(|(_, a)| *a == Slide(OutlineWidth)).unwrap();
+        ui.input(r.x, r.y + r.h / 2, true);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.settings.outline_width, 0.);
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, OutlineColorPick(_) | OutlinePalette)));
+        // 图片角色（青蛙）下两行描边设置全部置灰不可点
+        press(&mut ui, Page(0));
+        let frog = ui.all.iter().position(|c| c.id == "frog").unwrap();
+        press(&mut ui, Pick(frog));
+        press(&mut ui, Page(2));
+        assert!(!ui
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, a)| matches!(a, Slide(OutlineWidth) | OutlineColorPick(_) | OutlinePalette)));
     }
     /// 服装图片只画一次；界面没变时只更新预览那一小块。
     #[test]
@@ -771,6 +808,11 @@ mod tests {
             press(&mut ui, ConfirmDelete(3));
             press(&mut ui, Page(2));
             shot(&mut ui, "10-settings");
+            press(&mut ui, OutlinePalette);
+            shot(&mut ui, "15-outline-picker");
+            press(&mut ui, Cancel);
+            ui.wheel(2);
+            ui.frame(0.6);
             press(&mut ui, ToyMenu);
             shot(&mut ui, "13-toys");
             press(&mut ui, Cancel);
@@ -779,7 +821,7 @@ mod tests {
             press(&mut ui, ToyMenu);
             shot(&mut ui, "14-toys-scrolled");
             press(&mut ui, Cancel);
-            ui.wheel(-5);
+            ui.wheel(-7);
             ui.frame(0.6);
             press(&mut ui, Toggle(Hide));
             assert!(!ui.settings.hide_pointer);
@@ -790,7 +832,7 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(12);
+            ui.wheel(pages::overflow());
             shot(&mut ui, "11-sound");
             click(&mut ui, 890, 448);
             assert!(!ui.settings.sounds);
@@ -804,6 +846,8 @@ mod tests {
             let mut ui = studio(z, "frog").unwrap();
             press(&mut ui, Page(1));
             shot(&mut ui, "12-picture");
+            press(&mut ui, Page(2));
+            shot(&mut ui, "16-frog-settings");
         }
     }
 }

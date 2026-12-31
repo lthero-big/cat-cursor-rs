@@ -364,15 +364,15 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     let line = coat.fur.map(|x| if lum < 0.25 { x + (1.0 - x) * 0.26 } else { x * 0.72 });
     let nose = spec.nose.as_ref();
     let spinner = if state.act == Act::Loading { frac(time * 1.1) } else { -1.0 };
-    // 屁股上的小「x」：跟躯干一起走；坐下时限制向下俯仰避免埋进地面，短圆尾角色按尾球大小略微下移。
+    // 屁股上的小「x」：跟躯干一起走；坐下时限制向下俯仰避免埋进地面，短圆尾角色按尾球相对臀部的比例略微下移。
     let puff_drop = match spec.tail {
         Tail::Long { .. } => 0.0,
-        Tail::Puff { size, .. } => 0.34 * size.min(1.2),
+        Tail::Puff { size, .. } => 0.70 * (7.0 * size / hip_r).min(0.55),
     };
-    let butt_z = ((-axis.z).max(-0.18) - 0.16 - puff_drop).clamp(-0.62, 0.55);
+    let butt_z = ((-axis.z * 0.65).max(-0.10) - 0.17 - puff_drop).clamp(-0.60, 0.45);
     let butt_x = -(1.0 - butt_z * butt_z).max(0.01).sqrt();
     let butt_local = v3(butt_x, 0.0, butt_z).unit();
-    let butt_arm = (2.75 / hip_r).clamp(0.13, 0.21);
+    let butt_arm = (3.1 / hip_r).clamp(0.15, 0.24);
     let uniforms = Uniforms {
         view: [0.0, 0.0, r.prims.len() as f32, time],
         head_c: hc.with(19.0 * hs),

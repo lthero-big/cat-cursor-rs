@@ -235,7 +235,7 @@ fn shade(at: vec2f) -> vec4f {
             let low = max(u.p3.y, ramp(0.12, 0.5, T));
             col = mix(col, u.inner.rgb, cover(d + 2.9, aa * 2) * ramp(0.15, 0.4, F.z) * low * u.inner.w);
         }
-        if part == BODY && u.butt.w > 0.0 { // 屁股上的小「x」，画在衣服染色之前，穿背带裤时会被盖住
+        if part == BODY && u.butt.w > 0.0 && u.butt.z > 0.15 { // 屁股上的小「x」，画在衣服染色之前，穿背带裤时会被盖住
             let bq = (p - w.a.xy) / w.a.w;
             let bh = 1.0 - dot(bq, bq);
             if bh > 0.0 {
@@ -247,7 +247,7 @@ fn shade(at: vec2f) -> vec4f {
                     let bu = cross(bf, bl);
                     let q = abs(vec2f(dot(bv, bl) + dot(bv, bu), dot(bv, bl) - dot(bv, bu))) * 0.70710678;
                     let arm = u.butt.w;
-                    let thick = max(arm * 0.24, 0.55 / (s * w.a.w));
+                    let thick = max(arm * 0.21, 0.55 / (s * w.a.w));
                     let dx = min(length(vec2f(max(q.x - arm, 0.0), q.y)), length(vec2f(q.x, max(q.y - arm, 0.0)))) - thick;
                     let lum = dot(col, vec3f(0.3, 0.59, 0.11));
                     let mark = select(col * 0.58, col + (vec3f(1.0) - col) * 0.34, lum < 0.25);

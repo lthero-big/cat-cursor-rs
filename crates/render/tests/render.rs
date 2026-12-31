@@ -1,6 +1,6 @@
 //! 真正画出来检查。需要显卡或软件渲染器（Linux 上是 `mesa-vulkan-drivers`）。
 
-use cat_core::{builtins, math::*, Act, Character, Look, Outfit, Slot, State, Toy, Wardrobe, Worn};
+use cat_core::{builtins, math::*, Act, Character, Drawing, Look, Outfit, Slot, State, Toy, Wardrobe, Worn};
 use cat_effects::{render_keyboard, render_toy, KeyboardInput, RenderTarget, Rgb, ToyInput, ToyKind};
 use cat_render::Offscreen;
 use image::RgbaImage;
@@ -348,4 +348,349 @@ fn idle_moves_stay_whole_and_in_bounds() {
             }
         }
     }
+}
+
+/// 统计两张同尺寸图片不同的像素数及包围盒（左、上、右、下）。
+fn diff_box(a: &RgbaImage, b: &RgbaImage) -> (usize, Option<(u32, u32, u32, u32)>) {
+    let mut count = 0usize;
+    let mut bounds = [u32::MAX, u32::MAX, 0, 0];
+    for ((x, y, pa), pb) in a.enumerate_pixels().zip(b.pixels()) {
+        if pa != pb {
+            count += 1;
+            bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+        }
+    }
+    (count, (count > 0).then_some((bounds[0], bounds[1], bounds[2], bounds[3])))
+}
+
+/// 通过把 `butt[3]` 置 0 与正常帧逐像素对比，精确分离小「x」的像素。
+fn butt_mark_diff(gpu: &Offscreen, c: &Character, outfit: &Outfit, state: &State, scale: f32) -> (usize, Option<(u32, u32, u32, u32)>, cat_core::quadruped::RigFrame) {
+    let skin = gpu.load(c).unwrap();
+    let mut puppet = cat_core::Puppet::new(c);
+    puppet.wear(outfit, Wardrobe::builtin());
+    puppet.snap(state);
+    let Drawing::Rig(rig) = puppet.draw(state) else { unreachable!() };
+    let mut no_mark = rig.clone();
+    no_mark.uniforms.butt[3] = 0.0;
+    let with_x = gpu.image(&Drawing::Rig(rig.clone()), &skin, scale).unwrap();
+    let without_x = gpu.image(&Drawing::Rig(no_mark), &skin, scale).unwrap();
+    let (count, bounds) = diff_box(&with_x, &without_x);
+    (count, bounds, *rig)
+}
+
+#[test]
+fn butt_x_position_visibility_and_clothing_occlusion() {
+    let _gpu = one_at_a_time();
+    let gpu = Offscreen::new().unwrap();
+    let quadrupeds: Vec<_> = builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect();
+    assert_eq!(quadrupeds.len(), 12);
+
+    // 1. 全部四足角色：正面与侧面完全看不见（与无「x」逐像素相同）；背面在 1.0 与默认 0.72 缩放下都清晰可见且落在臀部球内。
+    for c in &quadrupeds {
+        for heading in [-PI / 2.0, 0.0, PI] {
+            let s = State::still(Act::Idle, 0.6, heading, 1.6);
+            let (diff, _, _) = butt_mark_diff(&gpu, c, &Outfit::default(), &s, 1.0);
+            assert_eq!(diff, 0, "{} 朝向 {heading} 不应露出屁股小「x」", c.id);
+        }
+        for scale in [1.0f32, 0.72] {
+            let s = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
+            let (diff, bounds, rig) = butt_mark_diff(&gpu, c, &Outfit::default(), &s, scale);
+            assert!(diff >= 6, "{} scale={scale} 背面应看得到小「x」，仅 {diff} 像素", c.id);
+            let (x0, y0, x1, y1) = bounds.unwrap();
+            let hip = rig.prims[0].a;
+            let h = (cat_core::CANVAS.1 * scale).round();
+            let (cx, cy) = ((x0 + x1) as f32 * 0.5 / scale, (h - (y0 + y1) as f32 * 0.5) / scale);
+            assert!(
+                (cx - hip[0]).hypot(cy - hip[1]) <= hip[3] + 1.5,
+                "{} scale={scale} 小「x」漂移出臀部：({cx:.1},{cy:.1}) vs hip ({:.1},{:.1}) r={:.1}",
+                c.id,
+                hip[0],
+                hip[1],
+                hip[3]
+            );
+        }
+    }
+
+    // 2. 各动作背面：走、跑、坐、趴、扑、伸懒腰、喂食、玩玩具、转圈都紧贴臀部不漂移。
+    let cat = quadrupeds.iter().find(|c| c.id == "marmalade").unwrap();
+    let mut idle_pounce = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
+    idle_pounce.idle_move = Some(cat_core::IdleMove::Pounce);
+    let mut idle_loaf = State::still(Act::Idle, 2.0, PI / 2.0, 1.6);
+    idle_loaf.idle_move = Some(cat_core::IdleMove::Loaf);
+    let mut idle_spin = State::still(Act::Idle, 0.8, -PI / 2.0, 1.6);
+    idle_spin.idle_move = Some(cat_core::IdleMove::Spin);
+    let poses = [
+        ("walk", State::still(Act::Walk, 0.3, PI / 2.0, 1.6)),
+        ("run", State::still(Act::Run, 0.3, PI / 2.0, 1.6)),
+        ("sit", State::still(Act::Sit, 0.6, PI / 2.0, 1.6)),
+        ("sleep", State::still(Act::Sleep, 1.2, PI / 2.0, 1.6)),
+        ("stretch", State::still(Act::Stretch, 0.5, PI / 2.0, 1.6)),
+        ("eat", State::still(Act::Eat, 0.5, PI / 2.0, 1.6)),
+        ("pounce", State::still(Act::Pounce, 0.15, PI / 2.0, 1.6)),
+        ("play_yarn", State::still_play(Toy::Yarn, 0.4, PI / 2.0)),
+        ("idle_pounce", idle_pounce),
+        ("idle_loaf", idle_loaf),
+        ("idle_spin_back", idle_spin),
+    ];
+    for (name, s) in poses {
+        let (diff, bounds, rig) = butt_mark_diff(&gpu, cat, &Outfit::default(), &s, 1.0);
+        assert!(diff >= 8, "{name} 背面应看得到小「x」，仅 {diff} 像素");
+        let (x0, y0, x1, y1) = bounds.unwrap();
+        let hip = rig.prims[0].a;
+        let (cx, cy) = ((x0 + x1) as f32 * 0.5, cat_core::CANVAS.1 - (y0 + y1) as f32 * 0.5);
+        assert!(
+            (cx - hip[0]).hypot(cy - hip[1]) <= hip[3] + 1.5,
+            "{name} 小「x」漂移：({cx:.1},{cy:.1}) vs hip ({:.1},{:.1}) r={:.1}",
+            hip[0],
+            hip[1],
+            hip[3]
+        );
+    }
+
+    // 3. 服装遮挡：背带裤盖住臀部时不显示；披风在坐姿盖住臀部时不显示；毛衣不盖臀部时正常显示。
+    let back = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
+    let sit_back = State::still(Act::Sit, 0.6, PI / 2.0, 1.6);
+    for (slot, item, state, expect_hidden) in [
+        (Slot::Body, "overalls", &back, true),
+        (Slot::Back, "cape", &sit_back, true),
+        (Slot::Body, "sweater", &back, false),
+    ] {
+        let mut o = Outfit::default();
+        o.set(slot, Some(Worn::new(item)));
+        let (diff, _, _) = butt_mark_diff(&gpu, cat, &o, state, 1.0);
+        if expect_hidden {
+            assert_eq!(diff, 0, "穿 {item} 时屁股小「x」应被完全遮挡");
+        } else {
+            assert!(diff >= 8, "穿 {item} 时臀部下方小「x」应仍可见");
+        }
+    }
+    // 背包与披风站姿下绝不穿模到服装像素上：改变服装颜色时，小「x」所在像素的颜色不受影响。
+    for item in ["cape", "backpack"] {
+        let mut o1 = Outfit::default();
+        o1.set(Slot::Back, Some(Worn { item: item.into(), colors: vec![[1.0, 0.0, 1.0], [0.0, 1.0, 1.0]] }));
+        let mut o2 = Outfit::default();
+        o2.set(Slot::Back, Some(Worn { item: item.into(), colors: vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]] }));
+        let (diff1, bounds1, _) = butt_mark_diff(&gpu, cat, &o1, &back, 1.0);
+        let (diff2, bounds2, _) = butt_mark_diff(&gpu, cat, &o2, &back, 1.0);
+        assert_eq!((diff1, bounds1), (diff2, bounds2), "{item} 换色不应改变被遮挡/露出区域");
+    }
+}
+
+#[test]
+fn outline_width_zero_max_and_custom_color() {
+    let _gpu = one_at_a_time();
+    let gpu = Offscreen::new().unwrap();
+    let quadrupeds: Vec<_> = builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect();
+
+    // 1. 描边粗细为 0 时，不同描边颜色应产生逐像素完全相同的画面（证明完全无描边残留）。
+    let midnight = quadrupeds.iter().find(|c| c.id == "midnight").unwrap();
+    let skin = gpu.load(midnight).unwrap();
+    let s = State::still(Act::Idle, 0.6, -0.85, 1.6);
+    let mut p_white = cat_core::Puppet::new(midnight);
+    p_white.set_outline(0.0, Some([1.0, 1.0, 1.0]));
+    p_white.snap(&s);
+    let mut p_magenta = cat_core::Puppet::new(midnight);
+    p_magenta.set_outline(0.0, Some([1.0, 0.0, 1.0]));
+    p_magenta.snap(&s);
+    let img_w = gpu.image(&p_white.draw(&s), &skin, 1.0).unwrap();
+    let img_m = gpu.image(&p_magenta.draw(&s), &skin, 1.0).unwrap();
+    assert!(img_w == img_m, "描边粗细为 0 时不应残留任何描边颜色");
+
+    // 2. 自定义描边颜色在描边区域生效。
+    let mut p_cyan = cat_core::Puppet::new(midnight);
+    p_cyan.set_outline(1.0, Some([0.0, 0.9, 0.9]));
+    p_cyan.snap(&s);
+    let img_c = gpu.image(&p_cyan.draw(&s), &skin, 1.0).unwrap();
+    let cyan_pixels = img_c.pixels().filter(|p| p[3] > 200 && p[0] < 30 && p[1] > 200 && p[2] > 200).count();
+    assert!(cyan_pixels > 200, "自定义描边颜色未生效，仅 {cyan_pixels} 像素");
+
+    // 3. 描边调到最粗（2.0）时，全部四足角色与全部动作（含闲置小动作）仍完整且不出 240×220 画布。
+    for c in &quadrupeds {
+        let skin = gpu.load(c).unwrap();
+        let mut puppet = cat_core::Puppet::new(c);
+        puppet.set_outline(2.0, None);
+        for act in Act::ALL {
+            for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
+                let s = State::still(act, t, heading, 1.6);
+                puppet.snap(&s);
+                let img = gpu.image(&puppet.draw(&s), &skin, 1.0).unwrap();
+                let (w, h) = img.dimensions();
+                for (x, y, p) in img.enumerate_pixels() {
+                    let border = x == 0 || y == 0 || x == w - 1 || y == h - 1;
+                    assert!(!border || p[3] < 128, "{} {act:?} t={t} h={heading} 最粗描边超出画布 ({x},{y})", c.id);
+                }
+                assert_eq!(pieces(&img), 1, "{} {act:?} 最粗描边身体断开", c.id);
+            }
+        }
+        for m in cat_core::IdleMove::ALL {
+            for (u, heading) in [(0.38, -0.8), (0.63, PI / 2.0)] {
+                let mut s = State::still(Act::Idle, m.duration() * u, heading, 1.6);
+                s.idle_move = Some(m);
+                puppet.snap(&s);
+                let img = gpu.image(&puppet.draw(&s), &skin, 1.0).unwrap();
+                let (w, h) = img.dimensions();
+                for (x, y, p) in img.enumerate_pixels() {
+                    let border = x == 0 || y == 0 || x == w - 1 || y == h - 1;
+                    assert!(!border || p[3] < 128, "{} {m:?} 最粗描边超出画布 ({x},{y})", c.id);
+                }
+                assert_eq!(pieces(&img), 1, "{} {m:?} 最粗描边身体断开", c.id);
+            }
+        }
+    }
+}
+
+/// 环境变量 `RHEA1027_SHOTS` 指定输出目录时，生成验收对比图。
+#[test]
+fn generate_rhea1027_preview_sheets() {
+    let Some(dir) = std::env::var_os("RHEA1027_SHOTS") else { return };
+    let _gpu = one_at_a_time();
+    let gpu = Offscreen::new().unwrap();
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let quadrupeds: Vec<_> = builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect();
+
+    let composite = |dst: &mut RgbaImage, src: &RgbaImage, ox: i64, oy: i64| {
+        for (x, y, p) in src.enumerate_pixels() {
+            let (dx, dy) = (ox + x as i64, oy + y as i64);
+            if dx < 0 || dy < 0 || dx >= dst.width() as i64 || dy >= dst.height() as i64 {
+                continue;
+            }
+            let a = p[3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let bg = dst.get_pixel_mut(dx as u32, dy as u32);
+            for i in 0..3 {
+                bg[i] = ((p[i] as u32 * a + bg[i] as u32 * (255 - a) + 127) / 255) as u8;
+            }
+            bg[3] = 255;
+        }
+    };
+
+    // 图 1：全部 12 个四足角色的背面图（4 列 × 3 行，每格含 1.0 倍大图 + 右下角 0.72 默认大小原尺寸预览）
+    {
+        let (cw, ch) = (240u32, 220u32);
+        let mut sheet = RgbaImage::from_pixel(cw * 4, ch * 3, image::Rgba([244, 241, 236, 255]));
+        for (i, c) in quadrupeds.iter().enumerate() {
+            let skin = gpu.load(c).unwrap();
+            let s = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
+            let mut puppet = cat_core::Puppet::new(c);
+            puppet.snap(&s);
+            let big = gpu.image(&puppet.draw(&s), &skin, 1.0).unwrap();
+            let small = gpu.image(&puppet.draw(&s), &skin, 0.72).unwrap();
+            let (col, row) = ((i % 4) as i64, (i / 4) as i64);
+            composite(&mut sheet, &big, col * cw as i64, row * ch as i64);
+            // 右下角拼上 0.72 默认大小（裁掉多余留白，只放中心 100x96）
+            let crop = image::imageops::crop_imm(&small, 36, 52, 100, 96).to_image();
+            composite(&mut sheet, &crop, col * cw as i64 + 136, row * ch as i64 + 120);
+        }
+        sheet.save(dir.join("01-all-quadrupeds-back.png")).unwrap();
+    }
+
+    // 图 2：走、坐、趴、扑、伸懒腰 + 穿衣（毛衣、背带裤、披风、背包）背面图（橘猫 + 黑猫各一行或 3×3 网格）
+    {
+        let cat = quadrupeds.iter().find(|c| c.id == "marmalade").unwrap();
+        let skin = gpu.load(cat).unwrap();
+        let mut pounce_idle = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
+        pounce_idle.idle_move = Some(cat_core::IdleMove::Pounce);
+        let mut loaf_idle = State::still(Act::Idle, 2.0, PI / 2.0, 1.6);
+        loaf_idle.idle_move = Some(cat_core::IdleMove::Loaf);
+        let wear = |slot: Slot, id: &str| {
+            let mut o = Outfit::default();
+            o.set(slot, Some(Worn::new(id)));
+            o
+        };
+        let back = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
+        let cases = [
+            (State::still(Act::Walk, 0.3, PI / 2.0, 1.6), Outfit::default()),
+            (State::still(Act::Sit, 0.6, PI / 2.0, 1.6), Outfit::default()),
+            (loaf_idle, Outfit::default()),
+            (pounce_idle, Outfit::default()),
+            (State::still(Act::Stretch, 0.5, PI / 2.0, 1.6), Outfit::default()),
+            (back.clone(), wear(Slot::Body, "sweater")),
+            (back.clone(), wear(Slot::Body, "overalls")),
+            (back.clone(), wear(Slot::Back, "cape")),
+            (back, wear(Slot::Back, "backpack")),
+        ];
+        let (cw, ch) = (240u32, 220u32);
+        let mut sheet = RgbaImage::from_pixel(cw * 3, ch * 3, image::Rgba([244, 241, 236, 255]));
+        for (i, (s, o)) in cases.iter().enumerate() {
+            let mut puppet = cat_core::Puppet::new(cat);
+            puppet.wear(o, Wardrobe::builtin());
+            puppet.snap(s);
+            let img = gpu.image(&puppet.draw(s), &skin, 1.0).unwrap();
+            composite(&mut sheet, &img, (i % 3) as i64 * cw as i64, (i / 3) as i64 * ch as i64);
+        }
+        sheet.save(dir.join("02-poses-and-clothes-back.png")).unwrap();
+    }
+
+    // 图 3：描边 0 / 默认 / 最粗（200%）/ 换色对比图（黑猫浅底、黑猫深底、橘猫浅底、兔子浅底）
+    {
+        let rows: [(&str, [u8; 4]); 4] = [
+            ("midnight", [244, 241, 236, 255]),
+            ("midnight", [30, 32, 38, 255]),
+            ("marmalade", [244, 241, 236, 255]),
+            ("bunny", [244, 241, 236, 255]),
+        ];
+        let cols: [(f32, Option<[f32; 3]>); 5] = [
+            (0.0, None),
+            (1.0, None),
+            (2.0, None),
+            (1.0, Some([0.48, 0.72, 0.91])), // 天蓝
+            (1.5, Some([0.95, 0.65, 0.72])), // 樱花粉
+        ];
+        let (cw, ch) = (240u32, 220u32);
+        let mut sheet = RgbaImage::new(cw * cols.len() as u32, ch * rows.len() as u32);
+        let s = State::still(Act::Idle, 0.6, -0.8, 1.6);
+        for (r, (id, bg)) in rows.iter().enumerate() {
+            let c = quadrupeds.iter().find(|c| c.id == *id).unwrap();
+            let skin = gpu.load(c).unwrap();
+            for y in r as u32 * ch..(r as u32 + 1) * ch {
+                for x in 0..sheet.width() {
+                    sheet.put_pixel(x, y, image::Rgba(*bg));
+                }
+            }
+            for (k, &(w, col)) in cols.iter().enumerate() {
+                let mut puppet = cat_core::Puppet::new(c);
+                puppet.set_outline(w, col);
+                puppet.snap(&s);
+                let img = gpu.image(&puppet.draw(&s), &skin, 1.0).unwrap();
+                composite(&mut sheet, &img, k as i64 * cw as i64, r as i64 * ch as i64);
+            }
+        }
+        sheet.save(dir.join("03-outline-compare.png")).unwrap();
+    }
+
+    // 额外测量：正面/侧面与背面各 60 帧的离屏着色平均耗时（对比 butt 关闭 vs 开启）
+    let mut report = String::new();
+    for (label, heading) in [("front", -PI / 2.0), ("side", -0.85), ("back", PI / 2.0)] {
+        let cat = quadrupeds.iter().find(|c| c.id == "marmalade").unwrap();
+        let skin = gpu.load(cat).unwrap();
+        let s = State::still(Act::Walk, 0.3, heading, 1.6);
+        let mut puppet = cat_core::Puppet::new(cat);
+        puppet.snap(&s);
+        let Drawing::Rig(rig) = puppet.draw(&s) else { unreachable!() };
+        let mut off = rig.clone();
+        off.uniforms.butt[3] = 0.0;
+        let (d_on, d_off) = (Drawing::Rig(rig), Drawing::Rig(off));
+        // 预热
+        for _ in 0..4 {
+            gpu.image(&d_off, &skin, 1.0).unwrap();
+            gpu.image(&d_on, &skin, 1.0).unwrap();
+        }
+        let n = 40;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            gpu.image(&d_off, &skin, 1.0).unwrap();
+        }
+        let ms_off = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..n {
+            gpu.image(&d_on, &skin, 1.0).unwrap();
+        }
+        let ms_on = t1.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        report.push_str(&format!("{label}: off={ms_off:.3}ms on={ms_on:.3}ms diff={:+.3}ms\n", ms_on - ms_off));
+    }
+    std::fs::write(dir.join("shader-bench.txt"), &report).unwrap();
+    println!("{report}");
 }
