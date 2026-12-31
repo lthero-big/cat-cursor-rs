@@ -37,26 +37,57 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      CAT_CURSOR_SHOTS: ${{ github.workspace }}\shots
+      DESKPAW_SHOTS: ${{ github.workspace }}\shots
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --workspace --locked
+      - name: Check exe resources
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path target\release\deskpaw.exe).Path
+          $vi = (Get-Item $exe).VersionInfo
+          $expectedProduct = "DeskPaw$([char]0xFF08)$([char]0x684C)$([char]0x722A)$([char]0xFF09)"
+          $expectedDesc = "$expectedProduct$([char]0x684C)$([char]0x9762)$([char]0x5BA0)$([char]0x7269)"
+          Write-Host "OriginalFilename=$($vi.OriginalFilename) InternalName=$($vi.InternalName) ProductVersion=$($vi.ProductVersion) FileVersion=$($vi.FileVersion)"
+          if ($vi.ProductName -ne $expectedProduct) { throw "Unexpected ProductName: $($vi.ProductName)" }
+          if ($vi.FileDescription -ne $expectedDesc) { throw "Unexpected FileDescription: $($vi.FileDescription)" }
+          if ($vi.OriginalFilename -ne 'deskpaw.exe') { throw "Unexpected OriginalFilename: $($vi.OriginalFilename)" }
+          if ($vi.InternalName -ne 'deskpaw') { throw "Unexpected InternalName: $($vi.InternalName)" }
+          if ($vi.ProductVersion -ne '0.1.0') { throw "Unexpected ProductVersion: $($vi.ProductVersion)" }
+          if ($vi.FileVersion -ne '0.1.0.0') { throw "Unexpected FileVersion: $($vi.FileVersion)" }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
+          if ($null -eq $icon -or $icon.Width -le 0 -or $icon.Height -le 0) { throw "Failed to extract exe icon" }
+          $w = $icon.Width
+          $h = $icon.Height
+          $bmp = $icon.ToBitmap()
+          $opaque = 0
+          for ($y = 0; $y -lt $bmp.Height; $y++) {
+            for ($x = 0; $x -lt $bmp.Width; $x++) {
+              if ($bmp.GetPixel($x, $y).A -gt 0) { $opaque++ }
+            }
+          }
+          $bmp.Dispose()
+          $icon.Dispose()
+          Write-Host "Icon=${w}x${h} opaque_pixels=$opaque"
+          if ($opaque -lt 50) { throw "Icon looks blank: opaque_pixels=$opaque" }
       - run: cargo test --release --workspace --locked
       - name: Package
         run: |
           New-Item -ItemType Directory dist, shots | Out-Null
-          Copy-Item target/release/cat-cursor.exe, trial/*.cmd, trial/*.txt dist
+          Copy-Item target/release/deskpaw.exe, trial/*.cmd, trial/*.txt dist
       - uses: actions/upload-artifact@v4
         with:
-          name: cat-cursor-windows
+          name: deskpaw-windows
           path: dist
           retention-days: 30
       - name: Desktop test
         run: cargo test --release --locked -p cat-cursor --test desktop -- --ignored --nocapture
       - name: Show log
         if: always()
-        run: Get-Content "$env:TEMP\cat-cursor.log" -ErrorAction SilentlyContinue
+        run: Get-Content "$env:TEMP\deskpaw.log" -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()
         with:

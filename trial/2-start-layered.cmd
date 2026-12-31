@@ -1,1 +1,1 @@
-@start "" "%~dp0cat-cursor.exe" --display layered
+@start "" "%~dp0deskpaw.exe" --display layered

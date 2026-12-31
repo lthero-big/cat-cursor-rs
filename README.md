@@ -1,8 +1,8 @@
-# cat-cursor-rs
+# DeskPaw（桌爪）
 
-把鼠标指针换成一只跟着跑的小动物。Rust 编写，先支持 Windows 10/11，结构上为 macOS 预留。
+轻量桌面宠物，默认跟随鼠标指针奔跑互动，也可停留在桌面任意位置陪伴、换装与喂食。Rust 编写，先支持 Windows 10/11，共用核心与系统层分离，结构上为 macOS 预留。
 
-本项目参考并移植自 [brocketdesign/cat-cursor](https://github.com/brocketdesign/cat-cursor)（基准：v1.4，提交 `f4417f81`）。
+本项目最初参考并移植自 [brocketdesign/cat-cursor](https://github.com/brocketdesign/cat-cursor)（基准：v1.4，提交 `f4417f81`）。
 
 ## 许可证
 
@@ -32,12 +32,12 @@ cargo run -p cat-render --bin outfits                     # 输出单件服装�
 - [与上游的关系、差异和未移植的检查](docs/porting.md)
 - [性能：怎么测量，以及防止变慢的检查](docs/performance.md)
 
-## 原型
+## 运行与使用
 
 ```
-cat-cursor.exe [--display wgpu|layered] [--follow 24] [--follow-drag 40]
-cat-cursor.exe --quit       退出正在运行的程序
-cat-cursor.exe --restore    退出程序并强制恢复系统箭头
+deskpaw.exe [--display wgpu|layered] [--follow 24] [--follow-drag 40]
+deskpaw.exe --quit       退出正在运行的程序
+deskpaw.exe --restore    退出程序并强制恢复系统箭头
 ```
 
 - 右击托盘爪印，取消“跟随光标”后拖动角色即可放置桌宠。重启保留位置，重新勾选后角色跑回光标。
@@ -49,8 +49,9 @@ cat-cursor.exe --restore    退出程序并强制恢复系统箭头
 - `--display wgpu`（默认，红色项圈）由显卡直接显示；`--display layered`（绿色项圈）是上游的贴图方式。
 - 双击托盘爪印或右击选择“设置…”。换装和设置页可用滚轮浏览。点服装图片穿上，再点一次脱下；保存的搭配可以起名，并跨角色使用。
 - 跟随速度默认 24，拖动时按 40/24 倍换算。键盘互动默认关闭。
+- 设置保存在 `%LOCALAPPDATA%\DeskPaw`；首次启动时若存在旧版 `%LOCALAPPDATA%\CatCursorRs`，会自动复制迁移并保留旧目录。
 - 设置窗口使用系统中文字体。Linux 安装 Noto Sans CJK 后，设置环境变量 `STUDIO_SHOTS` 为输出目录，运行 `cargo test --locked -p cat-cursor studio::tests::screenshots` 可离屏输出三档缩放预览。
-- 日志在 `%TEMP%\cat-cursor.log`，只有启动信息和错误。
+- 日志在 `%TEMP%\deskpaw.log`，只有启动信息和错误。
 - 性能记录默认关闭，见 [性能](docs/performance.md)。
 - `cargo test` 不会动桌面。完整的桌面测试会控制鼠标，需手动运行：
   `cargo test -p cat-cursor --test desktop -- --ignored`

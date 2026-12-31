@@ -1,5 +1,6 @@
 //! Open one Store per private application directory. Call flush before exit
 //! to report write errors. Drop also attempts a synchronous flush.
+pub mod migrate;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{

@@ -44,8 +44,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const MUTEX: PCWSTR = w!("Local\\CatCursorRs.App");
-const QUIT: PCWSTR = w!("Local\\CatCursorRs.Quit");
+const MUTEX: PCWSTR = w!("Local\\DeskPaw.App");
+const QUIT: PCWSTR = w!("Local\\DeskPaw.Quit");
+const LEGACY_MUTEX: PCWSTR = w!("Local\\CatCursorRs.App");
+const LEGACY_QUIT: PCWSTR = w!("Local\\CatCursorRs.Quit");
 /// 等旧程序退出的最长时间（毫秒）。
 const TAKEOVER_MS: u32 = 5000;
 
@@ -64,10 +66,10 @@ pub fn run(command: Command) -> Result<()> {
     }
 }
 
-/// 写日志并弹窗。设置 `CAT_CURSOR_QUIET` 时不弹窗，供自动测试使用。
+/// 写日志并弹窗。设置 `DESKPAW_QUIET` 时不弹窗，供自动测试使用。
 pub fn report(message: &str) {
     log(message);
-    if std::env::var_os("CAT_CURSOR_QUIET").is_none() {
+    if std::env::var_os("DESKPAW_QUIET").is_none() {
         unsafe {
             MessageBoxW(
                 None,
@@ -81,7 +83,7 @@ pub fn report(message: &str) {
 
 /// 日志只记录启动信息和错误，不记录任何鼠标活动。
 fn log(message: &str) {
-    let path = std::env::temp_dir().join("cat-cursor.log");
+    let path = std::env::temp_dir().join("deskpaw.log");
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(file, "[{}] {message}", std::process::id());
     }
@@ -95,27 +97,59 @@ impl Drop for Handle {
     }
 }
 
-/// “正在运行”的标记。进程结束时系统会自动释放，所以强制结束后不会残留。
-struct Running(Handle);
-impl Running {
-    /// 在 `wait_ms` 内取得标记；仍有其他程序在运行时返回 `None`。
-    fn claim(wait_ms: u32) -> Result<Option<Self>> {
-        let mutex = Handle(unsafe { CreateMutexW(None, false, MUTEX) }?);
+struct MutexLock(Handle);
+impl MutexLock {
+    fn claim(name: PCWSTR, wait_ms: u32) -> Result<Option<Self>> {
+        let mutex = Handle(unsafe { CreateMutexW(None, false, name) }?);
         let got = unsafe { WaitForSingleObject(mutex.0, wait_ms) };
         Ok((got == WAIT_OBJECT_0 || got == WAIT_ABANDONED).then_some(Self(mutex)))
     }
 }
-impl Drop for Running {
+impl Drop for MutexLock {
     fn drop(&mut self) {
         let _ = unsafe { ReleaseMutex(self.0 .0) };
     }
 }
 
-fn quit_running() -> Result<()> {
-    // 事件不存在，说明没有程序在运行。
-    if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, QUIT) } {
+/// “正在运行”的标记，同时持有新版和旧版互斥锁。进程结束时系统会自动释放；只拿到其中一把时会立即释放。
+struct Running {
+    _current: MutexLock,
+    _legacy: MutexLock,
+}
+impl Running {
+    /// 在 `wait_ms` 内同时取得新旧两把锁；仍有其他程序在运行时返回 `None`。
+    fn claim(wait_ms: u32) -> Result<Option<Self>> {
+        let deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
+        let Some(current) = MutexLock::claim(MUTEX, wait_ms)? else {
+            return Ok(None);
+        };
+        let left = if wait_ms == 0 {
+            0
+        } else {
+            deadline.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX)) as u32
+        };
+        let Some(legacy) = MutexLock::claim(LEGACY_MUTEX, left)? else {
+            drop(current);
+            return Ok(None);
+        };
+        Ok(Some(Self { _current: current, _legacy: legacy }))
+    }
+}
+
+fn signal_quit(name: PCWSTR) -> Result<bool> {
+    if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, name) } {
         let event = Handle(event);
         unsafe { SetEvent(event.0) }?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn quit_running() -> Result<()> {
+    // 事件都不存在，说明没有程序在运行。
+    let current = signal_quit(QUIT)?;
+    let legacy = signal_quit(LEGACY_QUIT)?;
+    if current || legacy {
         Running::claim(TAKEOVER_MS)?.ok_or("正在运行的程序没有响应，请在任务管理器中结束它")?;
     }
     Ok(())
@@ -127,7 +161,9 @@ fn start(options: Options, perf: Option<Perf>) -> Result<()> {
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe { SetEvent(quit.0) }?;
     }
-    let _running = Running::claim(TAKEOVER_MS)?.ok_or("另一个 Cat Cursor 没有响应，请在任务管理器中结束它")?;
+    // 旧名称的程序在运行时也请它正常退出，避免同时出现两只。
+    let _ = signal_quit(LEGACY_QUIT)?;
+    let _running = Running::claim(TAKEOVER_MS)?.ok_or("另一个 DeskPaw 或旧版程序没有响应，请在任务管理器中结束它")?;
     unsafe { ResetEvent(quit.0) }?;
 
     let default_hook = std::panic::take_hook();
@@ -160,13 +196,21 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
         log(&format!("快捷键 Ctrl+Alt+Shift+C 注册失败，可能已被其他程序占用：{e}"));
     }
     let dir = std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?;
-    // 播放内置操作时用默认设置，不读也不改用户的设置。
+    // 播放内置操作时用默认设置，不读也不改用户的设置，也不触发迁移。
     let scratch =
-        origin.map(|_| Scratch(std::env::temp_dir().join(format!("cat-cursor-playback-{}", std::process::id()))));
-    let mut store = Store::open(match &scratch {
+        origin.map(|_| Scratch(std::env::temp_dir().join(format!("deskpaw-playback-{}", std::process::id()))));
+    let store_dir = match &scratch {
         Some(scratch) => scratch.0.clone(),
-        None => std::path::Path::new(&dir).join("CatCursorRs"),
-    })?;
+        None => {
+            let root = std::path::Path::new(&dir);
+            let migration = cat_settings::migrate::prepare(&root.join("CatCursorRs"), &root.join("DeskPaw"));
+            if let cat_settings::migrate::Migration::Fallback { error, .. } = &migration {
+                log(&format!("设置迁移失败，本次暂继续使用旧目录：{error}"));
+            }
+            migration.dir().to_path_buf()
+        }
+    };
+    let mut store = Store::open(store_dir)?;
     if scratch.is_some() {
         store.update(|s| s.sounds = false)?;
     }
@@ -217,7 +261,7 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
     let mut before = Instant::now();
     let mut failures = 0;
     let mut last_alpha = 255;
-    let short_nap = std::env::var_os("CAT_TRIAL_NAP").is_some();
+    let short_nap = std::env::var_os("DESKPAW_TRIAL_NAP").is_some();
     loop {
         // 必须用 MsgWaitForMultipleObjectsEx 查看队列。只调用 PeekMessage 时，鼠标静止约 5 秒后
         // 窗口会被系统当作无响应，猫身后出现黑框（上游 PR #88）。

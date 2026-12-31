@@ -105,7 +105,7 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
     let work = desktop::work_area(at)?;
     let (width, height) = fit(scale_at(at), work);
     let mut ui = Studio::new(s, width as f32 / 960.)?;
-    let class = w!("CatCursorStudio");
+    let class = w!("DeskPawStudio");
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
         let wc = WNDCLASSW {

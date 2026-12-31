@@ -13,7 +13,7 @@ use windows::Win32::UI::Input::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const CLASS: PCWSTR = w!("CatCursorRsOverlay");
+pub const CLASS: PCWSTR = w!("DeskPawOverlay");
 
 /// 窗口过程收到、等待主循环处理的消息。
 #[derive(Clone, Copy, Default)]
@@ -52,10 +52,10 @@ impl Overlay {
         Self::create(display, width, height, CLASS, false)
     }
     pub fn ball() -> Result<Self> {
-        Self::create(Display::Layered, 64, 64, w!("CatCursorRsYarn"), true)
+        Self::create(Display::Layered, 64, 64, w!("DeskPawYarn"), true)
     }
     pub fn food() -> Result<Self> {
-        Self::create(Display::Layered, 64, 64, w!("CatCursorRsFood"), false)
+        Self::create(Display::Layered, 64, 64, w!("DeskPawFood"), false)
     }
 
     pub fn interactive(&self, on: bool) -> Result<()> {
