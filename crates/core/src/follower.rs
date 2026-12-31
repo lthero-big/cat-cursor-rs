@@ -1,4 +1,4 @@
-use crate::{math::*, Act, Anchor, Body, Rng, State};
+use crate::{math::*, Act, Anchor, Body, Plaything, Rng, State};
 
 /// 一帧的鼠标状态。y 向上。真实程序从系统读取，测试里用脚本给出。
 #[derive(Clone, Copy, Debug, Default)]
@@ -19,6 +19,8 @@ pub struct MouseSample {
     pub busy: bool,
     /// 角色应缩小，例如指针在文字上。
     pub small: bool,
+    /// 上一帧以来是否有键盘打字（由调用方传入，核心不监听键盘）。
+    pub typed: bool,
 }
 
 /// 决定角色做什么、站在哪里。
@@ -31,6 +33,10 @@ pub struct Follower {
     pub size: f64,
     pub anchor: Anchor,
     pub allow_sleep: bool,
+    /// 闲置时玩什么玩具；默认不玩，由上层按用户设置填入。
+    pub toy: Plaything,
+    /// 既无鼠标操作也无打字的安静时长，秒。
+    pub calm: f64,
     /// 当前缩小到几成。
     pub shrink: f64,
     /// 鼠标多久没动，秒。
@@ -40,6 +46,9 @@ pub struct Follower {
     /// 需要配声音的动作开始的那一帧才有值。
     pub cue: Option<Act>,
     rng: Rng,
+    toy_rng: Rng,
+    play_from: f64,
+    play_for: f64,
     last: Option<P2>,
     /// 像牵绳一样拖在指针后面，让角色面朝前进方向。
     trail: Option<P2>,
@@ -58,8 +67,12 @@ pub struct Follower {
     reversals: Vec<(f64, f64)>,
 }
 
-/// 闲置多少秒后睡觉。
+/// 不开启玩具时，闲置多少秒后睡觉。
 const SLEEP_AFTER: f64 = 40.0;
+/// 开启玩具时，闲置多少秒后睡觉。
+const SLEEP_AFTER_WITH_TOY: f64 = 80.0;
+/// 派生玩具随机流用的固定混洗常量，避免扰动主随机流（眨眼、抖耳、伸懒腰）。
+const TOY_RNG_SALT: u64 = 0x544F_5953_5F52_4E47;
 
 impl Follower {
     pub fn new(anchor: Anchor, seed: u64) -> Self {
@@ -69,11 +82,16 @@ impl Follower {
             size: 1.0,
             anchor,
             allow_sleep: true,
+            toy: Plaything::None,
+            calm: 0.0,
             shrink: 1.0,
             idle: 0.0,
             gap: 0.0,
             cue: None,
             rng: Rng::new(seed),
+            toy_rng: Rng::new(seed ^ TOY_RNG_SALT),
+            play_from: 12.0,
+            play_for: 15.0,
             last: None,
             trail: None,
             down_at: None,
@@ -125,6 +143,15 @@ impl Follower {
         }
         if self.idle < was_idle {
             self.next_stretch = self.rng.range(12.0, 17.0);
+        }
+        if self.idle == 0.0 || m.typed {
+            if self.calm > 0.0 {
+                self.play_from = self.toy_rng.range(11.0, 14.0);
+                self.play_for = self.toy_rng.range(14.0, 20.0);
+            }
+            self.calm = 0.0;
+        } else {
+            self.calm += dt;
         }
         self.shrink += (if m.small { 0.62 } else { 1.0 } - self.shrink) * ease(12.0, dt);
         let k = self.scale();
@@ -254,6 +281,7 @@ impl Follower {
         k: f64,
         body: &mut impl Body,
     ) {
+        let sleep_after = if self.toy == Plaything::None { SLEEP_AFTER } else { SLEEP_AFTER_WITH_TOY };
         let interruptible = matches!(act, Act::Stretch | Act::Wake) && moving && dist > 70.0 * k;
         if let Some(s) = shake {
             if s == Act::Fall {
@@ -296,8 +324,20 @@ impl Follower {
             self.state.play(Act::Loading, false);
         } else if act == Act::Sleep && self.idle < 0.1 {
             self.state.play(Act::Wake, false);
-        } else if self.idle > SLEEP_AFTER && self.allow_sleep {
+        } else if self.idle > sleep_after && self.allow_sleep {
             self.state.play(Act::Sleep, false);
+        } else if self.toy != Plaything::None && self.calm > self.play_from {
+            self.state.toys = self.toy;
+            if self.calm < self.play_from + self.play_for {
+                if self.state.act != Act::Play {
+                    let picked = self.toy.pick(&mut self.toy_rng);
+                    self.state.play_toy(picked, false);
+                }
+            } else {
+                self.play_from = self.calm + self.toy_rng.range(8.0, 14.0);
+                self.play_for = self.toy_rng.range(14.0, 20.0);
+                self.state.play(Act::Sit, false);
+            }
         } else if self.idle > 6.0 {
             if self.idle > self.next_stretch {
                 self.next_stretch = self.idle + self.rng.range(14.0, 24.0);
