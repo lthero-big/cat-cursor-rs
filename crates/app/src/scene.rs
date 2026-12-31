@@ -74,11 +74,13 @@ impl<'a> Scene<'a> {
     pub fn step(&mut self, dt: f64, m: &MouseSample, options: Options) -> Option<Sound> {
         let old = self.cat.pos;
         self.cat.step(dt, m, &mut self.body);
-        // core 的指数跟随速率固定为 11/22。只换算位移，保持动画时钟和锁定动作的牵引比例。
-        let (base, rate) = if m.left { (22., options.follow_dragging) } else { (11., options.follow) };
-        let ratio = (-rate * dt).exp_m1() / (-base * dt).exp_m1();
-        self.cat.pos.x = old.x + (self.cat.pos.x - old.x) * ratio;
-        self.cat.pos.y = old.y + (self.cat.pos.y - old.y) * ratio;
+        // 醒来后由核心限速，普通跟随才把 11/22 换算成用户设置的速率。
+        if !self.cat.catching_up() {
+            let (base, rate) = if m.left { (22., options.follow_dragging) } else { (11., options.follow) };
+            let ratio = (-rate * dt).exp_m1() / (-base * dt).exp_m1();
+            self.cat.pos.x = old.x + (self.cat.pos.x - old.x) * ratio;
+            self.cat.pos.y = old.y + (self.cat.pos.y - old.y) * ratio;
+        }
         let sound = match self.cat.cue? {
             Act::LeftPaw | Act::BothPaws => Sound::Click,
             Act::RightPaw => Sound::RightClick,
@@ -217,6 +219,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wake_chase_ignores_follow_multiplier() {
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let all = cat_core::builtins();
+        let mut scene = Scene::new(&all[0], 1, &Default::default());
+        scene.cat.jump(p2(0., 0.));
+        scene.cat.state.play(Act::Fall, true);
+        let input = MouseSample { p: p2(4000., 0.), ..Default::default() };
+        while !scene.cat.state.finished() {
+            scene.step(1. / 60., &input, options);
+            assert_eq!(scene.cat.pos, p2(0., 0.));
+        }
+        for _ in 0..60 {
+            let last = scene.cat.pos;
+            scene.step(1. / 60., &input, options);
+            assert!((scene.cat.pos.x - last.x).abs() < 105.);
+        }
+        assert!(scene.cat.gap < 40.);
+    }
     #[test]
     fn crossing_displays_preserves_physical_feet() {
         let all = cat_core::builtins();

@@ -44,7 +44,7 @@ pub struct PictureFrame {
 pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
     // 按 f64 计算，与上游一致。
     let (t, time, w) = (s.t as f64, s.time as f64, s.phase as f64 * 2.0 * std::f64::consts::PI);
-    let left = if libm::cos(s.heading as f64) <= 0.0 { 1.0 } else { -1.0 };
+    let left = if s.faces_left() { 1.0 } else { -1.0 };
     let sin = libm::sin;
     let pi = std::f64::consts::PI;
     let (mut x, mut y, mut rot) = (0.0, 0.0, 0.0);
@@ -126,5 +126,40 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
         foot,
         shadow: [122.0 - 28.0 * sx, 50.0, 60.0 * sx, 16.0],
         shadow_alpha: 33.0 / 255.0,
+    }
+}
+
+impl PictureFrame {
+    // 换到共同的旋转中心再插值，避免翻滚时脚底锚点跳到图片中央。
+    fn centered(mut self) -> Self {
+        let dy = (0.5 - self.foot) * self.side * self.scale[1];
+        self.at[0] -= self.rotation.sin() * dy;
+        self.at[1] += self.rotation.cos() * dy;
+        self.foot = 0.5;
+        self
+    }
+
+    pub(crate) fn approach(self, target: Self, dt: f32) -> Self {
+        let mut a = self.centered();
+        let b = target.centered();
+        let angle = crate::math::wrap_angle(b.rotation - a.rotation);
+        let distance = (b.at[0] - a.at[0]).hypot(b.at[1] - a.at[1]);
+        let resize = (b.scale[0] - a.scale[0]).hypot(b.scale[1] - a.scale[1]);
+        let radius = a.scale[0].hypot(a.scale[1]).max(b.scale[0].hypot(b.scale[1]));
+        // 平移、缩放、旋转的路程之和是四角位移的上界。小动作（含落爪）直接跟上。
+        let travel = distance + a.side * 0.5 * (resize + radius * angle.abs());
+        let k = (900.0 * dt / travel).min(16.0 * dt / angle.abs());
+        if k >= 1.0 {
+            return target;
+        }
+        a.rotation = crate::math::wrap_angle(a.rotation + angle * k);
+        for i in 0..2 {
+            a.at[i] += (b.at[i] - a.at[i]) * k;
+            a.scale[i] += (b.scale[i] - a.scale[i]) * k;
+        }
+        for i in 0..4 {
+            a.shadow[i] += (b.shadow[i] - a.shadow[i]) * k;
+        }
+        a
     }
 }

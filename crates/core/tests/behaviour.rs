@@ -206,7 +206,7 @@ fn gentle_shake_purrs_and_hard_shake_falls() {
 }
 
 #[test]
-fn glides_along_while_spinning_or_purring() {
+fn fall_stays_put_while_purr_glides() {
     for (act, mouse) in [(Act::Fall, shake as fn(f64) -> MouseSample), (Act::Purr, pet)] {
         let mut l = Live::fresh();
         for i in 0..200 {
@@ -220,7 +220,9 @@ fn glides_along_while_spinning_or_purring() {
             let before = l.f.pos;
             l.step(DT, at(500.0 + 400.0 * q.sin(), 900.0 - 400.0 * q.cos()));
             assert_eq!(l.act(), act, "第 {i} 帧");
-            if i > 30 {
+            if act == Act::Fall {
+                assert_eq!(l.f.pos, before);
+            } else if i > 30 {
                 assert!(l.f.gap < 260.0, "{act:?} 落后 {}", l.f.gap);
                 assert!(l.away(before.x, before.y) >= 2.0, "{act:?} 停住了");
             }

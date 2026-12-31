@@ -182,7 +182,7 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         // 窗口会被系统当作无响应，猫身后出现黑框（上游 PR #88）。
         let wait = if !store.settings().enabled {
             500
-        } else if scene.cat.idle > 0.5 && scene.cat.state.act != cat_core::Act::Play && !ball.yarn.is_moving() {
+        } else if scene.cat.state.act == cat_core::Act::Sleep && scene.cat.state.t > 45.0 && !ball.yarn.is_moving() {
             33
         } else {
             0

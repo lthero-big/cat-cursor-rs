@@ -38,6 +38,7 @@ pub struct State {
     pub from: Act,
     /// 动作每开始一次加一，画法靠它发现“换动作”或“同一动作重来”。
     pub starts: u32,
+    spin_offset: f32,
     left: bool,
     blink_at: f32,
     twitch_at: f32,
@@ -64,6 +65,7 @@ impl Default for State {
             toy_show: 0.0,
             from: Act::Idle,
             starts: 0,
+            spin_offset: 0.0,
             left: true,
             blink_at: 2.0,
             twitch_at: 3.0,
@@ -81,7 +83,9 @@ impl State {
         s.toy_show = if act == Act::Play { 1.0 } else { 0.0 };
         s.time = t;
         s.phase = t * gait;
-        s.roll_angle = t * s.roll_speed;
+        if act == Act::Roll {
+            s.roll_angle = wrap_angle(t * s.roll_speed);
+        }
         s.left = cos(heading) <= 0.0;
         s
     }
@@ -98,13 +102,12 @@ impl State {
         if act == self.act && !restart {
             return;
         }
+        self.spin_offset = wrap_angle(self.spin());
         self.from = self.act;
         self.act = act;
         self.t = 0.0;
         self.starts = self.starts.wrapping_add(1);
-        if act == Act::Roll {
-            self.roll_angle = 0.0;
-        }
+
         if act == Act::Play {
             match self.toys {
                 Plaything::None | Plaything::Yarn => self.toy = Toy::Yarn,
@@ -130,7 +133,17 @@ impl State {
         self.toy.spot(self.toy_time)
     }
 
+    fn spin_return(&self, dt: f32) -> f32 {
+        self.spin_offset.clamp(-8.0 * dt, 8.0 * dt)
+    }
+
+    /// 打断呼噜后，回正和转身共用原来的转速上限。
+    pub(crate) fn turn_limit(&self, dt: f32) -> f32 {
+        15.0 * dt - self.spin_return(dt).abs()
+    }
+
     pub fn step(&mut self, dt: f32, rng: &mut Rng) {
+        self.spin_offset -= self.spin_return(dt);
         self.time += dt;
         if self.held && self.act.is_tap() && self.t > 0.16 {
             self.t = 0.16;
@@ -148,7 +161,10 @@ impl State {
         self.toy_show += (target_show - self.toy_show) * (1.0 - libm::expf(-show_rate * dt));
         self.phase = frac(self.phase + self.gait * dt);
         if self.act == Act::Roll {
-            self.roll_angle += self.roll_speed * dt;
+            self.roll_angle = wrap_angle(self.roll_angle + self.roll_speed * dt);
+        } else {
+            self.roll_speed = 0.0;
+            self.roll_angle -= self.roll_angle.clamp(-10.0 * dt, 10.0 * dt);
         }
         if self.time > self.blink_at + 0.16 {
             self.blink_at = self.time + rng.range(1.8, 4.5) as f32;
@@ -186,11 +202,12 @@ impl State {
     }
     /// 在朝向之外额外转过的角度：打呼噜时转一圈，晕倒前转两圈。
     pub fn spin(&self) -> f32 {
-        match self.act {
-            Act::Purr => smooth(self.t / 2.0) * 2.0 * PI,
-            Act::Fall => smooth(self.t / 0.8) * 4.0 * PI,
-            _ => 0.0,
-        }
+        self.spin_offset
+            + match self.act {
+                Act::Purr => smooth(self.t / 2.0) * 2.0 * PI,
+                Act::Fall => smooth(self.t / 0.8) * 4.0 * PI,
+                _ => 0.0,
+            }
     }
 
     /// 逐帧角色此刻该显示第几帧。`count` 是这个动作的帧数，`fps` 只用于没有固定时长的动作。
