@@ -52,16 +52,13 @@ impl Frame {
 
 impl Gpu {
     /// 优先用省电的显卡，没有显卡时用系统自带的软件渲染。
-    pub fn new(
-        instance: &wgpu::Instance,
-        surface: Option<&wgpu::Surface<'_>>,
-    ) -> Result<(Self, wgpu::Adapter), Box<dyn Error>> {
+    pub fn new(instance: &wgpu::Instance, measure: bool) -> Result<(Self, wgpu::Adapter), Box<dyn Error>> {
         // 测量时才需要；显卡不支持就不测这一项。
-        let wanted = if perf::on() { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
-        let Opened { adapter, device, queue, fault, name } = device::open(instance, surface, false, wanted)?;
+        let wanted = if measure { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
+        let Opened { adapter, device, queue, fault, name } = device::open(instance, None, false, wanted)?;
 
         let mut renderer = Renderer::new(&device, &queue, FORMAT);
-        if perf::on() {
+        if measure {
             renderer.measure();
         }
         Ok((
@@ -240,7 +237,7 @@ mod tests {
     #[ignore = "需要可用的显卡或软件渲染驱动"]
     fn composites_every_skin_on_transparent_pixels() {
         let instance = device::instance();
-        let (mut gpu, _) = Gpu::new(&instance, None).unwrap();
+        let (mut gpu, _) = Gpu::new(&instance, false).unwrap();
         for scale in [0.72, 1.08] {
             let frame = Frame::new(scale);
             let size = frame.size;
@@ -284,7 +281,7 @@ mod tests {
     #[ignore = "需要可用的显卡或软件渲染驱动"]
     fn a_larger_frame_shows_the_same_picture() {
         let instance = device::instance();
-        let (mut gpu, _) = Gpu::new(&instance, None).unwrap();
+        let (mut gpu, _) = Gpu::new(&instance, false).unwrap();
         let all = cat_core::builtins();
         for (id, scale) in [("midnight", 0.36), ("midnight", 0.72), ("fox", 1.13), ("corgi", 0.72), ("bear", 1.5)] {
             let c = all.iter().find(|c| c.id == id).unwrap();

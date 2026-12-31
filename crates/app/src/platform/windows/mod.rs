@@ -255,6 +255,53 @@ fn start(options: Options, perf: Option<Perf>, entry: &update::Entry) -> Result<
     follow_mouse(options, &quit, guarded.is_ok(), perf, entry)
 }
 
+/// 外层 None 表示退出，内层是本轮的宠物右键位置。
+fn pump(quit: &Handle, overlay: &Overlay, wait: u32) -> Option<Option<POINT>> {
+    if unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) } == WAIT_OBJECT_0
+    {
+        return None;
+    }
+    let mut pet_click = None;
+    let mut msg = MSG::default();
+    while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+        if msg.message == WM_RBUTTONUP && msg.hwnd == overlay.hwnd {
+            pet_click = Some(msg.pt);
+            continue;
+        }
+        if msg.message == WM_QUIT {
+            return None;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    (!INBOX.get().quit).then_some(pet_click)
+}
+
+/// 连续测到第二次显示后的消息循环，覆盖首帧提交后等待交换链的时间。
+struct PumpGap {
+    label: &'static str,
+    last: Instant,
+    longest: Duration,
+    frames: u8,
+}
+
+impl PumpGap {
+    fn new(label: &'static str) -> Self {
+        Self { label, last: Instant::now(), longest: Duration::ZERO, frames: 0 }
+    }
+    fn tick(&mut self) {
+        let now = Instant::now();
+        self.longest = self.longest.max(now - self.last);
+        self.last = now;
+    }
+    fn report(&self) {
+        log(&format!("{}主线程消息循环最长间隔 {:.2?}", self.label, self.longest));
+    }
+}
+
 fn follow_mouse(
     mut options: Options,
     quit: &Handle,
@@ -272,6 +319,7 @@ fn follow_mouse(
     }
     // 窗口按最大的角色准备，调大小和换屏幕时都不用重建。
     let mut largest = desktop::largest_scale();
+    let mut startup = PumpGap::new("启动");
     let overlay = Overlay::new(options.display, Frame::new(largest).size)?;
     if let Err(e) = overlay.listen() {
         log(&format!("点击和滚轮监听失败：{e}"));
@@ -330,11 +378,21 @@ fn follow_mouse(
     let mut volume = system::Volume::new();
 
     // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
-    let mut first = Presenter::new(options.display, &overlay, Frame::new(largest.max(scale)))?;
+    let preparation = present::prepare(selected)?;
+    while !preparation.is_finished() {
+        if pump(quit, &overlay, 10).is_none() {
+            return Ok(Exit::Quit);
+        }
+        startup.tick();
+    }
+    let mut first = Presenter::new(options.display, &overlay, Frame::new(largest.max(scale)), preparation)?;
     first.show(&overlay, desktop::point(scene.feet()), Frame::new(largest.max(scale)), &scene, scale)?;
     let gpu_name = first.gpu_name().to_owned();
     // 显卡出错后、重建之前为空。
     let mut presenter = Some(first);
+    startup.frames = 1;
+    let mut gap = Some(startup);
+    let mut preparing: Option<present::Preparation> = None;
     let tray = tray::Tray::new(&overlay)?;
     window::RESTART.set(tray.restart);
     overlay.show(store.settings().enabled);
@@ -373,30 +431,15 @@ fn follow_mouse(
         } else {
             0
         };
-        if unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
-            == WAIT_OBJECT_0
-        {
-            return Ok(Exit::Quit);
-        }
-        let mut pet_click = None;
-        let mut msg = MSG::default();
-        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-            if msg.message == WM_RBUTTONUP && msg.hwnd == overlay.hwnd {
-                pet_click = Some(msg.pt);
-                continue;
-            }
-            if msg.message == WM_QUIT {
-                return Ok(Exit::Quit);
-            }
-            unsafe {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+        let Some(pet_click) = pump(quit, &overlay, wait) else { return Ok(Exit::Quit) };
+        if let Some(sample) = &mut gap {
+            sample.tick();
+            if sample.frames >= 2 {
+                sample.report();
+                gap = None;
             }
         }
         let news = INBOX.take();
-        if news.quit {
-            return Ok(Exit::Quit);
-        }
         if news.display_changed {
             largest = desktop::largest_scale();
         }
@@ -704,18 +747,31 @@ fn follow_mouse(
                 fault.lose(p);
                 p.show(&overlay, feet, room, &scene, scale)
             }
-            None if backoff.ready(now) => fault
-                .rebuild()
-                .and_then(|()| Presenter::new(options.display, &overlay, room))
-                .and_then(|mut p| p.show(&overlay, feet, room, &scene, scale).map(|()| p))
-                .map(|p| {
-                    log(&format!("已重新准备显示：{}", p.gpu_name()));
-                    presenter = Some(p);
-                    backoff.recovered(Instant::now());
-                }),
+            None if preparing.as_ref().is_some_and(|job| job.is_finished()) => {
+                Presenter::new(options.display, &overlay, room, preparing.take().unwrap())
+                    .and_then(|mut p| p.show(&overlay, feet, room, &scene, scale).map(|()| p))
+                    .map(|p| {
+                        log(&format!("已重新准备显示：{}", p.gpu_name()));
+                        presenter = Some(p);
+                        backoff.recovered(Instant::now());
+                    })
+            }
+            None if preparing.is_none() && backoff.ready(now) => {
+                gap = Some(PumpGap::new("重建"));
+                fault.rebuild().and_then(|()| {
+                    preparing = Some(present::prepare(scene.character)?);
+                    Ok(())
+                })
+            }
             None => Ok(()),
         };
+        if presenter.is_some() {
+            if let Some(gap) = &mut gap {
+                gap.frames += 1;
+            }
+        }
         if let Err(e) = shown {
+            gap = None;
             presenter = None;
             let Some(wait) = backoff.fail(Instant::now()) else {
                 return Err(format!("显示失败，程序已停止：{e}").into());

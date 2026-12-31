@@ -15,6 +15,42 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
+/// 后台只用离屏纹理，不持有窗口或交换链。退出时可以直接放下线程句柄。
+pub struct Prepared {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    gpu: Gpu,
+}
+
+pub type Preparation = std::thread::JoinHandle<std::result::Result<Prepared, String>>;
+
+pub fn prepare(character: &cat_core::Character) -> std::io::Result<Preparation> {
+    // 性能开关是线程局部的，必须从窗口线程传进来。
+    let measure = perf::on();
+    let character = character.clone();
+    std::thread::Builder::new().name("prepare-display".into()).spawn(move || {
+        let start = std::time::Instant::now();
+        let instance = cat_render::device::instance();
+        let (mut gpu, adapter) = Gpu::new(&instance, measure).map_err(|e| e.to_string())?;
+        let ready = start.elapsed();
+        // 软件渲染器可能到第一次执行才编译。读回小画面，确保同一条管线已执行完。
+        let scene = Scene::new(&character, 1, &Default::default());
+        let off = Offscreen::new(&gpu, Frame::new(0.36));
+        gpu.read(&off, &scene, 0.36, |_| {}).map_err(|e| e.to_string())?;
+        let drawn = start.elapsed();
+        super::log(&format!(
+            "后台设备和管线 {:.1?}，首次离屏绘制含读回 {:.1?}，显卡绘制角色毫秒 {:?}",
+            ready,
+            drawn - ready,
+            gpu.timings()
+        ));
+        if let Some(error) = gpu.fault() {
+            return Err(error);
+        }
+        Ok(Prepared { instance, adapter, gpu })
+    })
+}
+
 pub enum Presenter {
     /// 显卡直接显示：DirectComposition 交换链，预乘透明度。
     ///
@@ -34,10 +70,9 @@ pub enum Presenter {
 
 impl Presenter {
     /// `room` 能放下最大的角色。
-    pub fn new(display: Display, overlay: &Overlay, room: Frame) -> Result<Self> {
-        let instance = cat_render::device::instance();
+    pub fn new(display: Display, overlay: &Overlay, room: Frame, preparation: Preparation) -> Result<Self> {
+        let Prepared { instance, adapter, gpu } = preparation.join().map_err(|_| "后台准备显示失败")??;
         if display == Display::Layered {
-            let (gpu, _) = Gpu::new(&instance, None)?;
             return Ok(Self::Layered { picture: Picture::new(room.size)?, off: Offscreen::new(&gpu, room), gpu });
         }
 
@@ -49,7 +84,9 @@ impl Presenter {
                 raw_window_handle: RawWindowHandle::Win32(Win32WindowHandle::new(hwnd)),
             })
         }?;
-        let (gpu, adapter) = Gpu::new(&instance, Some(&surface))?;
+        if !adapter.is_surface_supported(&surface) {
+            return Err("显卡不支持这个窗口".into());
+        }
         let can = surface.get_capabilities(&adapter);
         if !can.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) || !can.formats.contains(&FORMAT) {
             return Err("这台电脑不支持 wgpu 透明窗口，请改用 --display layered 启动".into());
