@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic from-scratch synthesizer for cat-cursor-rs sound effects.
+"""Deterministic from-scratch synthesizer for DeskPaw sound effects.
 
 Generates all 11 embedded mono 48 kHz 16-bit PCM WAV files in
 `crates/audio/sounds/` using only the Python 3 standard library.
@@ -1267,7 +1267,7 @@ def clip_metrics(pcm: list[int]) -> dict[str, float]:
 def build_preview_zip(zip_path: Path) -> None:
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     readme_lines = [
-        "cat-cursor-rs 自制音效试听包",
+        "DeskPaw 自制音效试听包",
         "==============================",
         "",
         "全部音效均由仓库内脚本 crates/audio/scripts/generate_sounds.py 从零合成，",
@@ -1294,7 +1294,7 @@ def build_preview_zip(zip_path: Path) -> None:
 
 def main() -> int:
     default_out = Path(__file__).resolve().parent.parent / "sounds"
-    parser = argparse.ArgumentParser(description="Synthesize cat-cursor-rs WAV sound effects.")
+    parser = argparse.ArgumentParser(description="Synthesize DeskPaw WAV sound effects.")
     parser.add_argument("--out-dir", type=Path, default=default_out, help="Output directory for WAVs")
     parser.add_argument("--check", action="store_true", help="Verify existing WAVs match script output byte-for-byte")
     parser.add_argument("--stats", action="store_true", help="Print acoustic statistics for all clips and candidates")

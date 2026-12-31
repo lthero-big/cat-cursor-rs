@@ -8,16 +8,21 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// 下载地址。仓库改名或搬家时只改这里；编译时可用环境变量改写，供本地测试。
+/// 正式的下载地址。仓库改名或搬家时只改这里。
+const OFFICIAL_URL: &str = "https://github.com/lthero-big/deskpaw/releases/latest/download";
+/// 正式签名密钥的公钥，`scripts/package-update.sh --public-key` 的输出。
+/// 已发布的程序只认它，换掉后旧版本就收不到更新。
+const OFFICIAL_KEY: &str = "afbceaf1e02ec603c6fd26855544bc8a1eb2063160a20aa799fd187fb880b1a2";
+
+/// 编译时可用环境变量改写，供本地测试。
 const BASE_URL: &str = match option_env!("DESKPAW_UPDATE_URL") {
     Some(url) => url,
-    None => "https://github.com/lthero-big/cat-cursor-rs/releases/latest/download",
+    None => OFFICIAL_URL,
 };
-/// 验证更新签名的公钥，`scripts/package-update.sh --public-key` 的输出。
-/// 正式密钥确定后填在这里。为空时没有更新功能，也不联网。
+/// 编译时可用环境变量改写，供本地测试；改写为空时没有更新功能，也不联网。
 const PUBLIC_KEY: &str = match option_env!("DESKPAW_UPDATE_KEY") {
     Some(key) => key,
-    None => "",
+    None => OFFICIAL_KEY,
 };
 /// 本程序的版本号，打包时的 `--version` 必须与它相同。
 pub const VERSION: &str = env!("DESKPAW_VERSION");
@@ -28,7 +33,7 @@ pub const HEALTHY_AFTER: Duration = Duration::from_secs(10);
 const CONFIRM_LIMIT: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(200);
 
-/// 没有填公钥时返回 `None`。
+/// 公钥被改写为空时返回 `None`。
 pub fn updater(exe: PathBuf) -> Option<Result<Updater, Error>> {
     if PUBLIC_KEY.is_empty() {
         return None;
@@ -405,12 +410,15 @@ mod tests {
             self.home.path().join("deskpaw.exe")
         }
         fn updater(&self, current: &str) -> Updater {
+            self.updater_with(current, common::key().verifying_key().to_bytes())
+        }
+        fn updater_with(&self, current: &str, public_key: [u8; 32]) -> Updater {
             Updater::new(Config {
                 app: "deskpaw".into(),
                 exe: self.exe(),
                 current: current.parse().unwrap(),
                 base_url: self.server.base_url.clone(),
-                public_key: common::key().verifying_key().to_bytes(),
+                public_key,
                 download_timeout: Duration::from_secs(20),
             })
             .unwrap()
@@ -433,6 +441,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         notices
+    }
+
+    #[test]
+    fn official_key_and_address_are_usable() {
+        assert!(OFFICIAL_URL.starts_with("https://"));
+        let key = cat_update::parse_public_key(OFFICIAL_KEY).expect("公钥无效");
+        let setup = Setup::new(Fault::None);
+        // 用别的密钥签名的更新
+        setup.publish("0.2.0", "new");
+        let error = setup.updater_with("0.1.0", key).check(&*common::client(Duration::from_secs(5))).unwrap_err();
+        assert!(matches!(error, Error::BadSignature), "{error}");
+        // 程序实际使用的配置
+        assert!(matches!(updater(setup.exe()), Some(Ok(_))));
     }
 
     #[test]
