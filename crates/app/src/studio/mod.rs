@@ -1,7 +1,8 @@
 //! Shared by the Windows host and headless screenshot tests.
 mod pages;
 mod paint;
-use cat_core::{Character, Look, Outfit, Slot, Wardrobe, Worn};
+mod wardrobe;
+use cat_core::{Character, Garment, Look, Outfit, Slot, Wardrobe, Worn};
 use cat_settings::{Plaything, Settings};
 use paint::Canvas;
 use tiny_skia::Pixmap;
@@ -51,6 +52,24 @@ pub fn outfit(s: &Settings, c: &Character) -> Outfit {
         .and_then(|v| Outfit::parse("outfit", v.to_string().as_bytes()).ok())
         .unwrap_or_else(|| c.outfit.clone())
 }
+/// 搭配的名称，最多八个字，空位为 `\0`。
+pub type Label = [char; 8];
+fn label(s: &str) -> Label {
+    let mut v = ['\0'; 8];
+    v.iter_mut().zip(s.trim().chars()).for_each(|(to, c)| *to = c);
+    v
+}
+/// 保存的搭配：在搭配的内容之外多一个 `name`。
+fn preset(v: &serde_json::Value) -> Option<(String, Outfit)> {
+    let mut v = v.as_object()?.clone();
+    let name = v.remove("name").and_then(|n| n.as_str().map(str::to_owned)).unwrap_or_else(|| "搭配".into());
+    Some((name, Outfit::parse("preset", serde_json::Value::Object(v).to_string().as_bytes()).ok()?))
+}
+/// 还没用过的默认名称。
+fn unused(s: &Settings) -> String {
+    let taken: Vec<_> = s.presets.iter().filter_map(preset).map(|v| v.0).collect();
+    (1..).map(|n| format!("搭配 {n}")).find(|n| !taken.contains(n)).unwrap()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
@@ -76,22 +95,29 @@ pub enum Action {
     Rate(i32),
     ToyMenu,
     ToyPick(usize),
-    Menu(Slot),
+    /// 换装页切换部位。
+    Tab(usize),
     Wear(Slot, Option<usize>),
     Palette(Slot, usize),
     Color(Slot, usize, u32),
+    /// 取色框里的饱和度与明度、色相。
+    Shade,
+    Hue,
     Random,
     Clear,
     Save,
-    ConfirmSave,
+    ConfirmSave(Label),
     Load(usize),
     Delete(usize),
     ConfirmDelete(usize),
     Cancel,
-    More(i32),
+    /// 点在弹窗的空白处，什么也不做。
+    Hold,
     Close,
 }
 use Action::*;
+/// 一次修改：操作、滑块位置和随机种子。
+pub type Edit = (Action, f64, u64);
 pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u64) {
     let c = &all[selected(s, all)];
     let w = Wardrobe::builtin();
@@ -110,12 +136,19 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Rate(d) => s.follow_speed = (s.follow_speed + d as f64).clamp(1., 120.),
         ToyPick(i) => s.toy = Plaything::ALL[i],
         _ if matches!(c.look, Look::Picture(_)) => (),
-        ConfirmSave => s.presets.push(outfit(s, c).to_json()),
+        ConfirmSave(label) => {
+            let name: String = label.iter().take_while(|c| **c != '\0').collect();
+            let mut v = outfit(s, c).to_json();
+            v["name"] = if name.is_empty() { unused(s) } else { name }.into();
+            s.presets.push(v)
+        }
         ConfirmDelete(i) if i < s.presets.len() => {
             s.presets.remove(i);
         }
         Load(i) if i < s.presets.len() => {
-            s.outfits.insert(c.id.clone(), s.presets[i].clone());
+            if let Some((_, o)) = preset(&s.presets[i]) {
+                s.outfits.insert(c.id.clone(), o.to_json());
+            }
         }
         Wear(..) | Color(..) | Random | Clear => {
             let mut o = outfit(s, c);
@@ -126,7 +159,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
                         if let Some(g) = w.get(&item.item) {
                             item.colors.extend_from_slice(&g.colors[item.colors.len().min(g.colors.len())..]);
                             if let Some(v) = item.colors.get_mut(k) {
-                                *v = [16, 8, 0].map(|shift| ((rgb >> shift) & 255u32) as f32 / 255.);
+                                *v = wardrobe::rgb(rgb);
                             }
                             o.set(slot, Some(item));
                         }
@@ -147,11 +180,20 @@ pub struct Studio {
     all: Vec<Character>,
     page: usize,
     scroll: i32,
-    start: usize,
+    /// 换装页正在看的部位，`Slot::ALL` 里的序号。
+    slot: usize,
     popup: Option<Action>,
-    drag: Option<(Field, i32, i32)>,
+    /// 正在拖动的控件和它的范围。
+    drag: Option<(Action, paint::Rect)>,
+    /// 取色框的当前颜色。灰色没有色相，所以要单独记住。
+    hsv: [f32; 3],
+    /// 正在输入的搭配名称。`fresh` 表示还是默认名称，一输入就整个换掉。
+    typing: String,
+    fresh: bool,
     canvas: Canvas,
     dirty: bool,
+    /// 下一帧要给出整个窗口，而不只是预览。
+    full: bool,
     seed: u64,
 }
 impl Studio {
@@ -161,11 +203,15 @@ impl Studio {
             all: cat_core::builtins(),
             page: 0,
             scroll: 0,
-            start: 0,
+            slot: 0,
             popup: None,
             drag: None,
+            hsv: [0.; 3],
+            typing: String::new(),
+            fresh: false,
             canvas: Canvas::new(scale)?,
             dirty: true,
+            full: true,
             seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
                 as u64,
         })
@@ -180,23 +226,25 @@ impl Studio {
         self.dirty = true;
     }
     pub fn wheel(&mut self, delta: i32) {
-        self.popup = None;
-        let max = match self.page {
-            1 => (Slot::ALL.len() as i32 - 5).max(0),
-            2 => pages::overflow(),
+        if self.popup.is_some() {
+            return;
+        }
+        // 换装页按点滚动，画的时候再限制范围；设置页按行滚动
+        self.scroll = match self.page {
+            1 => (self.scroll + delta * 48).max(0),
+            2 => (self.scroll + delta).clamp(0, pages::overflow()),
             _ => 0,
         };
-        self.scroll = (self.scroll + delta).clamp(0, max);
         self.dirty = true;
     }
     pub fn release(&mut self) {
         self.drag = None;
     }
-    pub fn input(&mut self, x: i32, y: i32, down: bool) -> Option<(Action, f64, u64)> {
+    pub fn input(&mut self, x: i32, y: i32, down: bool) -> Option<Edit> {
         if down {
             self.drag = None;
             let hit = self.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).copied();
-            self.popup = None;
+            let open = self.popup.take();
             self.dirty = true;
             let (r, a) = hit?;
             match a {
@@ -205,46 +253,120 @@ impl Studio {
                     self.scroll = 0;
                     return None;
                 }
-                Menu(_) | Palette(..) | ToyMenu | Save | Delete(_) => {
+                Tab(i) => {
+                    self.slot = i;
+                    self.scroll = 0;
+                    return None;
+                }
+                Palette(slot, k) => {
+                    // 点在取色框自己的空白处时保持原样
+                    if open != Some(a) {
+                        let o = outfit(&self.settings, &self.all[selected(&self.settings, &self.all)]);
+                        let now = wardrobe::worn(&o, slot).and_then(|w| w.1.get(k).copied());
+                        self.hsv = wardrobe::to_hsv(now?);
+                    }
                     self.popup = Some(a);
                     return None;
                 }
-                Cancel => return None,
-                More(d) => {
-                    self.start = self.start.saturating_add_signed(d as isize);
+                Save => {
+                    self.typing = unused(&self.settings);
+                    self.fresh = true;
+                    self.popup = Some(a);
                     return None;
                 }
-                Slide(f) => self.drag = Some((f, r.x + 9, r.w - 18)),
-                _ => {
-                    if a == ConfirmSave {
-                        self.start = self.settings.presets.len().saturating_sub(2)
-                    }
-                    if matches!(a, ConfirmDelete(_)) {
-                        self.start = self.start.min(self.settings.presets.len().saturating_sub(4))
-                    }
-                    return self.apply(a, 0.);
+                ToyMenu | Delete(_) => {
+                    self.popup = Some(a);
+                    return None;
+                }
+                Hold => {
+                    self.popup = open;
+                    return None;
+                }
+                Cancel => return None,
+                Slide(_) => {
+                    let r = paint::Rect { x: r.x + 9, w: r.w - 18, ..r };
+                    self.drag = Some((a, r))
+                }
+                Shade | Hue => {
+                    self.popup = open;
+                    self.drag = Some((a, r))
+                }
+                _ => return self.apply(a, 0.),
+            }
+        }
+        let (a, r) = self.drag?;
+        let [u, v] = [(x - r.x) as f64 / r.w as f64, (y - r.y) as f64 / r.h as f64].map(|v| v.clamp(0., 1.));
+        match (a, self.popup) {
+            (Slide(_), _) => self.apply(a, u),
+            (_, Some(Palette(slot, k))) => {
+                if a == Hue {
+                    self.hsv[0] = u as f32
+                } else {
+                    (self.hsv[1], self.hsv[2]) = (u as f32, 1. - v as f32)
+                }
+                self.apply(Color(slot, k, wardrobe::from_hsv(self.hsv)), 0.)
+            }
+            _ => None,
+        }
+    }
+    /// 正在输入名称时，输入法候选窗的位置。
+    pub fn caret(&self) -> Option<(i32, i32)> {
+        (self.popup == Some(Save)).then_some(wardrobe::CARET)
+    }
+    /// 键盘输入，只在起名时有用。
+    pub fn typed(&mut self, ch: char) -> Option<Edit> {
+        if ch == '\u{1b}' && self.popup.take().is_some() {
+            self.drag = None;
+            self.dirty = true;
+        }
+        if self.popup != Some(Save) {
+            return None;
+        }
+        self.dirty = true;
+        match ch {
+            '\r' => {
+                self.popup = None;
+                return self.apply(ConfirmSave(label(&self.typing)), 0.);
+            }
+            '\u{8}' if !self.fresh => drop(self.typing.pop()),
+            '\u{8}' => self.typing.clear(),
+            _ if ch.is_control() => return None,
+            _ => {
+                if self.fresh {
+                    self.typing.clear()
+                }
+                if self.typing.chars().count() < label("").len() {
+                    self.typing.push(ch)
                 }
             }
         }
-        let (f, left, w) = self.drag?;
-        self.apply(Slide(f), ((x - left) as f64 / w as f64).clamp(0., 1.))
+        self.fresh = false;
+        None
     }
-    fn apply(&mut self, a: Action, v: f64) -> Option<(Action, f64, u64)> {
+    fn apply(&mut self, a: Action, v: f64) -> Option<Edit> {
         self.seed = self.seed.wrapping_add(1);
         edit(&mut self.settings, &self.all, a, v, self.seed);
+        if matches!(a, ConfirmSave(_)) {
+            self.scroll = i32::MAX / 2 // 滚到底，让新的搭配露出来
+        }
         self.dirty = true;
         Some((a, v, self.seed))
     }
-    pub fn frame(&mut self, time: f32) -> &Pixmap {
+    /// 窗口内容丢失后，下一帧重新给出整个窗口。
+    pub fn expose(&mut self) {
+        self.full = true;
+    }
+    /// 要更新的图片和位置（像素）。界面没变时只有预览里的角色。
+    pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
         let i = selected(&self.settings, &self.all);
-        let c = &self.all[i];
-        let o = outfit(&self.settings, c);
+        let o = outfit(&self.settings, &self.all[i]);
         if self.dirty {
             self.paint(i, &o);
             self.dirty = false;
+            self.full = true;
         }
-        let c = &self.all[i];
-        self.canvas.animate(c, &o, time)
+        let full = std::mem::take(&mut self.full);
+        self.canvas.animate(&self.all[i], &o, time, full)
     }
 }
 
@@ -270,9 +392,9 @@ mod tests {
             Rate(1),
             Wear(Slot::Head, Some(0)),
             Color(Slot::Head, 0, 0x114422),
-            ConfirmSave,
+            ConfirmSave(label("秋日出游")),
             Random,
-            ConfirmSave,
+            ConfirmSave(label("")),
             Clear,
             Load(0),
             ConfirmDelete(1),
@@ -290,7 +412,8 @@ mod tests {
         assert_eq!(s.toy, Plaything::Mouse);
         assert_eq!(s.selected, "marmalade");
         assert_eq!(s.presets.len(), 1);
-        assert_eq!(s.outfits[&s.selected], s.presets[0]);
+        let (name, look) = preset(&s.presets[0]).unwrap();
+        assert_eq!((name.as_str(), &look), ("秋日出游", &outfit(&s, &all[1])));
         assert_eq!(outfit(&s, &all[1]).get(Slot::Head).unwrap().colors[0], [17., 68., 34.].map(|v| v / 255.));
         live.apply(&s, true);
         assert_eq!(live.alpha, 77);
@@ -307,68 +430,215 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn colors_round_trip() {
+        for c in [0, 0xffffff, 0x808080, 0x2f8f83, 0xf2c53d, 0xff0000, 0x00ff00, 0x0000ff, 0xee5e90] {
+            assert_eq!(wardrobe::from_hsv(wardrobe::to_hsv(c)), c, "{c:06x}");
+        }
+    }
+    #[test]
+    fn preset_names() {
+        let all = cat_core::builtins();
+        let mut s = Settings::default();
+        for name in ["", "雨天散步", "", "这个名字实在是太长了"] {
+            edit(&mut s, &all, ConfirmSave(label(name)), 0., 0)
+        }
+        let names = |s: &Settings| s.presets.iter().map(|v| preset(v).unwrap().0).collect::<Vec<_>>();
+        assert_eq!(names(&s), ["搭配 1", "雨天散步", "搭配 2", "这个名字实在是太"]);
+        edit(&mut s, &all, ConfirmDelete(0), 0., 0);
+        edit(&mut s, &all, ConfirmSave(label("")), 0., 0);
+        assert_eq!(names(&s), ["雨天散步", "搭配 2", "这个名字实在是太", "搭配 1"]);
+    }
+    /// 没有中文字体的电脑（例如 CI）画不了界面，跳过。
+    fn studio(z: i32, selected: &str) -> Option<Studio> {
+        let s = Settings { selected: selected.into(), ..Settings::default() };
+        match Studio::new(s, z as f32 / 100.) {
+            Ok(mut ui) => {
+                ui.seed = 1011;
+                ui.frame(0.6);
+                Some(ui)
+            }
+            Err(e) if e.contains("字体") && std::env::var_os("STUDIO_SHOTS").is_none() => None,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    /// 点一下最上层的这个控件，像用户那样按位置点。
+    fn press(ui: &mut Studio, want: Action) -> Option<Edit> {
+        let (r, _) = *ui.canvas.hits.iter().rfind(|(_, a)| *a == want).unwrap_or_else(|| panic!("没有 {want:?}"));
+        let out = ui.input(r.x + r.w / 2, r.y + r.h / 2, true);
+        ui.release();
+        ui.frame(0.6);
+        out
+    }
+    fn garment(id: &str) -> Option<usize> {
+        Some(Wardrobe::builtin().items().iter().position(|g| g.id == id).unwrap())
+    }
+    fn current(ui: &Studio) -> Outfit {
+        outfit(&ui.settings, &ui.all[selected(&ui.settings, &ui.all)])
+    }
+    #[test]
+    fn wardrobe_page() {
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(1));
+        // 穿上、再点一次脱下、换一件、不戴
+        press(&mut ui, Wear(Slot::Head, garment("beanie")));
+        assert_eq!(current(&ui).get(Slot::Head).unwrap().item, "beanie");
+        press(&mut ui, Wear(Slot::Head, None));
+        assert_eq!(current(&ui).get(Slot::Head), None);
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, Color(..) | Palette(..))), "没穿时不显示颜色");
+        press(&mut ui, Wear(Slot::Head, garment("cap")));
+        press(&mut ui, Color(Slot::Head, 1, 0xd8392f));
+        assert_eq!(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1, [0x3e8ede, 0xd8392f]);
+        // 取色框：拖到右上角是最鲜艳的颜色，点空白处不关闭
+        press(&mut ui, Palette(Slot::Head, 0));
+        press(&mut ui, Palette(Slot::Head, 0));
+        ui.input(900, 263, true);
+        ui.input(2000, 0, false);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.popup, Some(Palette(Slot::Head, 0)));
+        let [r, g, b] = wardrobe::rgb(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1[0]);
+        assert!(r.max(g).max(b) == 1. && r.min(g).min(b) == 0.);
+        press(&mut ui, Cancel);
+        assert_eq!(ui.popup, None);
+        // 只有一种颜色的服装没有辅色
+        press(&mut ui, Tab(1));
+        press(&mut ui, Wear(Slot::Eyes, garment("round-glasses")));
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, Palette(_, 1))));
+        // 起名保存：先整个替换默认名称，退格删一个字
+        press(&mut ui, Save);
+        assert!(ui.caret().is_some());
+        for c in "晚宴会\u{8}".chars() {
+            assert_eq!(ui.typed(c), None);
+        }
+        assert!(matches!(ui.typed('\r'), Some((ConfirmSave(_), ..))));
+        ui.frame(0.6);
+        assert_eq!(preset(&ui.settings.presets[0]).unwrap(), ("晚宴".into(), current(&ui)));
+        press(&mut ui, Save);
+        ui.typed('\u{1b}');
+        assert_eq!((ui.popup, ui.settings.presets.len()), (None, 1));
+        // 脱下全部后再穿回来，然后删除
+        press(&mut ui, Clear);
+        assert!(current(&ui).is_empty());
+        press(&mut ui, Load(0));
+        assert_eq!(current(&ui).get(Slot::Eyes).unwrap().item, "round-glasses");
+        press(&mut ui, Delete(0));
+        press(&mut ui, ConfirmDelete(0));
+        assert!(ui.settings.presets.is_empty());
+        // 内容超过一屏时可以滚到底，滚出去的不再响应点击，两个按钮仍在原处
+        for _ in 0..7 {
+            ui.apply(ConfirmSave(label("")), 0.);
+        }
+        ui.frame(0.6);
+        assert!(ui.scroll > 0);
+        press(&mut ui, Delete(6));
+        press(&mut ui, Cancel);
+        assert!(ui
+            .canvas
+            .hits
+            .iter()
+            .all(|(r, a)| r.y >= wardrobe::TOP || matches!(a, Page(_) | Close | Clear | Random)));
+        press(&mut ui, Random);
+        ui.wheel(-100);
+        ui.frame(0.6);
+        assert_eq!(ui.scroll, 0);
+        // 图片角色没有任何换装控件
+        press(&mut ui, Page(0));
+        let frog = ui.all.iter().position(|c| c.id == "frog").unwrap();
+        press(&mut ui, Pick(frog));
+        press(&mut ui, Page(1));
+        assert!(ui.canvas.hits.iter().all(|(_, a)| matches!(a, Page(_) | Close)));
+    }
+    /// 服装图片只画一次；界面没变时只更新预览那一小块。
+    #[test]
+    fn cached() {
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(1));
+        let n = ui.canvas.garments.len();
+        assert_eq!(n, Wardrobe::builtin().in_slot(Slot::Head).count());
+        let (_, y, part) = ui.frame(1.7);
+        assert!(y > 0 && part.width() < 300 && part.height() < 300);
+        press(&mut ui, Page(0));
+        press(&mut ui, Page(1));
+        assert_eq!(ui.canvas.garments.len(), n);
+        ui.expose();
+        assert_eq!(ui.frame(1.7).2.width(), 960);
+    }
+    #[test]
     fn screenshots() {
         let Some(dir) = std::env::var_os("STUDIO_SHOTS") else { return };
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
         for z in [100, 150, 200] {
-            let mut s = Settings::default();
-            s.selected = "marmalade".into();
-            let mut ui = Studio::new(s, z as f32 / 100.).unwrap();
-            ui.seed = 1011;
+            let mut ui = studio(z, "marmalade").unwrap();
             let shot = |ui: &mut Studio, label: &str| {
-                let frame = ui.frame(0.6);
-                assert_eq!((frame.width(), frame.height()), (960 * z / 100, 640 * z / 100));
+                ui.expose();
+                let (_, _, frame) = ui.frame(0.6);
+                assert_eq!((frame.width(), frame.height()), (960 * z as u32 / 100, 640 * z as u32 / 100));
                 frame.save_png(dir.join(format!("{label}-{z}.png"))).unwrap();
             };
+            shot(&mut ui, "01-characters");
+            let first = ui.frame(0.7).2.data().to_vec();
+            assert_ne!(first, ui.frame(1.7).2.data());
+            let before = std::time::Instant::now();
+            for n in 0..10 {
+                ui.frame(2. + n as f32 / 30.);
+            }
+            let time = before.elapsed() / 10;
+            press(&mut ui, Page(1));
+            shot(&mut ui, "02-empty");
+            let looks = [
+                ("秋日出游", ["beanie", "round-glasses", "bow", "striped-shirt", "backpack", "sneakers"]),
+                ("雨天散步", ["cap", "", "", "overalls", "", "rain-boots"]),
+                ("晚宴", ["top-hat", "sunglasses", "", "", "cape", "ankle-boots"]),
+            ];
+            for (name, ids) in looks {
+                for (slot, id) in ["head", "eyes", "neck", "body", "back", "feet"].into_iter().zip(ids) {
+                    let slot = Slot::ALL.into_iter().find(|s| s.key() == slot).unwrap();
+                    ui.apply(Wear(slot, if id.is_empty() { None } else { garment(id) }), 0.);
+                }
+                ui.apply(ConfirmSave(label(name)), 0.);
+            }
+            ui.apply(Load(0), 0.);
+            let before = std::time::Instant::now();
+            ui.frame(0.6);
+            std::fs::write(
+                dir.join(format!("time-{z}.txt")),
+                format!("preview {time:.2?}, page {:.2?}", before.elapsed()),
+            )
+            .unwrap();
+            for (i, slot) in Slot::ALL.into_iter().enumerate() {
+                press(&mut ui, Tab(i));
+                shot(&mut ui, &format!("03-{}", slot.key()));
+            }
+            press(&mut ui, Tab(0));
+            press(&mut ui, Color(Slot::Head, 0, 0xfbfaf5));
+            shot(&mut ui, "04-recolored");
+            press(&mut ui, Palette(Slot::Head, 1));
+            ui.input(800, 394, true);
+            ui.release();
+            shot(&mut ui, "05-picker");
+            press(&mut ui, Cancel);
+            shot(&mut ui, "06-custom");
+            press(&mut ui, Save);
+            shot(&mut ui, "07-save");
+            press(&mut ui, ConfirmSave(label("搭配 1")));
+            shot(&mut ui, "08-bottom");
+            press(&mut ui, Delete(3));
+            shot(&mut ui, "09-delete");
+            press(&mut ui, ConfirmDelete(3));
+            press(&mut ui, Page(2));
+            shot(&mut ui, "10-settings");
             let click = |ui: &mut Studio, x, y| {
                 ui.input(x, y, true);
                 ui.release();
                 ui.frame(0.6);
             };
-            shot(&mut ui, "01-characters");
-            let before = std::time::Instant::now();
-            let first = ui.frame(0.7).data().to_vec();
-            assert_ne!(first, ui.frame(1.7).data());
-            for n in 0..8 {
-                ui.frame(2. + n as f32 / 15.);
-            }
-            std::fs::write(dir.join(format!("time-{z}.txt")), format!("10 warm frames: {:.2?}", before.elapsed()))
-                .unwrap();
-            click(&mut ui, 480, 34);
-            for (slot, id) in
-                Slot::ALL.into_iter().zip(["beanie", "round-glasses", "bow", "striped-shirt", "backpack", "sneakers"])
-            {
-                let i = Wardrobe::builtin().items().iter().position(|g| g.id == id).unwrap();
-                ui.apply(Wear(slot, Some(i)), 0.);
-            }
-            ui.apply(ConfirmSave, 0.);
-            ui.apply(Random, 0.);
-            ui.apply(ConfirmSave, 0.);
-            ui.apply(Load(0), 0.);
-            shot(&mut ui, "02-outfits");
-            click(&mut ui, 510, 180);
-            assert_eq!(ui.popup, Some(Menu(Slot::Head)));
-            shot(&mut ui, "04-list");
-            click(&mut ui, 400, 110);
-            click(&mut ui, 832, 180);
-            assert!(matches!(ui.popup, Some(Palette(..))));
-            shot(&mut ui, "05-color");
-            click(&mut ui, 642, 332);
-            click(&mut ui, 850, 490);
-            assert_eq!(ui.popup, Some(Save));
-            shot(&mut ui, "06-save");
-            click(&mut ui, 706, 414);
-            click(&mut ui, 445, 584);
-            assert_eq!(ui.popup, Some(Delete(0)));
-            shot(&mut ui, "07-delete");
-            click(&mut ui, 706, 414);
+            click(&mut ui, 890, 310);
+            assert!(!ui.settings.hide_pointer);
+            click(&mut ui, 890, 356);
+            assert!(ui.settings.show_dot);
             ui.wheel(10);
-            shot(&mut ui, "08-shoes");
-            click(&mut ui, 592, 34);
-            shot(&mut ui, "03-settings");
-            ui.wheel(10);
-            shot(&mut ui, "09-sound");
+            shot(&mut ui, "11-sound");
             click(&mut ui, 890, 540);
             assert!(!ui.settings.sounds);
             click(&mut ui, 790, 586);
@@ -376,17 +646,9 @@ mod tests {
             click(&mut ui, 890, 540);
             click(&mut ui, 813, 586);
             assert_eq!(ui.settings.sound_volume, 1.);
-            ui.wheel(-10);
-            ui.frame(0.6);
-            click(&mut ui, 890, 310);
-            assert!(!ui.settings.hide_pointer);
-            click(&mut ui, 890, 356);
-            assert!(ui.settings.show_dot);
-            click(&mut ui, 356, 34);
-            click(&mut ui, 515, 480);
-            click(&mut ui, 480, 34);
-            assert_eq!(ui.settings.selected, "frog");
-            shot(&mut ui, "10-picture");
+            let mut ui = studio(z, "frog").unwrap();
+            press(&mut ui, Page(1));
+            shot(&mut ui, "12-picture");
         }
     }
 }

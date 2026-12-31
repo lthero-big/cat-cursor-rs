@@ -1,6 +1,6 @@
 //! A separate message queue keeps preview readback off the overlay thread.
 use super::{desktop, scale_at, Result};
-use crate::studio::{Action, Studio, NAME};
+use crate::studio::{Action, Edit, Studio, NAME};
 use cat_settings::Settings;
 use std::{
     sync::mpsc::{channel, Receiver, Sender},
@@ -13,13 +13,15 @@ use windows::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            Input::{
+                Ime::{ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM},
+                KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            },
             WindowsAndMessaging::*,
         },
     },
 };
 
-type Edit = (Action, f64, u64);
 enum Request {
     Focus,
     Sync(Settings),
@@ -71,21 +73,25 @@ extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 LRESULT(0)
             }
             WM_DPICHANGED => {
-                let rect = &*(l.0 as *const RECT);
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+                let r = &*(l.0 as *const RECT);
+                let middle = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+                if let Ok(work) = desktop::work_area(middle) {
+                    let (w, h) = fit((r.right - r.left) as f64 / 960., work);
+                    let x = r.left.min(work.right - w).max(work.left);
+                    let y = r.top.min(work.bottom - h).max(work.top);
+                    let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, w, l),
         }
     }
+}
+/// 按缩放比例算出窗口大小，屏幕放不下时等比缩小。
+fn fit(scale: f64, work: RECT) -> (i32, i32) {
+    let w = (960. * scale).round() as i32;
+    let w = w.min(work.right - work.left).min((work.bottom - work.top) * 3 / 2);
+    (w, (w * 2 + 1) / 3) // 与 `Studio` 的画面大小逐像素对应
 }
 struct Window(HWND);
 impl Drop for Window {
@@ -97,10 +103,8 @@ impl Drop for Window {
 }
 fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events: Sender<Edit>) -> Result<()> {
     let work = desktop::work_area(at)?;
-    let scale =
-        (scale_at(at) as f32).min((work.right - work.left) as f32 / 960.).min((work.bottom - work.top) as f32 / 640.);
-    let (width, height) = ((960. * scale).round() as i32, (640. * scale).round() as i32);
-    let mut ui = Studio::new(s, scale)?;
+    let (width, height) = fit(scale_at(at), work);
+    let mut ui = Studio::new(s, width as f32 / 960.)?;
     let class = w!("CatCursorStudio");
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
@@ -135,6 +139,7 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
         let mut next = start;
         let mut dirty = true;
         let mut pixels = Vec::new();
+        let mut wheel = 0;
         loop {
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as u32 + 1;
             MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -158,7 +163,20 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                     WM_CAPTURECHANGED | WM_CANCELMODE => ui.release(),
                     WM_QUIT | WM_CLOSE => return Ok(()),
                     WM_MOUSEWHEEL => {
-                        ui.wheel(-((msg.wParam.0 >> 16) as i16 as i32).signum());
+                        // 触摸板一次只滚一小段，攒够一格再动
+                        wheel += (msg.wParam.0 >> 16) as i16 as i32;
+                        if wheel / 120 != 0 {
+                            ui.wheel(-(wheel / 120));
+                            wheel %= 120;
+                            dirty = true;
+                        }
+                    }
+                    WM_CHAR => {
+                        if let Some(e) = char::from_u32(msg.wParam.0 as u32).and_then(|c| ui.typed(c)) {
+                            if events.send(e).is_err() {
+                                return Ok(());
+                            }
+                        }
                         dirty = true;
                     }
                     WM_LBUTTONDOWN if y < 68 && (x < 316 || (650..896).contains(&x)) => {
@@ -184,6 +202,7 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                     }
                     _ => {
                         if msg.message == WM_PAINT {
+                            ui.expose();
                             dirty = true
                         }
                         let _ = TranslateMessage(&msg);
@@ -194,13 +213,20 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
             if !dirty && Instant::now() < next {
                 continue;
             }
-            next = Instant::now() + Duration::from_millis(66);
+            next = (next + Duration::from_millis(33)).max(Instant::now());
             if IsIconic(hwnd).as_bool() {
                 continue;
             }
             dirty = false;
             ui.resize(area.right as f32 / 960.);
-            let frame = ui.frame(start.elapsed().as_secs_f32());
+            if let Some((x, y)) = ui.caret() {
+                let at = POINT { x: x * area.right / 960, y: y * area.right / 960 };
+                let ime = ImmGetContext(hwnd);
+                let form = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: at, ..Default::default() };
+                let _ = ImmSetCompositionWindow(ime, &form);
+                let _ = ImmReleaseContext(hwnd, ime);
+            }
+            let (x, y, frame) = ui.frame(start.elapsed().as_secs_f32());
             let (w, h) = (frame.width() as i32, frame.height() as i32);
             pixels.clear();
             pixels.extend_from_slice(frame.data());
@@ -219,21 +245,7 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                 ..Default::default()
             };
             let dc = GetDC(Some(hwnd));
-            StretchDIBits(
-                dc,
-                0,
-                0,
-                area.right,
-                area.bottom,
-                0,
-                0,
-                w,
-                h,
-                Some(pixels.as_ptr().cast()),
-                &info,
-                DIB_RGB_COLORS,
-                SRCCOPY,
-            );
+            StretchDIBits(dc, x, y, w, h, 0, 0, w, h, Some(pixels.as_ptr().cast()), &info, DIB_RGB_COLORS, SRCCOPY);
             ReleaseDC(Some(hwnd), dc);
         }
     }
