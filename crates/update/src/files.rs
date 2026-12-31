@@ -13,24 +13,6 @@ pub fn step() {}
 #[cfg(test)]
 pub use crash::step;
 
-/// 测试用：让第 N 步之前“断电”，或假装文件系统不支持硬链接。
-#[cfg(test)]
-pub mod crash {
-    use std::cell::Cell;
-    thread_local! {
-        pub static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
-        pub static NO_LINKS: Cell<bool> = const { Cell::new(false) };
-    }
-    pub struct PowerCut;
-    pub fn step() {
-        match LEFT.get() {
-            Some(0) => std::panic::resume_unwind(Box::new(PowerCut)),
-            Some(n) => LEFT.set(Some(n - 1)),
-            None => {}
-        }
-    }
-}
-
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -137,4 +119,22 @@ pub fn writable(result: io::Result<()>, dir: &Path) -> Result<()> {
         io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => Error::NotWritable(dir.into()),
         _ => e.into(),
     })
+}
+
+/// 测试用：让第 N 步之前“断电”，或假装文件系统不支持硬链接。
+#[cfg(test)]
+pub mod crash {
+    use std::cell::Cell;
+    thread_local! {
+        pub static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+        pub static NO_LINKS: Cell<bool> = const { Cell::new(false) };
+    }
+    pub struct PowerCut;
+    pub fn step() {
+        match LEFT.get() {
+            Some(0) => std::panic::resume_unwind(Box::new(PowerCut)),
+            Some(n) => LEFT.set(Some(n - 1)),
+            None => {}
+        }
+    }
 }

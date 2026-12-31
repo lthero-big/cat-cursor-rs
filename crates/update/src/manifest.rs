@@ -84,7 +84,7 @@ fn unhex<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
     }
     let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
     let mut out = [0; N];
-    for (byte, pair) in out.iter_mut().zip(text.chunks_exact(2)) {
+    for (byte, pair) in out.iter_mut().zip(text.as_chunks::<2>().0) {
         *byte = digit(pair[0])? << 4 | digit(pair[1])?;
     }
     Some(out)
