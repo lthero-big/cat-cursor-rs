@@ -16,6 +16,12 @@ pub fn work_area(at: POINT) -> Result<RECT> {
     Ok(info.rcWork)
 }
 
+/// 球、角色和跟随的光标都在同一块屏幕上，角色才过得去。
+pub fn same_screen(points: &[POINT]) -> bool {
+    let monitor = |p: &POINT| unsafe { MonitorFromPoint(*p, MONITOR_DEFAULTTONEAREST) };
+    points.windows(2).all(|w| monitor(&w[0]) == monitor(&w[1]))
+}
+
 fn screen(scene: &Scene, at: POINT) -> Result<Screen> {
     let r = work_area(at)?;
     Ok(Screen { min: scene.logical(r.left, r.bottom), max: scene.logical(r.right, r.top) })

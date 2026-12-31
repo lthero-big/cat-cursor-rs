@@ -1,7 +1,9 @@
+mod ball;
 mod bat;
 mod pet;
 mod recovery;
 use crate::{math::*, Act, Anchor, Body, Plaything, Rng, State};
+pub use ball::Ball;
 pub use pet::{Food, Screen};
 
 /// 一帧的鼠标状态。y 向上。真实程序从系统读取，测试里用脚本给出。
@@ -54,6 +56,11 @@ pub struct Follower {
     pub gap: f64,
     /// 需要配声音的动作开始的那一帧才有值。
     pub cue: Option<Act>,
+    /// 桌面上由用户扔出的毛线球，由上层每帧填入；没有时为 `None`。
+    pub ball: Option<Ball>,
+    /// 这一帧拨到了球：球应变成的速度，单位与 [`Ball::vel`] 相同。
+    pub ball_hit: Option<P2>,
+    game: ball::Game,
     rng: Rng,
     toy_rng: Rng,
     play_from: f64,
@@ -131,6 +138,9 @@ impl Follower {
             idle: 0.0,
             gap: 0.0,
             cue: None,
+            ball: None,
+            ball_hit: None,
+            game: ball::Game::new(seed),
             rng: Rng::new(seed),
             toy_rng: Rng::new(seed ^ TOY_RNG_SALT),
             play_from: 12.0,
@@ -181,9 +191,9 @@ impl Follower {
         self.size * self.shrink * self.anchor.scale as f64
     }
 
-    /// 醒来活动和限速追赶期间，平台层不要再乘跟随倍率。
+    /// 醒来活动、玩球和限速追赶期间，平台层不要再乘跟随倍率。
     pub fn catching_up(&self) -> bool {
-        self.chasing || self.pause.is_some()
+        self.chasing || self.pause.is_some() || self.game.on()
     }
 
     /// 键盘互动开启期间不让开（预留给上游 `hide_typing` 接入时判断）。
@@ -260,6 +270,7 @@ impl Follower {
         self.cue = None;
         self.age_food(dt);
         self.update_bat(m);
+        self.watch_ball(dt, m);
         if self.home.is_some() {
             self.desktop(dt, m, body);
             self.advance(dt as f32, body);
@@ -297,12 +308,13 @@ impl Follower {
         let shake = if falling || self.pause.is_some() || matches!(act, Act::Wake | Act::Sleep) {
             None
         } else {
-            // 追赶途中仍可摇晕，但离光标还远，不打呼噜。
-            self.shake(dt, dx, m.left).filter(|&a| !self.chasing || a == Act::Fall)
+            // 追赶和玩球途中仍可摇晕，但离光标还远，不打呼噜。
+            self.shake(dt, dx, m.left).filter(|&a| !self.catching_up() || a == Act::Fall)
         };
         if falling || shake == Some(Act::Fall) {
             self.clear_typing();
             if !falling {
+                self.stop_ball();
                 self.hit(Act::Fall);
                 self.run_x = 0.0;
                 self.down_at = None;
@@ -318,7 +330,7 @@ impl Follower {
             self.advance(dt as f32, body);
             return;
         }
-        if self.recover(dt, m, moved) {
+        if self.play_ball(dt, m) || self.recover(dt, m, moved) {
             self.gap = hypot(m.p.x - self.pos.x, m.p.y - self.pos.y);
             self.advance(dt as f32, body);
             return;
@@ -382,10 +394,9 @@ impl Follower {
             speed = err * f / dt;
         }
         let unit = speed / k;
-        let push = (unit - self.velocity) * ease(9.0, dt);
-        self.velocity += push;
-        st.push = ((push / dt) as f32 / 2200.0).clamp(-1.0, 1.0);
+        self.momentum(unit, dt);
 
+        let st = &mut self.state;
         st.held = m.left || m.right || m.other;
         if m.left_clicks > 0 {
             self.down_at = Some(m.p);
@@ -429,6 +440,13 @@ impl Follower {
             st.roll_speed += (self.roll_target - st.roll_speed) * ease(24.0, dt) as f32;
         }
         self.advance(dt as f32, body);
+    }
+
+    /// 按速度变化算出加速或刹车时身体的前后倾。
+    fn momentum(&mut self, unit: f64, dt: f64) {
+        let push = (unit - self.velocity) * ease(9.0, dt);
+        self.velocity += push;
+        self.state.push = ((push / dt) as f32 / 2200.0).clamp(-1.0, 1.0);
     }
 
     fn advance(&mut self, dt: f32, body: &mut impl Body) {
@@ -478,7 +496,8 @@ impl Follower {
         body: &mut impl Body,
     ) {
         let sleep_after = if self.toy == Plaything::None { SLEEP_AFTER } else { SLEEP_AFTER_WITH_TOY };
-        let interruptible = act == Act::Stretch && ((moving && dist > 70.0 * k) || self.typing_active);
+        let interruptible = matches!(act, Act::Pounce | Act::Swat)
+            || act == Act::Stretch && ((moving && dist > 70.0 * k) || self.typing_active);
         if let Some(s) = shake {
             self.hit(s);
         } else if m.left_clicks > 0 {
@@ -518,7 +537,7 @@ impl Follower {
             self.state.play(Act::Wake, false);
         } else if self.idle > sleep_after && self.allow_sleep {
             self.state.play(Act::Sleep, false);
-        } else if self.toy != Plaything::None && self.calm > self.play_from {
+        } else if self.toy != Plaything::None && self.ball.is_none() && self.calm > self.play_from {
             self.state.toys = self.toy;
             if self.calm < self.play_from + self.play_for {
                 if self.state.act != Act::Play {
