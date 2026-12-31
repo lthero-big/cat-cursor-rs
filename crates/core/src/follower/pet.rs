@@ -24,6 +24,9 @@ impl Follower {
         let scale = |p: P2| p2(p.x * ratio, p.y * ratio);
         self.jump(scale(self.pos));
         self.home = self.home.map(scale);
+        if let Some(p) = &mut self.pause {
+            p.origin = scale(p.origin);
+        }
         self.grab = self.grab.map(|(start, origin)| (scale(start), scale(origin)));
         if let Some(food) = &mut self.food {
             food.pos = scale(food.pos);
@@ -42,10 +45,11 @@ impl Follower {
         self.cue = None;
         let returning = self.home.is_some() && home.is_none();
         self.home = home;
-        self.chase_speed = if returning { 600.0 } else { 0.0 };
-        if returning {
-            self.chase_until = self.clock + 1.0;
-        }
+        self.pause = None;
+        self.hurry = false;
+        self.chasing = returning;
+        self.chase_speed = 0.;
+        self.state.bat = None;
         if let Some(p) = home {
             self.pos = p;
             self.shrink = 1.0;
@@ -144,7 +148,7 @@ impl Follower {
         true
     }
 
-    fn face(&mut self, target: f32, dt: f64) {
+    pub(super) fn face(&mut self, target: f32, dt: f64) {
         let max = self.state.turn_limit(dt as f32);
         let delta = wrap_angle(target - self.state.heading) * ease(10.0, dt) as f32;
         self.state.heading = wrap_angle(self.state.heading + delta.clamp(-max, max));
@@ -212,7 +216,12 @@ impl Follower {
             return;
         }
         if self.gap < 160.0 * k {
-            let target = libm::atan2(m.p.y - home.y - 35.0 * k, m.p.x - home.x) as f32;
+            let target = if self.state.bat.is_some() {
+                // 扒拉时正对光标，爪子才不会穿过身体。
+                libm::atan2((m.p.y - home.y) / CAM_SIN as f64, m.p.x - home.x) as f32
+            } else {
+                libm::atan2(m.p.y - home.y - 35.0 * k, m.p.x - home.x) as f32
+            };
             self.face(target, dt);
         }
         let shake = if over && self.hit_test(last) {

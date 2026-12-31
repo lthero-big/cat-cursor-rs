@@ -263,3 +263,41 @@ fn keyboard_visible_under_character_in_all_four_orientations() {
         }
     }
 }
+
+/// 可用 BAT_PREVIEW 指定验收图路径，每行依次是收爪、左爪、右爪。
+#[test]
+fn bat_cursor_fits_canvas_with_shoes() {
+    use cat_core::{Puppet, ORIGIN};
+    let gpu = Offscreen::new().unwrap();
+    let mut sheet = RgbaImage::from_pixel(1200, 7 * 170, image::Rgba([244, 244, 242, 255]));
+    for (row, c) in builtins().iter().enumerate() {
+        let skin = gpu.load(c).unwrap();
+        let mut puppet = Puppet::new(c);
+        if matches!(c.look, Look::Quadruped(_)) {
+            let mut outfit = Outfit::default();
+            outfit.set(Slot::Feet, Some(Worn::new("sneakers")));
+            assert!(puppet.wear(&outfit, Wardrobe::builtin()).is_empty());
+        }
+        let mut state = State::still(Act::Sit, 1., -0.8, 1.1);
+        let mut dot = project_ground(cos(state.heading) * c.anchor.reach, sin(state.heading) * c.anchor.reach);
+        dot.y -= 1.;
+        for col in 0..3 {
+            state.bat = Some((dot, col == 1, if col == 0 { 0. } else { 1. }));
+            puppet.snap(&state);
+            let mut frame = gpu.image(&puppet.draw(&state), &skin, 1.).unwrap();
+            for (x, y, p) in frame.enumerate_pixels_mut() {
+                if x == 0 || y == 0 || x == 239 || y == 219 {
+                    assert!(p[3] < 128, "{}", c.id);
+                }
+                if (x as f32 - ORIGIN.0 - dot.x).hypot(220. - y as f32 - ORIGIN.1 - dot.y) < 3. {
+                    *p = image::Rgba([232, 64, 78, 255]);
+                }
+            }
+            let tile = image::imageops::crop_imm(&frame, 20, 30, 200, 170).to_image();
+            image::imageops::overlay(&mut sheet, &tile, (row % 2 * 600 + col * 200) as i64, (row / 2 * 170) as i64);
+        }
+    }
+    if let Some(path) = std::env::var_os("BAT_PREVIEW") {
+        sheet.save(path).unwrap();
+    }
+}
