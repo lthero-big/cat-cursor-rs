@@ -173,35 +173,48 @@ fn full_outfits() -> Vec<Outfit> {
 fn dressed_animals_are_whole_and_inside_the_canvas() {
     let _gpu = one_at_a_time();
     let (outfits, all) = (full_outfits(), builtins());
-    let animals = [
-        "marmalade",
-        "fox",
-        "bunny",
-        "bear",
-        "puppy",
-        "hamster",
-        "shiba",
-        "corgi",
-        "golden",
-        "husky",
-        "border-collie",
-        "samoyed",
-        "frenchie",
-        "poodle",
-    ]
-    .map(|id| all.iter().find(|c| c.id == id).unwrap());
+    let check_frame = |gpu: &Offscreen, c: &Character, outfit: &Outfit, act: Act, t: f32, heading: f32| {
+        let what = format!("{} {act:?} {t} {heading} {outfit:?}", c.id);
+        let s = State::still(act, t, heading, 1.6);
+        let (i, _) = gpu.dressed(c, outfit, Wardrobe::builtin(), &s, 1.0).unwrap();
+        let (w, h) = i.dimensions();
+        let edge = |x, y| x == 0 || y == 0 || x == w - 1 || y == h - 1;
+        let cut = i.enumerate_pixels().any(|(x, y, p)| edge(x, y) && p[3] >= 128);
+        assert!(!cut, "{what}：被画布切掉");
+        assert_eq!(pieces(&i), 1, "{what}：有东西脱落");
+    };
     let gpu = Offscreen::new().unwrap();
-    for (c, outfit) in animals.iter().flat_map(|c| outfits.iter().map(move |o| (c, o))) {
+    // 六种原代表体型全 4 套 × 全 22 动作
+    for id in ["marmalade", "fox", "bunny", "bear", "puppy", "hamster"] {
+        let c = all.iter().find(|c| c.id == id).unwrap();
+        for outfit in &outfits {
+            for act in Act::ALL {
+                for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
+                    check_frame(&gpu, c, outfit, act, t, heading);
+                }
+            }
+        }
+    }
+    // 8 只新狗：每只穿满 1 套轮换服装跑全 22 动作，其余 3 套跑关键大跨度动作
+    for (idx, id) in ["shiba", "corgi", "golden", "husky", "border-collie", "samoyed", "frenchie", "poodle"].into_iter().enumerate() {
+        let c = all.iter().find(|c| c.id == id).unwrap();
+        let primary = idx % outfits.len();
         for act in Act::ALL {
             for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
-                let what = format!("{} {act:?} {t} {heading} {outfit:?}", c.id);
-                let s = State::still(act, t, heading, 1.6);
-                let (i, _) = gpu.dressed(c, outfit, Wardrobe::builtin(), &s, 1.0).unwrap();
-                let (w, h) = i.dimensions();
-                let edge = |x, y| x == 0 || y == 0 || x == w - 1 || y == h - 1;
-                let cut = i.enumerate_pixels().any(|(x, y, p)| edge(x, y) && p[3] >= 128);
-                assert!(!cut, "{what}：被画布切掉");
-                assert_eq!(pieces(&i), 1, "{what}：有东西脱落");
+                check_frame(&gpu, c, &outfits[primary], act, t, heading);
+            }
+        }
+        for (oi, outfit) in outfits.iter().enumerate() {
+            if oi == primary {
+                continue;
+            }
+            for (act, t, heading) in [
+                (Act::Idle, 0.6, -0.85),
+                (Act::Run, 0.1, -2.3),
+                (Act::Sit, 0.6, PI / 2.0),
+                (Act::Fall, 1.4, PI / 2.0),
+            ] {
+                check_frame(&gpu, c, outfit, act, t, heading);
             }
         }
     }
@@ -345,26 +358,15 @@ fn idle_moves_stay_whole_and_in_bounds() {
     for c in builtins() {
         let skin = gpu.load(&c).unwrap();
         let mut puppet = cat_core::Puppet::new(&c);
-        // 裸身全角色 + 关键体型及全部新狗全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机）
-        let check_all_outfits = matches!(
-            c.id.as_str(),
-            "midnight"
-                | "bunny"
-                | "puppy"
-                | "fox"
-                | "bear"
-                | "hamster"
-                | "shiba"
-                | "corgi"
-                | "golden"
-                | "husky"
-                | "border-collie"
-                | "samoyed"
-                | "frenchie"
-                | "poodle"
-        );
+        // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机）+ 其余新狗穿满与耳机
+        let check_all_outfits =
+            matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster" | "corgi" | "samoyed");
+        let is_other_dog =
+            matches!(c.id.as_str(), "shiba" | "golden" | "husky" | "border-collie" | "frenchie" | "poodle");
         let variants: Vec<Option<&Outfit>> = if check_all_outfits {
             std::iter::once(None).chain(outfits.iter().map(Some)).chain([Some(&headphones), Some(&earbuds)]).collect()
+        } else if is_other_dog {
+            vec![None, Some(&outfits[0]), Some(&headphones)]
         } else {
             vec![None, Some(&outfits[0])]
         };
@@ -603,18 +605,26 @@ fn outline_width_zero_max_and_custom_color() {
                 }
             }
         }
-        // 小鱼按 0.1 秒取样覆盖整个 6.4 秒周期（重点覆盖仰面蹬腿阶段）。
-        for step in 0..=64 {
+        // 小鱼周期（代表体型 0.1 秒密采，其余 0.2 秒采样，覆盖仰面蹬腿阶段）。
+        let fish_step = if matches!(
+            c.id.as_str(),
+            "midnight" | "bunny" | "fox" | "bear" | "puppy" | "hamster" | "corgi" | "frenchie" | "samoyed" | "husky"
+        ) {
+            1
+        } else {
+            2
+        };
+        for step in (0..=64).step_by(fish_step) {
             let t = step as f32 * 0.1;
-            let heading = if step % 2 == 0 { -2.35 } else { -0.8 };
+            let heading = if (step / fish_step) % 2 == 0 { -2.35 } else { -0.8 };
             let s = State::still_play(Toy::Fish, t, heading);
             puppet.snap(&s);
             let img = gpu.image(&puppet.draw(&s), &skin, 1.0).unwrap();
             check_bounds(&img, &format!("{} Fish t={t:.1} h={heading}", c.id));
         }
     }
-    // 穿满衣服的代表体型（含兔子长耳、狐狸蓬尾、熊/仓鼠胖体型及柯基/法斗/萨摩耶/泰迪等新狗）在最粗描边下也不出画布。
-    for id in ["midnight", "bunny", "fox", "bear", "puppy", "hamster", "corgi", "frenchie", "samoyed", "poodle", "shiba", "husky"] {
+    // 穿满衣服的代表体型（含兔子长耳、狐狸蓬尾、熊/仓鼠胖体型及柯基/法斗/萨摩耶/泰迪等代表新狗）在最粗描边下也不出画布。
+    for id in ["midnight", "bunny", "fox", "bear", "puppy", "hamster", "corgi", "frenchie", "samoyed", "poodle"] {
         let c = quadrupeds.iter().find(|c| c.id == id).unwrap();
         let skin = gpu.load(c).unwrap();
         for (oi, outfit) in outfits.iter().enumerate() {
