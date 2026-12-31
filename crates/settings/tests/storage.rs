@@ -286,3 +286,40 @@ fn motion_defaults_limits_and_reload() -> io::Result<()> {
     assert_eq!((s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor), (1., 3.5, 2400., false));
     Ok(())
 }
+
+#[test]
+fn auto_save_retries_after_failure_without_flush() -> io::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("settings.json");
+    let mut store = Store::open(&dir)?;
+    fs::create_dir(&path)?;
+    store.update(|s| s.enabled = false)?;
+    // 等首次 400ms 防抖自动保存触发并因同名目录阻塞而失败，期间不再修改也不调用 flush。
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    assert!(path.is_dir());
+    fs::remove_dir(&path)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut saved = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(bytes) = fs::read(&path) {
+            if let Ok(settings) = serde_json::from_slice::<Settings>(&bytes) {
+                if !settings.enabled {
+                    saved = true;
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(saved, "自动保存失败后障碍消失，但未自动重试落盘");
+
+    // 长期不可写时退出（Drop）不能因重试循环而卡住。
+    fs::remove_file(&path)?;
+    fs::create_dir(&path)?;
+    store.update(|s| s.enabled = true)?;
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    let start = std::time::Instant::now();
+    drop(store);
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "退出时被失败重试阻塞");
+    Ok(())
+}
