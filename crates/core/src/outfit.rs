@@ -19,6 +19,7 @@ mod files {
 pub enum Slot {
     Head,
     Eyes,
+    Ears,
     Neck,
     Body,
     Back,
@@ -26,13 +27,15 @@ pub enum Slot {
 }
 
 impl Slot {
-    pub const ALL: [Slot; 6] = [Slot::Head, Slot::Eyes, Slot::Neck, Slot::Body, Slot::Back, Slot::Feet];
+    pub const ALL: [Slot; 7] =
+        [Slot::Head, Slot::Eyes, Slot::Ears, Slot::Neck, Slot::Body, Slot::Back, Slot::Feet];
 
     /// 数据文件里的名字。
     pub const fn key(self) -> &'static str {
         match self {
             Slot::Head => "head",
             Slot::Eyes => "eyes",
+            Slot::Ears => "ears",
             Slot::Neck => "neck",
             Slot::Body => "body",
             Slot::Back => "back",
@@ -42,10 +45,12 @@ impl Slot {
     /// 一件服装最多占多少个形状。脚部是每只脚的数量。
     pub const fn budget(self) -> usize {
         match self {
-            Slot::Head | Slot::Neck => 16,
-            Slot::Eyes => 18,
-            Slot::Body => 10,
-            Slot::Back => 14,
+            Slot::Head => 15,
+            Slot::Eyes => 17,
+            Slot::Ears => 12,
+            Slot::Neck => 13,
+            Slot::Body => 6,
+            Slot::Back => 11,
             Slot::Feet => 4,
         }
     }
@@ -292,7 +297,7 @@ impl Worn {
 
 /// 一套搭配：每个部位穿什么。与角色无关，可以换到别的角色身上。
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Outfit([Option<Worn>; 6]);
+pub struct Outfit([Option<Worn>; 7]);
 
 impl Outfit {
     pub fn get(&self, slot: Slot) -> Option<&Worn> {
@@ -322,7 +327,8 @@ impl Outfit {
         }
         let always = pick(filled.len());
         for (i, (slot, items)) in filled.into_iter().enumerate() {
-            if pick(10) >= 7 && i != always {
+            let chance = if *slot == Slot::Ears { 2 } else { 7 };
+            if pick(10) >= chance && i != always {
                 continue;
             }
             let item = items[pick(items.len())];
