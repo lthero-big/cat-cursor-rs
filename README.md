@@ -11,4 +11,30 @@
 | 目录 | 内容 |
 |---|---|
 | `crates/core` | 共用核心：动作、骨骼、跟随逻辑、角色定义。不依赖任何操作系统 API，可在 Linux 上测试 |
+| `crates/render` | 用 `wgpu` 把角色画到贴图或 PNG 上，不管窗口 |
 | `crates/app` | 程序入口与系统层：透明窗口、指针替换、输入监听、托盘。各系统的代码放在 `src/platform/<系统>/` |
+
+## 常用命令
+
+```sh
+cargo test                                              # 渲染测试需要显卡，或 Linux 上的 mesa-vulkan-drivers
+cargo run -p cat-render --bin sheet -- sheet.png        # 输出全部角色 × 全部动作的总览图
+```
+
+- [如何添加新角色](docs/add-character.md)
+- [与上游的关系、差异和未移植的检查](docs/porting.md)
+
+## 原型
+
+```
+cat-cursor.exe [--display wgpu|layered] [--follow 24] [--follow-drag 40]
+cat-cursor.exe --quit       退出正在运行的程序
+cat-cursor.exe --restore    退出程序并强制恢复系统箭头
+```
+
+- 快捷键 `Ctrl+Alt+Shift+C` 开关。再次启动时，新的程序会接替旧的。
+- `--display wgpu`（默认，红色项圈）由显卡直接显示；`--display layered`（绿色项圈）是上游的贴图方式。
+- 默认跟随速率在 `crates/app/src/follow.rs` 开头。
+- 日志在 `%TEMP%\cat-cursor.log`，只有启动信息和错误。
+- `cargo test` 不会动桌面。完整的桌面测试会控制鼠标，需手动运行：
+  `cargo test -p cat-cursor --test desktop -- --ignored`

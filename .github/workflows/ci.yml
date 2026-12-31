@@ -1,0 +1,57 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      # 渲染测试需要一个 Vulkan 驱动，CI 上用软件实现
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+      - run: cargo check --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CAT_CURSOR_SHOTS: ${{ github.workspace }}\shots
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --workspace --locked
+      - run: cargo test --release --workspace --locked
+      - name: Package
+        run: |
+          New-Item -ItemType Directory dist, shots | Out-Null
+          Copy-Item target/release/cat-cursor.exe, trial/*.cmd dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cat-cursor-windows
+          path: dist
+          retention-days: 30
+      - name: Desktop test
+        run: cargo test --release --locked -p cat-cursor --test desktop -- --ignored --nocapture
+      - name: Show log
+        if: always()
+        run: Get-Content "$env:TEMP\cat-cursor.log" -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-test-screenshots
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 7
