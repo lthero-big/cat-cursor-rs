@@ -71,8 +71,10 @@ fn replace_and_restore_a_running_program() {
     let (stop, watched) = (std::sync::atomic::AtomicBool::new(false), exe.clone());
     let missing = std::thread::scope(|scope| {
         let watcher = scope.spawn(|| {
+            // 有时限，install 断言失败时测试不会卡住
+            let started = std::time::Instant::now();
             let mut missing = 0u32;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) && started.elapsed().as_secs() < 30 {
                 missing += matches!(watched.try_exists(), Ok(false)) as u32;
             }
             missing

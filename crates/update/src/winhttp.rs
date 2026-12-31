@@ -117,8 +117,14 @@ impl Http for WinHttp {
 
             let mut buf = vec![0u8; 64 * 1024];
             loop {
-                let mut read = 0;
-                WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read).map_err(network)?;
+                // ReadData 会等到缓冲区填满才返回，所以只读已经到达的部分，让调用方能及时检查总时限
+                let (mut available, mut read) = (0, 0);
+                WinHttpQueryDataAvailable(request.0, &mut available).map_err(network)?;
+                if available == 0 {
+                    return Ok(());
+                }
+                let wanted = available.min(buf.len() as u32);
+                WinHttpReadData(request.0, buf.as_mut_ptr().cast(), wanted, &mut read).map_err(network)?;
                 if read == 0 {
                     return Ok(());
                 }
