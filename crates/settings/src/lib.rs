@@ -100,6 +100,8 @@ pub struct Settings {
     pub click_sound: bool,
     /// 自动检查、下载并在下次启动时换上新版本。关闭后只有手动检查才联网。
     pub auto_update: bool,
+    /// 手动打开程序时一起打开设置窗口。
+    pub open_settings_on_start: bool,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -132,6 +134,7 @@ impl Default for Settings {
             sound_volume: 0.5,
             click_sound: false,
             auto_update: true,
+            open_settings_on_start: true,
             extra: Map::new(),
         }
     }

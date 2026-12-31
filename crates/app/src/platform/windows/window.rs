@@ -3,7 +3,7 @@ use super::Result;
 use crate::options::Display;
 use std::cell::Cell;
 use std::ffi::c_void;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
@@ -36,7 +36,18 @@ pub struct Inbox {
 
 thread_local! {
     pub static RESTART: Cell<u32> = const { Cell::new(0) };
+    /// 再次打开程序时发来的消息，见 [`open_message`]。为 0 时不接受。
+    pub static OPEN: Cell<u32> = const { Cell::new(0) };
     pub static INBOX: Cell<Inbox> = Cell::new(Inbox::default());
+}
+
+/// 收到 [`open_message`] 后的答复。不认识这条消息的程序会答 0。
+pub const OPENED: isize = 0x4450;
+
+/// 请正在运行的程序打开设置窗口。编号随版本和构建变化，其他版本不认识，也就不会答应。
+pub fn open_message() -> u32 {
+    let build = option_env!("GITHUB_SHA").unwrap_or_default();
+    unsafe { RegisterWindowMessageW(&HSTRING::from(format!("DeskPaw.Open.{}.{build}", crate::update::VERSION))) }
 }
 
 fn note(change: impl FnOnce(&mut Inbox)) {
@@ -97,7 +108,7 @@ impl Overlay {
             let hwnd = CreateWindowExW(
                 style,
                 name,
-                &windows::core::HSTRING::from(crate::studio::NAME),
+                &HSTRING::from(crate::studio::NAME),
                 WS_POPUP,
                 0,
                 0,
@@ -155,6 +166,10 @@ extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         super::tray::CALLBACK if lparam.0 as u32 == WM_RBUTTONUP => note(|i| i.menu = true),
         super::tray::CALLBACK if lparam.0 as u32 == NIN_BALLOONUSERCLICK => note(|i| i.balloon = true),
         m if m >= 0xc000 && m == RESTART.get() => note(|i| i.restart = true),
+        m if m >= 0xc000 && m == OPEN.get() => {
+            note(|i| i.studio = true);
+            return LRESULT(OPENED);
+        }
         WM_INPUT => read_mouse(lparam),
         WM_HOTKEY => note(|i| i.toggles += 1),
         WM_DISPLAYCHANGE => note(|i| i.display_changed = true),
