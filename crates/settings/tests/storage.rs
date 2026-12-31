@@ -261,3 +261,28 @@ fn keyboard_interact_defaults_off_and_persists() -> io::Result<()> {
     assert!(reopened.settings().keyboard_interact);
     Ok(())
 }
+
+#[test]
+fn motion_defaults_limits_and_reload() -> io::Result<()> {
+    let dir = tempdir()?;
+    let old: Settings = serde_json::from_str("{}")?;
+    assert_eq!((old.sleep_wait, old.fall_wait, old.chase_limit, old.bat_cursor), (2.5, 1.5, 1600., true));
+    fs::write(dir.path().join("settings.json"), r#"{"sleepWait":9,"fallWait":-1,"chaseLimit":-3.5,"selected":"fox"}"#)?;
+    {
+        let mut store = Store::open(&dir)?;
+        let s = store.settings();
+        assert_eq!((s.sleep_wait, s.fall_wait, s.chase_limit), (5., 0., 1200.));
+        assert_eq!(s.selected, "fox", "一项超出范围不能丢掉其他设置");
+        store.update(|s| {
+            s.sleep_wait = 1.24;
+            s.fall_wait = 3.5;
+            s.chase_limit = 9000.;
+            s.bat_cursor = false;
+        })?;
+        store.flush()?;
+    }
+    let store = Store::open(&dir)?;
+    let s = store.settings();
+    assert_eq!((s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor), (1., 3.5, 2400., false));
+    Ok(())
+}

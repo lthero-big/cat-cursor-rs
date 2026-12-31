@@ -179,6 +179,7 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
     let mut raised = Instant::now();
     let mut before = Instant::now();
     let mut failures = 0;
+    let short_nap = std::env::var_os("CAT_TRIAL_NAP").is_some();
     loop {
         // 必须用 MsgWaitForMultipleObjectsEx 查看队列。只调用 PeekMessage 时，鼠标静止约 5 秒后
         // 窗口会被系统当作无响应，猫身后出现黑框（上游 PR #88）。
@@ -248,6 +249,15 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
                 store.update(|s| scene.dress(s, choice))?;
             }
             tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
+            i if (tray::BAT..tray::FIRST).contains(&i) => {
+                store.update(|s| match i {
+                    tray::BAT => s.bat_cursor = !s.bat_cursor,
+                    i if i < tray::FALL => s.sleep_wait = tray::WAITS[i - tray::SLEEP],
+                    i if i < tray::SPEED => s.fall_wait = tray::WAITS[i - tray::FALL],
+                    _ => s.chase_limit = tray::LIMITS[i - tray::SPEED],
+                })?;
+                scene.apply_motion(store.settings());
+            }
             tray::KEYBOARD => {
                 store.update(|s| s.keyboard_interact = !s.keyboard_interact)?;
                 scene.cat.keyboard_interact = store.settings().keyboard_interact;
@@ -341,6 +351,14 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         };
         ball.step(at, mouse.left, mouse.left_clicks > 0, dt)?;
         let previous_home = scene.cat.home();
+        if short_nap
+            && follow
+            && scene.cat.idle >= 4.
+            && scene.cat.state.act == cat_core::Act::Idle
+            && !scene.cat.catching_up()
+        {
+            scene.cat.idle = 81.;
+        }
         if let Some(sound) = scene.step(dt, &mouse, options) {
             if let Some(audio) = audio.as_ref().filter(|_| store.settings().sounds) {
                 audio.play(sound, store.settings().sound_volume as f32);
