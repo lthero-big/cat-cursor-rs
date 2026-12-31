@@ -1,4 +1,6 @@
+mod bat;
 mod pet;
+mod recovery;
 use crate::{math::*, Act, Anchor, Body, Plaything, Rng, State};
 pub use pet::{Food, Screen};
 
@@ -65,7 +67,20 @@ pub struct Follower {
     scroll_idle: f64,
     roll_target: f32,
     chase_speed: f64,
-    chase_until: f64,
+    /// 晕倒起身和睡醒后在原处活动的秒数。
+    pub fall_wait: f64,
+    pub sleep_wait: f64,
+    /// 醒后追赶速度上限，逻辑点/秒。
+    pub chase_limit: f64,
+    pub bat_cursor: bool,
+    chasing: bool,
+    pause: Option<recovery::Pause>,
+    recovery_rng: Rng,
+    /// 上一次睡醒和晕倒后的活动，避免连续重复。
+    last_kind: [Option<recovery::Kind>; 2],
+    /// 醒来途中点击或滚动过，醒后不再活动。
+    hurry: bool,
+    bat: bat::Bat,
     dir_x: f64,
     run_x: f64,
     run_start: f64,
@@ -128,7 +143,16 @@ impl Follower {
             scroll_idle: 9.0,
             roll_target: 0.0,
             chase_speed: 0.0,
-            chase_until: 0.0,
+            fall_wait: 1.5,
+            sleep_wait: 2.5,
+            chase_limit: 1600.,
+            bat_cursor: true,
+            chasing: false,
+            pause: None,
+            recovery_rng: Rng::new(seed ^ 0x57414b45),
+            last_kind: [None; 2],
+            hurry: false,
+            bat: bat::Bat::new(seed),
             dir_x: 0.0,
             run_x: 0.0,
             run_start: 0.0,
@@ -157,9 +181,9 @@ impl Follower {
         self.size * self.shrink * self.anchor.scale as f64
     }
 
-    /// 醒来后按距离限速，平台层不要再乘跟随倍率。
+    /// 醒来活动和限速追赶期间，平台层不要再乘跟随倍率。
     pub fn catching_up(&self) -> bool {
-        self.chase_speed > 0.0
+        self.chasing || self.pause.is_some()
     }
 
     /// 键盘互动开启期间不让开（预留给上游 `hide_typing` 接入时判断）。
@@ -235,6 +259,7 @@ impl Follower {
         self.cooldown -= dt;
         self.cue = None;
         self.age_food(dt);
+        self.update_bat(m);
         if self.home.is_some() {
             self.desktop(dt, m, body);
             self.advance(dt as f32, body);
@@ -269,7 +294,12 @@ impl Follower {
         }
         let act = self.state.act;
         let falling = act == Act::Fall && !self.state.finished();
-        let shake = if falling { None } else { self.shake(dt, dx, m.left) };
+        let shake = if falling || self.pause.is_some() || matches!(act, Act::Wake | Act::Sleep) {
+            None
+        } else {
+            // 追赶途中仍可摇晕，但离光标还远，不打呼噜。
+            self.shake(dt, dx, m.left).filter(|&a| !self.chasing || a == Act::Fall)
+        };
         if falling || shake == Some(Act::Fall) {
             self.clear_typing();
             if !falling {
@@ -279,7 +309,7 @@ impl Follower {
                 self.dragging = false;
                 self.scroll_idle = 9.0;
                 self.velocity = 0.0;
-                self.chase_speed = 0.0;
+                self.chasing = false;
                 self.state.turn_rate = 0.0;
                 self.state.push = 0.0;
                 self.state.held = false;
@@ -288,11 +318,12 @@ impl Follower {
             self.advance(dt as f32, body);
             return;
         }
-        if act == Act::Fall {
-            self.trail = Some(self.pos);
-            self.chase_until = self.clock + 1.0;
-            self.chase_speed = (hypot(m.p.x - self.pos.x, m.p.y - self.pos.y) / 0.65).max(600.0);
+        if self.recover(dt, m, moved) {
+            self.gap = hypot(m.p.x - self.pos.x, m.p.y - self.pos.y);
+            self.advance(dt as f32, body);
+            return;
         }
+        let act = self.state.act;
         self.shrink += (if m.small { 0.62 } else { 1.0 } - self.shrink) * ease(12.0, dt);
         let k = self.scale();
 
@@ -302,7 +333,10 @@ impl Follower {
         let (px, py) = (m.p.x - tail.x, m.p.y - tail.y);
         let (leash, reach) = (hypot(px, py), 12.0 * k);
         self.trail = Some(tail);
-        if leash > reach {
+        if self.chasing && dist > 55. * k {
+            self.wanted = libm::atan2((m.p.y - self.pos.y) / 0.62, m.p.x - self.pos.x) as f32;
+            self.trail = Some(m.p);
+        } else if leash > reach {
             self.trail = Some(p2(m.p.x - px / leash * reach, m.p.y - py / leash * reach));
             self.wanted = libm::atan2(py / 0.62, px) as f32;
         } else if (self.idle > 0.35 || self.typing_active) && !m.left && act != Act::Fall && act != Act::Purr {
@@ -335,12 +369,12 @@ impl Follower {
         let mut speed = 0.0;
         if pull > 0.0 {
             let mut f = ease(if m.left { 22.0 } else { 11.0 }, dt) * pull;
-            if self.chase_speed > 0.0 {
-                if err < 2.0 || self.clock >= self.chase_until {
-                    self.chase_speed = 0.0;
-                } else {
-                    self.chase_speed = self.chase_speed.max(err / 0.65);
-                    f = ease(22.0, dt).min(self.chase_speed * dt / err);
+            if self.chasing {
+                self.chase_speed = (self.chase_speed + self.chase_limit * dt / 0.25).min(self.chase_limit);
+                f = ease(11., dt).min(self.chase_speed * dt / err.max(0.001));
+                // 光标还在动时，追到普通跟随（最快每秒 40 倍距离）也不会超速的地方就切回去。
+                if err < 2. || (moved > 0.5 && err * 40. < self.chase_limit) {
+                    self.chasing = false;
                 }
             }
             self.pos.x += ex * f;
@@ -376,7 +410,11 @@ impl Follower {
 
         let st = &mut self.state;
         st.gait = if st.act == Act::Run {
-            (unit / 120.0).clamp(2.0, 3.4) as f32
+            if self.chasing {
+                (unit / 390.).clamp(2., 5.) as f32
+            } else {
+                (unit / 120.0).clamp(2.0, 3.4) as f32
+            }
         } else {
             (unit / 55.0).clamp(1.1, 2.6) as f32
         };
@@ -440,8 +478,7 @@ impl Follower {
         body: &mut impl Body,
     ) {
         let sleep_after = if self.toy == Plaything::None { SLEEP_AFTER } else { SLEEP_AFTER_WITH_TOY };
-        let interruptible = (matches!(act, Act::Stretch | Act::Wake) && moving && dist > 70.0 * k)
-            || (act == Act::Stretch && self.typing_active);
+        let interruptible = act == Act::Stretch && ((moving && dist > 70.0 * k) || self.typing_active);
         if let Some(s) = shake {
             self.hit(s);
         } else if m.left_clicks > 0 {
@@ -467,13 +504,7 @@ impl Follower {
             self.state.play(Act::Roll, false);
         } else if moving {
             let fast = if act == Act::Run { 190.0 } else { 260.0 };
-            let next = if act == Act::Sleep && self.state.t > 3.0 && dist < 90.0 * k {
-                Act::Wake
-            } else if unit > fast {
-                Act::Run
-            } else {
-                Act::Walk
-            };
+            let next = if unit > fast { Act::Run } else { Act::Walk };
             self.state.play(next, false);
         } else if m.busy {
             self.state.play(Act::Loading, false);

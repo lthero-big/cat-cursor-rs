@@ -379,3 +379,26 @@ fn headphone_band_stays_outside_head_and_ears_for_every_character() {
         }
     }
 }
+
+#[test]
+fn sneakers_follow_the_paw_batting_the_dot() {
+    let mut outfit = Outfit::default();
+    outfit.set(Slot::Feet, Some(Worn::new("sneakers")));
+    for c in animals() {
+        for left in [false, true] {
+            for w in [0.25, 0.5, 0.75, 1.] {
+                let mut s = State::still(Act::Sit, 1., -0.8, 1.1);
+                s.bat = Some((cat_core::math::v2(24., -10.), left, w));
+                let rig = frame(&c, &outfit, &s);
+                let paws = rig.prims.iter().filter(|p| p.info[0] == PAW);
+                let shoes = rig.prims.iter().filter(|p| p.info[0] == CLOTH);
+                assert_eq!(shoes.clone().count(), 4);
+                for (paw, shoe) in paws.zip(shoes) {
+                    for (a, b) in [(paw.a, shoe.a), (paw.b, shoe.b)] {
+                        assert!((0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>() < 4.);
+                    }
+                }
+            }
+        }
+    }
+}

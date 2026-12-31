@@ -51,7 +51,16 @@ impl<'a> Scene<'a> {
             }
         }
         body.snap(&cat.state);
-        Self { character, cat, body, dpi: 1. }
+        let mut scene = Self { character, cat, body, dpi: 1. };
+        scene.apply_motion(settings);
+        scene
+    }
+
+    pub fn apply_motion(&mut self, s: &cat_settings::Settings) {
+        self.cat.sleep_wait = s.sleep_wait;
+        self.cat.fall_wait = s.fall_wait;
+        self.cat.chase_limit = s.chase_limit;
+        self.cat.bat_cursor = s.bat_cursor;
     }
 
     pub fn dress(&mut self, settings: &mut cat_settings::Settings, seed: Option<u64>) {
@@ -236,6 +245,44 @@ impl<'a> Scene<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 追近后切回普通跟随时，用户设置的跟随倍率不能带来突然的一跳。
+    #[test]
+    fn chase_hands_over_without_a_jump() {
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let all = cat_core::builtins();
+        for speed in [0., 60., 300., 900.] {
+            let mut s = Scene::new(&all[0], 7, &Default::default());
+            s.cat.jump(p2(0., 0.));
+            s.cat.fall_wait = 0.;
+            s.cat.state.play(Act::Fall, true);
+            s.cat.state.t = 4.;
+            for n in 0..240 {
+                let old = s.cat.pos;
+                let m = MouseSample { p: p2(1900. + speed * n as f64 / 60., 0.), ..Default::default() };
+                s.step(1. / 60., &m, options);
+                let moved = (s.cat.pos.x - old.x).hypot(s.cat.pos.y - old.y);
+                assert!(moved <= 1600. / 60. + 1e-6, "{speed} #{n} {moved}");
+            }
+            assert!(s.cat.gap < 160.);
+        }
+    }
+    #[test]
+    fn bat_has_no_click_effect_or_sound() {
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        for c in cat_core::builtins() {
+            let mut s = Scene::new(&c, 7, &Default::default());
+            let m = MouseSample { p: s.cat.pos, ..Default::default() };
+            let mut seen = false;
+            for _ in 0..660 {
+                assert!(s.step(1. / 60., &m, options).is_none());
+                if s.cat.state.bat.is_some() {
+                    seen = true;
+                    assert_eq!(s.effect(&s.draw()).kind, EffectKind::None);
+                }
+            }
+            assert!(seen);
+        }
+    }
     #[test]
     fn cues_are_edges_for_every_character() {
         let all = cat_core::builtins();
@@ -323,10 +370,10 @@ mod tests {
             scene.step(1. / 60., &input, options);
             assert_eq!(scene.cat.pos, p2(0., 0.));
         }
-        for _ in 0..60 {
+        for _ in 0..300 {
             let last = scene.cat.pos;
             scene.step(1. / 60., &input, options);
-            assert!((scene.cat.pos.x - last.x).abs() < 105.);
+            assert!((scene.cat.pos.x - last.x).abs() <= 1600. / 60. + 1e-6);
         }
         assert!(scene.cat.gap < 40.);
     }
