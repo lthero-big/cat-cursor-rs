@@ -423,7 +423,12 @@ fn target(s: &State) -> Pose {
             p.tail_side *= view_side;
             p.tail_side_curl *= view_side;
         }
-        Act::Idle => p.head_yaw = look.clamp(-0.25, 0.25),
+        Act::Idle => {
+            p.head_yaw = look.clamp(-0.25, 0.25);
+            if let Some(m) = s.idle_move {
+                m.pose(t, view_side, &mut p);
+            }
+        }
         _ => {}
     }
     if matches!(s.act, Act::Idle | Act::Walk | Act::Run) {

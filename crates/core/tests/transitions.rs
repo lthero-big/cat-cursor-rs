@@ -263,3 +263,42 @@ fn typing_transitions_are_smooth() {
         }
     }
 }
+
+#[test]
+fn idle_moves_enter_finish_and_yield() {
+    for c in builtins() {
+        for m in IdleMove::ALL {
+            // 覆盖完整自然结束、以及中途被奔跑/拍爪/打字/进食/玩耍打断，四足与图片角色均无硬切。
+            for (cut, next) in [
+                (1.0, Act::Idle),
+                (1.15, Act::Idle),
+                (0.5, Act::Run),
+                (0.58, Act::BothPaws),
+                (0.33, Act::Type),
+                (0.42, Act::Eat),
+                (0.67, Act::Play),
+            ] {
+                let mut s = State::default();
+                let mut body = Puppet::new(&c);
+                body.snap(&s);
+                let mut rng = Rng::new(1);
+                let end = (cut * m.duration() * 60.0).round() as usize;
+                let name = format!("{} {m:?} cut={cut} to {next:?}", c.id);
+                for n in 0..end + 36 {
+                    let before = s.clone();
+                    let drawing = body.draw(&s);
+                    if n == 0 {
+                        s.idle_move = Some(m);
+                    }
+                    if n == end {
+                        s.play(next, true);
+                        assert_eq!(s.idle_move, None);
+                    }
+                    s.step(DT as f32, &mut rng);
+                    body.tick(&s, DT as f32);
+                    compare(&before, drawing, &s, body.draw(&s), &name, n);
+                }
+            }
+        }
+    }
+}

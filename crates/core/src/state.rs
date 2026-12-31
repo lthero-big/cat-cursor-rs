@@ -6,6 +6,8 @@ use crate::{math::*, Act, Plaything, Rng, Toy, ToySpot};
 #[derive(Clone, Debug)]
 pub struct State {
     pub act: Act,
+    /// 闲置姿势，沿用当前动作的 t。
+    pub idle_move: Option<crate::IdleMove>,
     /// 当前动作已进行的秒数。按住鼠标时，拍击会停在落爪的一刻。
     pub t: f32,
     /// 总时钟，用于呼吸这类不随动作重来的细节。
@@ -58,6 +60,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             act: Act::Idle,
+            idle_move: None,
             t: 0.0,
             time: 0.0,
             heading: -2.3,
@@ -135,6 +138,7 @@ impl State {
             return;
         }
         self.spin_offset = wrap_angle(self.spin());
+        self.idle_move = None;
         self.from = self.act;
         self.act = act;
         self.t = 0.0;
@@ -251,10 +255,11 @@ impl State {
     pub fn twitching(&self) -> bool {
         self.time > self.twitch_at
     }
-    /// 在朝向之外额外转过的角度：打呼噜时转一圈，晕倒前转两圈。
+    /// 在朝向之外额外转过的角度：闲置转圈或打呼噜时转一圈，晕倒前转两圈。
     pub fn spin(&self) -> f32 {
         self.spin_offset
             + match self.act {
+                Act::Idle => self.idle_move.map_or(0.0, |m| m.turn(self.t)),
                 Act::Purr => smooth(self.t / 2.0) * 2.0 * PI,
                 Act::Fall => smooth(self.t / 0.8) * 4.0 * PI,
                 _ => 0.0,

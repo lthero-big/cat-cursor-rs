@@ -256,3 +256,43 @@ fn keyboard_visible_under_character_in_all_four_orientations() {
         }
     }
 }
+
+#[test]
+fn idle_moves_stay_whole_and_in_bounds() {
+    let gpu = Offscreen::new().unwrap();
+    let outfits = full_outfits();
+    let samples = [(0.22, -2.35), (0.38, -0.8), (0.55, 0.0), (0.63, PI / 2.0), (0.82, -1.57)];
+    for c in builtins() {
+        let skin = gpu.load(&c).unwrap();
+        let mut puppet = cat_core::Puppet::new(&c);
+        // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴等）
+        let check_all_outfits = matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster");
+        let variants: Vec<Option<&Outfit>> = if check_all_outfits {
+            std::iter::once(None).chain(outfits.iter().map(Some)).collect()
+        } else {
+            vec![None, Some(&outfits[0])]
+        };
+        for (vi, outfit) in variants.into_iter().enumerate() {
+            if let Some(o) = outfit {
+                assert!(puppet.wear(o, Wardrobe::builtin()).is_empty());
+            } else {
+                puppet.wear(&c.outfit, Wardrobe::builtin());
+            }
+            for m in cat_core::IdleMove::ALL {
+                for (u, h) in samples {
+                    let mut s = State::still(Act::Idle, m.duration() * u, h, 1.6);
+                    s.idle_move = Some(m);
+                    puppet.snap(&s);
+                    let img = gpu.image(&puppet.draw(&s), &skin, 1.0).unwrap();
+                    let what = format!("{} {m:?} u={u} h={h} variant={vi}", c.id);
+                    assert_eq!(pieces(&img), 1, "{what}");
+                    for (x, y, p) in img.enumerate_pixels() {
+                        if x == 0 || y == 0 || x + 1 == img.width() || y + 1 == img.height() {
+                            assert!(p[3] < 128, "{what} {x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
