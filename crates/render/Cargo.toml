@@ -1,0 +1,12 @@
+[package]
+name = "cat-render"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = "1"
+cat-core = { path = "../core" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+pollster = "1"
+wgpu = "31"

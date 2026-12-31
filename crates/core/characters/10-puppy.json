@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "puppy",
+  "name": "Puppy",
+  "word": "WOOF!",
+  "accent": "E5B437",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1, "head": 1 },
+  "coat": { "pattern": "patches", "fur": "FFF4E2", "fur2": "A86A3D" },
+  "eyes": { "color": "2A1B12", "pupil": "1B110B", "pupil_size": 0.9, "size": 1 },
+  "ears": { "shape": "floppy", "size": 1, "both_marked": true },
+  "muzzle": { "base_radius": 10, "length": 19, "tip_radius": 7, "drop": 7, "blend": 5 },
+  "nose": { "reach": 1.36, "drop": 0.24, "width": 0.15, "height": 0.11, "color": "1A1212" },
+  "tail": { "shape": "long", "length": 1, "fluff": 1 },
+  "outline": { "color": "CDB79C", "width": 1 },
+  "accessory": { "kind": "collar", "color": "3E8EDE" }
+}

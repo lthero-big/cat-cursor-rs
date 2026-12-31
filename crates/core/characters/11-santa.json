@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "santa",
+  "name": "Santa Paws",
+  "word": "MEOW!",
+  "accent": "E5B437",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1, "head": 1 },
+  "coat": { "pattern": "solid", "fur": "050505", "fur2": "2A2A2A" },
+  "eyes": { "color": "E5B437", "pupil": "050505", "pupil_size": 0.68, "size": 1 },
+  "ears": { "shape": "pointed", "size": 1, "inner": "161616" },
+  "tail": { "shape": "long", "length": 1, "fluff": 1 },
+  "outline": { "color": "FAFAF7", "width": 1 },
+  "accessory": { "kind": "santa", "color": "D8392F" }
+}

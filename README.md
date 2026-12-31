@@ -11,7 +11,18 @@
 | 目录 | 内容 |
 |---|---|
 | `crates/core` | 共用核心：动作、骨骼、跟随逻辑、角色定义。不依赖任何操作系统 API，可在 Linux 上测试 |
+| `crates/render` | 用 `wgpu` 把角色画到贴图或 PNG 上，不管窗口 |
 | `crates/app` | 程序入口与系统层：透明窗口、指针替换、输入监听、托盘。各系统的代码放在 `src/platform/<系统>/` |
+
+## 常用命令
+
+```sh
+cargo test                                              # 渲染测试需要显卡，或 Linux 上的 mesa-vulkan-drivers
+cargo run -p cat-render --bin sheet -- sheet.png        # 输出全部角色 × 全部动作的总览图
+```
+
+- [如何添加新角色](docs/add-character.md)
+- [与上游的关系、差异和未移植的检查](docs/porting.md)
 
 ## 原型
 

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "bear",
+  "name": "Bear",
+  "word": "ROAR!",
+  "accent": "E5B437",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.18, "head": 1 },
+  "coat": { "pattern": "solid", "fur": "8A5A3A", "fur2": "D9B48C" },
+  "eyes": { "color": "20130C", "pupil": "160C07", "pupil_size": 0.9, "size": 0.8 },
+  "ears": { "shape": "round", "size": 1, "inner": "D9B48C" },
+  "muzzle": { "base_radius": 9, "length": 15, "tip_radius": 7, "drop": 6, "blend": 3, "color": "D9B48C" },
+  "nose": { "reach": 1.12, "drop": 0.24, "width": 0.15, "height": 0.11, "color": "1A1212" },
+  "tail": { "shape": "puff", "size": 1 },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "hamster",
+  "name": "Hamster",
+  "word": "SQUEAK!",
+  "accent": "F2A65A",
+  "anchor": { "reach": 33, "scale": 0.9 },
+  "body": { "chub": 1.28, "head": 1.1 },
+  "coat": { "pattern": "tuxedo", "fur": "E3A05A", "fur2": "FFF6E9", "socks": "F6BDB0" },
+  "eyes": { "color": "1E1410", "pupil": "120B08", "pupil_size": 0.9, "size": 0.85 },
+  "ears": { "shape": "round", "size": 0.72, "inner": "F2B3A6" },
+  "muzzle": { "base_radius": 10, "length": 11, "tip_radius": 7.5, "drop": 7, "blend": 6 },
+  "nose": { "reach": 1.06, "drop": 0.24, "width": 0.09, "height": 0.065, "color": "E8848C" },
+  "tail": { "shape": "puff", "size": 0.45 },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

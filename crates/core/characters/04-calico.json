@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "calico",
+  "name": "Calico",
+  "word": "MEOW!",
+  "accent": "E5B437",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1, "head": 1 },
+  "coat": { "pattern": "patches", "fur": "FBF5EA", "fur2": "E58A3A" },
+  "eyes": { "color": "5B9E6B", "pupil": "171310", "pupil_size": 0.74, "size": 1 },
+  "ears": { "shape": "pointed", "size": 1, "inner": "F2B6AC" },
+  "nose": { "reach": 0.97, "drop": 0.26, "width": 0.085, "height": 0.06, "color": "ED808C" },
+  "tail": { "shape": "long", "length": 1, "fluff": 1 },
+  "outline": { "color": "C9BBA6", "width": 1 }
+}

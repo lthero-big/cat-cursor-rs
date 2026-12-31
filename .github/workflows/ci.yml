@@ -19,6 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+      # 渲染测试需要一个 Vulkan 驱动，CI 上用软件实现
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
       - run: cargo check --workspace --all-targets --locked
       - run: cargo test --workspace --locked
 
