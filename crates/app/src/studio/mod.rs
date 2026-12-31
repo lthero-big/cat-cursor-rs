@@ -80,6 +80,7 @@ pub enum Field {
     Dot,
     Nap,
     Audio,
+    ClickSound,
     Keys,
     Speed,
     Toy,
@@ -142,6 +143,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Toggle(Keys) => s.keyboard_interact = !s.keyboard_interact,
         Slide(Size) => s.size = (36. + 114. * value).round(),
         Slide(Opacity) => s.opacity = (30. + 70. * value).round() / 100.,
+        Toggle(ClickSound) if s.sounds => s.click_sound = !s.click_sound,
         Slide(Volume) if s.sounds => s.sound_volume = (5. + 95. * value).round() / 100.,
         Toggle(Bat) => s.bat_cursor = !s.bat_cursor,
         Toggle(IdleMoves) => s.idle_moves = !s.idle_moves,
@@ -432,11 +434,14 @@ mod tests {
         apply(Slide(Size), 2.);
         apply(Slide(Opacity), -1.);
         apply(Slide(Volume), 0.);
+        apply(Toggle(ClickSound), 0.);
         apply(Toggle(Audio), 0.);
         apply(Slide(Volume), 1.);
+        apply(Toggle(ClickSound), 0.);
         let s = store.settings().clone();
         assert_eq!((s.size, s.opacity, s.sound_volume, s.follow_speed), (150., 0.3, 0.05, 25.));
         assert!(!s.naps && !s.follow_cursor && !s.sounds && s.keyboard_interact && !s.hide_pointer && !s.show_dot);
+        assert!(s.click_sound); // 音效关闭后不能再改
         assert_eq!(
             (s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor, s.idle_moves),
             (3., 1., 2400., false, false)
@@ -758,13 +763,17 @@ mod tests {
             assert!(ui.settings.show_dot);
             ui.wheel(10);
             shot(&mut ui, "11-sound");
-            click(&mut ui, 890, 540);
+            click(&mut ui, 890, 494);
             assert!(!ui.settings.sounds);
-            click(&mut ui, 790, 586);
+            click(&mut ui, 790, 540);
             assert_eq!(ui.settings.sound_volume, 0.5);
-            click(&mut ui, 890, 540);
-            click(&mut ui, 813, 586);
+            click(&mut ui, 890, 586);
+            assert!(!ui.settings.click_sound);
+            click(&mut ui, 890, 494);
+            click(&mut ui, 813, 540);
             assert_eq!(ui.settings.sound_volume, 1.);
+            click(&mut ui, 890, 586);
+            assert!(ui.settings.click_sound);
             let mut ui = studio(z, "frog").unwrap();
             press(&mut ui, Page(1));
             shot(&mut ui, "12-picture");

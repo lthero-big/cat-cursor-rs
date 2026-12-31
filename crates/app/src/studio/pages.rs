@@ -16,7 +16,7 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
             (Chase, "醒后追光标速度"),
         ],
     ),
-    ("声音", &[(Audio, "音效"), (Volume, "音量")]),
+    ("声音", &[(Audio, "音效"), (Volume, "音量"), (ClickSound, "点击声")]),
 ];
 const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
 pub fn overflow() -> i32 {
@@ -221,7 +221,7 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
             }
             let enabled = match f {
                 Dot => s.hide_pointer,
-                Volume => s.sounds,
+                Volume | ClickSound => s.sounds,
                 _ => true,
             };
             let col = if enabled { INK } else { 0xb6aca5 };
@@ -281,6 +281,7 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
                         Keys => s.keyboard_interact,
                         Bat => s.bat_cursor,
                         IdleMoves => s.idle_moves,
+                        ClickSound => s.click_sound,
                         _ => s.sounds,
                     };
                     p.rect(

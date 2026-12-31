@@ -97,6 +97,7 @@ pub struct Settings {
     pub toy: Plaything,
     pub sounds: bool,
     pub sound_volume: f64,
+    pub click_sound: bool,
     /// 自动检查、下载并在下次启动时换上新版本。关闭后只有手动检查才联网。
     pub auto_update: bool,
     #[serde(flatten)]
@@ -129,6 +130,7 @@ impl Default for Settings {
             toy: Plaything::Yarn,
             sounds: true,
             sound_volume: 0.5,
+            click_sound: false,
             auto_update: true,
             extra: Map::new(),
         }
