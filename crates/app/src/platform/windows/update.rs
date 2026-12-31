@@ -17,7 +17,10 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN,
 /// 本次是怎么启动的。
 #[derive(PartialEq)]
 pub enum Entry {
-    Usual,
+    /// 用户手动打开。
+    Manual,
+    /// 不是用户亲手打开的，不打开设置窗口。
+    Background,
     /// 刚换上，等待确认，由旧版本的进程看护。
     Updated,
     /// 这个新版本启动失败，已换回本程序。
@@ -44,7 +47,7 @@ pub fn launch(options: Options, entry: Entry) -> Result<()> {
             }
         }
         // 没换成，重新打开现在的版本
-        spawn(options, &[])?;
+        spawn(options, &["--background"])?;
     }
     Ok(())
 }
