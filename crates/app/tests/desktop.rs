@@ -247,6 +247,14 @@ fn assert_all_gone(own: &[[u8; 4]], how: &str) {
 fn test_dir() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("deskpaw-desktop-{}", std::process::id()))
 }
+
+/// 启动 30 秒后会自动检查更新，测试时关掉，避免访问外网。
+fn turn_off_auto_update() {
+    let mut store = cat_settings::Store::open(test_dir().join("DeskPaw")).unwrap();
+    store.update(|s| s.auto_update = false).unwrap();
+    store.flush().unwrap();
+}
+
 /// 测试失败时也要还原桌面。
 struct Cleanup;
 impl Drop for Cleanup {
@@ -374,6 +382,7 @@ fn migrates_legacy_settings_on_desktop(own: &[[u8; 4]]) {
         let mut store = cat_settings::Store::open(&old_dir).unwrap();
         store
             .update(|s| {
+                s.auto_update = false;
                 s.selected = "marmalade".into();
                 s.size = 96.;
                 s.outfits.insert(
@@ -663,6 +672,7 @@ fn works_on_a_real_desktop() {
     let backdrop = Backdrop::new();
     pump(Duration::from_millis(300));
     assert!(unsafe { IsWindowVisible(backdrop.0) }.as_bool());
+    turn_off_auto_update();
 
     migrates_legacy_settings_on_desktop(&own);
     takes_over_from_legacy_instance(&own);
