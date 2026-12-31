@@ -194,13 +194,17 @@ fn single_shortcut_ignored_two_inputs_start_and_alternate_paws() {
     f.step(DT, &MouseSample { typed: true, ..still }, &mut body);
     assert_ne!(f.state.act, Act::Type);
 
-    // 1 秒内第二次输入：立刻进入 Act::Type 并落左爪
+    // 1 秒内第二次输入：立刻进入 Act::Type，左爪在约 45 ms 后压到底
     for _ in 0..10 {
         f.step(DT, &still, &mut body);
     }
     f.step(DT, &MouseSample { typed: true, ..still }, &mut body);
     assert_eq!(f.state.act, Act::Type);
     assert_eq!(f.state.key_taps, 1);
+    assert!((0.0..0.4).contains(&f.state.key_left_press));
+    for _ in 0..2 {
+        f.step(DT, &still, &mut body);
+    }
     assert!(f.state.key_left_press > 0.7);
     assert!(f.state.key_right_press < 0.1);
 
@@ -211,6 +215,10 @@ fn single_shortcut_ignored_two_inputs_start_and_alternate_paws() {
     f.step(DT, &MouseSample { typed: true, ..still }, &mut body);
     assert_eq!(f.state.act, Act::Type);
     assert_eq!(f.state.key_taps, 2);
+    assert!((0.0..0.4).contains(&f.state.key_right_press));
+    for _ in 0..2 {
+        f.step(DT, &still, &mut body);
+    }
     assert!(f.state.key_right_press > 0.7);
     assert!(f.state.key_right_press > f.state.key_left_press);
 
@@ -442,5 +450,39 @@ fn all_characters_and_dressed_outfits_support_typing_without_overflow() {
                 assert!(p.at[0].is_finite() && p.at[1].is_finite() && p.rotation.is_finite());
             }
         }
+    }
+}
+
+#[test]
+fn every_zone_drives_its_own_paw_and_bursts_leave_no_queue() {
+    for desktop in [false, true] {
+        let (mut f, mut body) = live_enabled("midnight");
+        let p = p2(500., 500.);
+        if desktop {
+            f.set_home(Some(p));
+        }
+        let still = MouseSample { p, ..Default::default() };
+        f.step(DT, &MouseSample { typed: true, ..still }, &mut body);
+        for zone in KeyZone::ALL {
+            for frame in 0..10 {
+                let typed = frame == 0;
+                f.step(DT, &MouseSample { typed, key_zone: typed.then_some(zone), ..still }, &mut body);
+                if frame == 2 {
+                    let i = usize::from(!zone.left());
+                    assert_eq!(f.state.key_zones[i], zone);
+                    let press = [f.state.key_left_press, f.state.key_right_press];
+                    assert!(press[i] > 0.9 && press[1 - i] < 0.01);
+                }
+            }
+        }
+        for i in 0..120 {
+            f.step(DT, &MouseSample { typed: true, key_zone: Some(KeyZone::ALL[i % 15]), ..still }, &mut body);
+        }
+        let taps = f.state.key_taps;
+        for _ in 0..60 {
+            f.step(DT, &still, &mut body);
+        }
+        assert!(f.state.key_taps <= taps + 1);
+        assert_eq!(f.state.key_zones[1], KeyZone::ALL[14]);
     }
 }

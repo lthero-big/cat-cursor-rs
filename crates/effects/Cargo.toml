@@ -6,6 +6,7 @@ publish.workspace = true
 license-file.workspace = true
 
 [dependencies]
+cat-core = { path = "../core" }
 libm = "0.2"
 png = "0.17"
 tiny-skia = "0.11"

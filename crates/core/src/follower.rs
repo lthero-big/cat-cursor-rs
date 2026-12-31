@@ -28,6 +28,8 @@ pub struct MouseSample {
     pub small: bool,
     /// 上一帧以来是否有键盘打字（由调用方传入，核心不监听键盘）。
     pub typed: bool,
+    /// 本帧最后一次落键的粗略区域。降级检测只有 typed。
+    pub key_zone: Option<crate::KeyZone>,
 }
 
 /// 决定角色做什么、站在哪里。
@@ -111,6 +113,7 @@ pub struct Follower {
     last_key_tap: f64,
     next_key_left: bool,
     pending_key_tap: bool,
+    pending_zone: Option<crate::KeyZone>,
 }
 
 /// 不开启玩具时，闲置多少秒后睡觉。
@@ -189,6 +192,7 @@ impl Follower {
             last_key_tap: -1.0,
             next_key_left: true,
             pending_key_tap: false,
+            pending_zone: None,
         }
     }
 
@@ -218,6 +222,7 @@ impl Follower {
         self.typing_active = false;
         self.typing_idle = TYPING_TIMEOUT + 1.0;
         self.pending_key_tap = false;
+        self.pending_zone = None;
     }
 
     pub(super) fn update_typing(&mut self, dt: f64, typed: bool, interrupted: bool) {
@@ -262,10 +267,15 @@ impl Follower {
             && self.pending_key_tap
             && (self.clock - self.last_key_tap) >= TYPING_MIN_INTERVAL
         {
-            self.state.tap_key(self.next_key_left);
+            if let Some(zone) = self.pending_zone {
+                self.state.tap_zone(zone);
+            } else {
+                self.state.tap_key(self.next_key_left);
+            }
             self.next_key_left = !self.next_key_left;
             self.last_key_tap = self.clock;
             self.pending_key_tap = false;
+            self.pending_zone = None;
         }
     }
 
@@ -278,6 +288,9 @@ impl Follower {
     pub fn step(&mut self, dt: f64, m: &MouseSample, body: &mut impl Body) {
         let dt = dt.max(1e-4);
         self.clock += dt;
+        if m.typed && self.keyboard_interact {
+            self.pending_zone = m.key_zone;
+        }
         self.cooldown -= dt;
         self.cue = None;
         self.age_food(dt);

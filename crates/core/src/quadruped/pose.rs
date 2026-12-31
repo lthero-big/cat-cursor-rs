@@ -127,13 +127,13 @@ const CALM: Pose = Pose {
 };
 
 /// 让 `a` 像挂在弹簧上一样靠近 `goal`。
-fn spring(a: &mut Pose, v: &mut Pose, goal: &Pose, rate: f32, dt: f32) {
+fn spring(a: &mut Pose, v: &mut Pose, goal: &Pose, rate: f32, front_speed: f32, dt: f32) {
     let steps = ((dt * 240.0).ceil() as i32).max(1);
     let h = dt / steps as f32;
     let x: &mut [f32; JOINTS] = bytemuck::cast_mut(a);
     let u: &mut [f32; JOINTS] = bytemuck::cast_mut(v);
     let g: &[f32; JOINTS] = bytemuck::cast_ref(goal);
-    let s: [f32; JOINTS] = bytemuck::cast(SPEED);
+    let s: [f32; JOINTS] = bytemuck::cast(Pose { fl: all(front_speed), fr: all(front_speed), ..SPEED });
     let c: [f32; JOINTS] = bytemuck::cast(CALM);
     for i in 0..JOINTS {
         let w = rate * s[i];
@@ -150,22 +150,32 @@ pub struct Quadruped {
     pub spec: QuadrupedSpec,
     pub pose: Pose,
     motion: Pose,
+    raised: Option<(V3, V3)>,
     starts: u32,
     worn: Dressed,
 }
 
 impl Quadruped {
     pub fn new(spec: QuadrupedSpec) -> Self {
-        Quadruped { spec, pose: REST, motion: Pose::default(), starts: 0, worn: Dressed::default() }
+        Quadruped { spec, raised: None, pose: REST, motion: Pose::default(), starts: 0, worn: Dressed::default() }
     }
     pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
         self.worn = Dressed::new(on);
     }
     pub(crate) fn snap(&mut self, s: &State) {
+        self.raised = None;
         self.pose = target(s);
         bat(&mut self.pose, s);
         self.motion = Pose::default();
         self.starts = s.starts;
+        self.apply_keys(s);
+    }
+    // 保留未按压时的弹簧位置。只有继续打字才复用，离开时直接从画出的爪尖过渡。
+    fn apply_keys(&mut self, s: &State) {
+        if s.act == Act::Type {
+            self.raised = Some((self.pose.fl, self.pose.fr));
+            press_keys(&mut self.pose, s);
+        }
     }
     pub(crate) fn draw(&self, s: &State) -> RigFrame {
         rig::build(&self.pose, &self.spec, &self.worn, s, eyes(s))
@@ -188,6 +198,11 @@ impl Quadruped {
 
 impl Body for Quadruped {
     fn tick(&mut self, s: &State, dt: f32) {
+        if let Some((fl, fr)) = self.raised.take() {
+            if s.act == Act::Type {
+                (self.pose.fl, self.pose.fr) = (fl, fr);
+            }
+        }
         if self.starts != s.starts {
             self.starts = s.starts;
             self.kick(s.from, s.act);
@@ -204,9 +219,15 @@ impl Body for Quadruped {
             Act::Fall if s.t >= 0.8 => 14.0,
             _ => 19.0,
         };
+        // 边缘键的回程更长，收键盘时降低前爪回弹速度，点击仍需立即响应。
+        let front_speed = if s.from == Act::Type && !s.act.is_tap() {
+            SPEED.fl.x * (1. - 0.55 * s.key_show.sqrt())
+        } else {
+            SPEED.fl.x
+        };
         let mut goal = target(s);
         bat(&mut goal, s);
-        spring(&mut self.pose, &mut self.motion, &goal, rate, dt.min(0.05));
+        spring(&mut self.pose, &mut self.motion, &goal, rate, front_speed, dt.min(0.05));
         let p = &mut self.pose;
         // 状态机已按最短路径收回翻滚角，避免弹簧跨过 ±π。
         p.roll_y = s.roll_angle;
@@ -220,6 +241,7 @@ impl Body for Quadruped {
         p.mouth = p.mouth.max(0.0);
         p.tuck = p.tuck.clamp(0.0, 1.0);
         p.ear_back = p.ear_back.clamp(-0.15, 1.0);
+        self.apply_keys(s);
     }
 }
 
@@ -565,7 +587,7 @@ fn bow(p: &mut Pose) {
     p.tail_curl = 0.1;
 }
 
-/// 坐下微微前倾，两只前爪在身前小键盘上交替踩踏（猫踩奶节奏）。
+/// 坐下微微前倾，两只前爪在身前小键盘上按区域踩踏（猫踩奶节奏）。
 fn typing(p: &mut Pose, s: &State) {
     sit(p, s.time);
     let lp = s.key_left_press.clamp(0.0, 1.0);
@@ -580,12 +602,8 @@ fn typing(p: &mut Pose, s: &State) {
     p.head_yaw = (lp - rp) * 0.10;
     p.head_roll = (lp - rp) * 0.07;
     p.squash = -0.04 * energy;
-    let fl_up = v3(27.5, 10.5, 17.5 + 2.5 * rp);
-    let fl_down = v3(35.0, 9.5, 7.0);
-    let fr_up = v3(27.5, -10.5, 17.5 + 2.5 * lp);
-    let fr_down = v3(35.0, -9.5, 7.0);
-    p.fl = V3::mix(fl_up, fl_down, lp);
-    p.fr = V3::mix(fr_up, fr_down, rp);
+    p.fl = v3(27.5, 10.5, 17.5 + 2.5 * rp);
+    p.fr = v3(27.5, -10.5, 17.5 + 2.5 * lp);
     p.hl = v3(3.0, 11.5, 5.0);
     p.hr = v3(3.0, -11.5, 5.0);
     p.tail_side = 0.85 + sin(s.time * (2.2 + 3.6 * tempo)) * (0.12 + 0.14 * tempo);
@@ -605,4 +623,16 @@ fn bat(p: &mut Pose, s: &State) {
     *paw = V3::mix(*paw, tip, w);
     p.head_pitch -= 0.17 * w;
     p.head_roll += if left { 0.09 * w } else { -0.09 * w };
+}
+
+fn press_keys(p: &mut Pose, s: &State) {
+    let target = |zone: crate::KeyZone| {
+        let (x, y, _, _) = zone.geometry();
+        let k = s.key_show;
+        let scale = 1. - p.squash * 0.5;
+        v3((37. + (x - 37.) * k) / scale - 5., y * k / scale, 4. + (3.7 + (x - 25.5) * 3. / 23.) * k / (1. + p.squash))
+    };
+    let (left, right) = (target(s.key_zones[0]), target(s.key_zones[1]));
+    p.fl = V3::mix(p.fl, left, s.key_left_press);
+    p.fr = V3::mix(p.fr, right, s.key_right_press);
 }

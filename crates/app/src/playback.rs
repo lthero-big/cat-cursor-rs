@@ -28,7 +28,7 @@ pub struct Step {
     pub scroll: f64,
     pub volume: Option<f32>,
     /// 有人在打字。
-    pub typed: bool,
+    pub zone: Option<cat_core::KeyZone>,
     /// 毛线球应在桌面上。
     pub ball: bool,
 }
@@ -41,7 +41,8 @@ impl Step {
             right_clicks: self.right_clicks,
             scroll: self.scroll,
             volume: self.volume,
-            typed: self.typed,
+            typed: self.zone.is_some(),
+            key_zone: self.zone,
             ..Default::default()
         }
     }
@@ -95,7 +96,7 @@ impl Playback {
                     scene.cat.state.play(Act::Play, true);
                 }
             }
-            "踩键盘" => step.typed = beat(0.12).is_some(),
+            "踩键盘" => step.zone = beat(0.033).map(|n| cat_core::KeyZone::ALL[n as usize % 15]),
             "毛线球停住" => step.ball = true,
             _ => {}
         }
