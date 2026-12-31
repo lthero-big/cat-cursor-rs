@@ -6,11 +6,13 @@ mod window;
 
 mod ball;
 mod desktop;
+mod fault;
 mod studio;
 mod system;
 mod tray;
 mod update;
 mod usage;
+use crate::backoff::Backoff;
 use crate::options::{Command, Options, Perf};
 use crate::perf::{self, Phase};
 use crate::render::canvas_size;
@@ -196,9 +198,17 @@ fn start(options: Options, perf: Option<Perf>, entry: &update::Entry) -> Result<
     unsafe { ResetEvent(quit.0) }?;
 
     let default_hook = std::panic::take_hook();
+    let main = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
-        pointer::restore();
-        log(&info.to_string());
+        // 其他线程（例如设置窗口）出错时小猫还在运行，不动箭头。
+        if std::thread::current().id() == main {
+            pointer::restore();
+        }
+        // 只写文件名：完整位置里有编译时的路径。
+        let place = info.location().map_or(String::new(), |l| {
+            format!("（{}:{}）", l.file().rsplit(['/', '\\']).next().unwrap_or_default(), l.line())
+        });
+        log(&format!("程序内部错误{place}：{}", info.payload_as_str().unwrap_or("原因未知")));
         default_hook(info);
     }));
     let _restore = pointer::RestoreOnDrop;
@@ -272,30 +282,28 @@ fn follow_mouse(
     let mut volume = system::Volume::new();
 
     // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
-    let mut presenter = Presenter::new(options.display, &overlay, canvas_size(scale))?;
-    presenter.show(&overlay, place(&scene, scale), &scene, scale)?;
+    let mut first = Presenter::new(options.display, &overlay, canvas_size(scale))?;
+    first.show(&overlay, place(&scene, scale), &scene, scale)?;
+    let gpu_name = first.gpu_name().to_owned();
+    // 显卡出错后、重建之前为空。
+    let mut presenter = Some(first);
     let tray = tray::Tray::new(&overlay)?;
     window::RESTART.set(tray.restart);
     overlay.show(store.settings().enabled);
-    log(&format!(
-        "已启动：{:?}，{}，跟随 {}/{}",
-        options.display,
-        presenter.gpu_name(),
-        options.follow,
-        options.follow_dragging
-    ));
+    log(&format!("已启动：{:?}，{}，跟随 {}/{}", options.display, gpu_name, options.follow, options.follow_dragging));
 
     let mut studio = studio::Host::default();
     // 比显示部分后声明，所以先释放：写最后一段时显卡资源还在，占用才读得准。
     let mut meter = meter;
     if let Some(meter) = &mut meter {
-        meter.start(options.display, presenter.gpu_name(), at)?;
+        meter.start(options.display, &gpu_name, at)?;
     }
+    let mut backoff = Backoff::default();
+    let mut fault = fault::Display::new();
     let mut dot: Option<(f64, bool)> = None; // 圆点当前的缩放比例，以及是否显示
     let mut dot_checked = Instant::now();
     let mut raised = Instant::now();
     let mut before = Instant::now();
-    let mut failures = 0;
     let mut last_alpha = 255;
     let mut updates = if measuring { Updates::off() } else { update::watch(store.settings().auto_update) };
     if let update::Entry::RolledBack(version) = entry {
@@ -353,7 +361,7 @@ fn follow_mouse(
             Play::Over => return Ok(Exit::Quit),
         }
         if let Some(meter) = &mut meter {
-            meter.frame(presenter.timings())?;
+            meter.frame(presenter.as_ref().map_or(Vec::new(), Presenter::timings))?;
         }
 
         if news.restart {
@@ -442,12 +450,9 @@ fn follow_mouse(
                 store.update(|s| scene.dress(s, choice))?;
             }
             tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
-            i if (tray::BAT..tray::STUDIO).contains(&i) => {
-                store.update(|s| match i {
-                    tray::BAT => s.bat_cursor = !s.bat_cursor,
-                    i if i < tray::FALL => s.sleep_wait = tray::WAITS[i - tray::SLEEP],
-                    i if i < tray::SPEED => s.fall_wait = tray::WAITS[i - tray::FALL],
-                    _ => s.chase_limit = tray::LIMITS[i - tray::SPEED],
+            tray::BAT..tray::MOTION_END => {
+                store.update(|s| {
+                    tray::motion(s, cmd);
                 })?;
                 scene.apply(store.settings(), false);
             }
@@ -606,18 +611,29 @@ fn follow_mouse(
             }
             last_alpha = scene.alpha;
         }
-        match presenter.show(&overlay, place(&scene, scale), &scene, scale) {
-            Ok(()) => failures = 0,
-            Err(e) => {
-                // 显卡驱动更新或崩溃：重建一次，连续失败才放弃。
-                failures += 1;
-                log(&format!("显示失败（第 {failures} 次）：{e}"));
-                if failures > 3 {
-                    return Err(format!("显示失败，程序已停止：{e}").into());
-                }
-                drop(presenter);
-                presenter = Presenter::new(options.display, &overlay, canvas_size(scale))?;
+        // 显卡驱动更新或崩溃：隔一会儿重建，连续失败才放弃。等待期间照常处理托盘和退出。
+        let shown = match &mut presenter {
+            Some(p) => {
+                fault.lose(p);
+                p.show(&overlay, place(&scene, scale), &scene, scale)
             }
+            None if backoff.ready(now) => fault
+                .rebuild()
+                .and_then(|()| Presenter::new(options.display, &overlay, canvas_size(scale)))
+                .and_then(|mut p| p.show(&overlay, place(&scene, scale), &scene, scale).map(|()| p))
+                .map(|p| {
+                    log(&format!("已重新准备显示：{}", p.gpu_name()));
+                    presenter = Some(p);
+                    backoff.recovered(Instant::now());
+                }),
+            None => Ok(()),
+        };
+        if let Err(e) = shown {
+            presenter = None;
+            let Some(wait) = backoff.fail(Instant::now()) else {
+                return Err(format!("显示失败，程序已停止：{e}").into());
+            };
+            log(&format!("显示失败（第 {} 次，{} 毫秒后重试）：{e}", backoff.failures, wait.as_millis()));
         }
         // 与桌面合成器同步。合成器不可用时改为短暂等待，避免占满处理器。
         if perf::time(Phase::Wait, || unsafe { DwmFlush() }).is_err() {
