@@ -248,13 +248,16 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
     // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
     let mut first = Presenter::new(options.display, &overlay, canvas_size(scale))?;
     first.show(&overlay, place(&scene, scale), &scene, scale)?;
+    let gpu_name = first.gpu_name().to_owned();
+    // 显卡出错后、重建之前为空。
+    let mut presenter = Some(first);
     let tray = tray::Tray::new(&overlay)?;
     window::RESTART.set(tray.restart);
     overlay.show(store.settings().enabled);
     log(&format!(
         "已启动：{:?}，{}，跟随 {}/{}",
         options.display,
-        first.gpu_name(),
+        gpu_name,
         options.follow,
         options.follow_dragging
     ));
@@ -263,10 +266,8 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
     // 比显示部分后声明，所以先释放：写最后一段时显卡资源还在，占用才读得准。
     let mut meter = meter;
     if let Some(meter) = &mut meter {
-        meter.start(options.display, first.gpu_name(), at)?;
+        meter.start(options.display, &gpu_name, at)?;
     }
-    // 显卡出错后、重建之前为空。
-    let mut presenter = Some(first);
     let mut backoff = Backoff::default();
     let mut fault = fault::Display::new();
     let mut dot: Option<(f64, bool)> = None; // 圆点当前的缩放比例，以及是否显示
