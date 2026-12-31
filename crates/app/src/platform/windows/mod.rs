@@ -4,10 +4,15 @@ mod pointer;
 mod present;
 mod window;
 
-use crate::follow::{Follower, Mouse};
-use crate::options::{Command, Display, Options};
+mod ball;
+mod system;
+mod tray;
+use crate::options::{Command, Options};
 use crate::render::canvas_size;
-use crate::scene;
+use crate::scene::Scene;
+use cat_core::{math::p2, Follower, MouseSample};
+use cat_settings::Store;
+
 use present::Presenter;
 use std::error::Error;
 use std::io::Write;
@@ -20,11 +25,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, ReleaseMutex, ResetEvent, SetEvent, WaitForSingleObject,
-    EVENT_MODIFY_STATE,
+    CreateEventW, CreateMutexW, OpenEventW, ReleaseMutex, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetCursorPos, GetSystemMetrics, MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW,
     TranslateMessage, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
@@ -56,7 +60,9 @@ pub fn run(command: Command) -> Result<()> {
 pub fn report(message: &str) {
     log(message);
     if std::env::var_os("CAT_CURSOR_QUIET").is_none() {
-        unsafe { MessageBoxW(None, &HSTRING::from(message), w!("Cat Cursor"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND) };
+        unsafe {
+            MessageBoxW(None, &HSTRING::from(message), w!("Cat Cursor"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND)
+        };
     }
 }
 
@@ -136,19 +142,36 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
     if let Err(e) = overlay.register_hotkey() {
         log(&format!("快捷键 Ctrl+Alt+Shift+C 注册失败，可能已被其他程序占用：{e}"));
     }
-    let collar = match options.display {
-        Display::Wgpu => scene::COLLAR_WGPU,
-        Display::Layered => scene::COLLAR_LAYERED,
-    };
-    let mut cat = Follower::new(at.x.into(), at.y.into(), scale, options.follow, options.follow_dragging);
+    let dir = std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?;
+    let mut store = Store::open(std::path::Path::new(&dir).join("CatCursorRs"))?;
+    let all = cat_core::builtins();
+    let selected = all.iter().find(|c| c.id == store.settings().selected).unwrap_or(&all[0]);
+    let seed = u64::from(std::process::id());
+    let mut scene = Scene::new(selected, seed);
+    scene.cat.jump(position(at));
+    scene.cat.allow_sleep = store.settings().naps;
+    let mut dpi = scale;
+    let size = store.settings().size / 72.;
+    scene.cat.size = dpi * size;
+    scale = scene.cat.scale();
+    let mut ball = ball::Ball::new()?;
+    let audio = cat_audio::Audio::new().map_err(|e| log(&e.to_string())).ok();
+    let mut volume = system::Volume::new();
 
     // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
     let mut presenter = Presenter::new(options.display, &overlay, canvas_size(scale))?;
-    presenter.show(&overlay, place(&cat, scale), &scene::build(&cat, collar), scale)?;
-    overlay.show(true);
-    log(&format!("已启动：{:?}，{}，跟随 {}/{}", options.display, presenter.gpu_name(), options.follow, options.follow_dragging));
+    presenter.show(&overlay, place(&scene.cat, scale), &scene, scale)?;
+    let tray = tray::Tray::new(&overlay)?;
+    window::RESTART.set(tray.restart);
+    overlay.show(store.settings().enabled);
+    log(&format!(
+        "已启动：{:?}，{}，跟随 {}/{}",
+        options.display,
+        presenter.gpu_name(),
+        options.follow,
+        options.follow_dragging
+    ));
 
-    let mut enabled = true;
     let mut dot: Option<f64> = None; // 圆点当前的缩放比例
     let mut dot_checked = Instant::now();
     let mut raised = Instant::now();
@@ -157,8 +180,16 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
     loop {
         // 必须用 MsgWaitForMultipleObjectsEx 查看队列。只调用 PeekMessage 时，鼠标静止约 5 秒后
         // 窗口会被系统当作无响应，猫身后出现黑框（上游 PR #88）。
-        let wait = if !enabled { 500 } else if cat.resting() { 33 } else { 0 };
-        if unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) } == WAIT_OBJECT_0 {
+        let wait = if !store.settings().enabled {
+            500
+        } else if scene.cat.idle > 0.5 && !ball.yarn.is_moving() {
+            33
+        } else {
+            0
+        };
+        if unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
+            == WAIT_OBJECT_0
+        {
             return Ok(());
         }
         let mut msg = MSG::default();
@@ -178,12 +209,51 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         // 权限提示等安全界面上读不到位置，保持原处。
         at = cursor().unwrap_or(at);
 
-        if news.toggles % 2 == 1 {
-            enabled = !enabled;
-            overlay.show(enabled);
-            if enabled {
-                cat.jump(at.x.into(), at.y.into(), scale);
+        if news.restart {
+            tray.add()?;
+        }
+        let cmd = if news.menu {
+            let cmd = tray.menu(at, store.settings(), &all, ball.yarn.is_present())?;
+            // 菜单运行自己的消息循环，关闭后重新采样位置，不重放菜单内的点击。
+            at = cursor().unwrap_or(at);
+            let mut pending = INBOX.get();
+            pending.clicks = [0; 3];
+            pending.scroll = 0.;
+            INBOX.set(pending);
+            cmd
+        } else {
+            0
+        };
+        match cmd {
+            tray::EXIT => {
+                store.flush()?;
+                return Ok(());
+            }
+            tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
+            tray::BALL if ball.yarn.is_present() => ball.hide(),
+            tray::BALL => ball.yarn.toss_seeded(
+                at.x.into(),
+                at.y.into(),
+                scale_at(at),
+                seed ^ scene.cat.state.time.to_bits() as u64,
+            ),
+            i if i >= tray::FIRST => {
+                if let Some(c) = all.get(i - tray::FIRST) {
+                    store.update(|s| s.selected = c.id.clone())?;
+                    scene = Scene::new(c, seed);
+                    scene.cat.jump(position(at));
+                    scene.cat.allow_sleep = store.settings().naps;
+                }
+            }
+            _ => {}
+        }
+        if (news.toggles % 2 == 1) != (cmd == tray::ENABLE) {
+            store.update(|s| s.enabled = !s.enabled)?;
+            overlay.show(store.settings().enabled);
+            if store.settings().enabled {
+                scene.cat.jump(position(at));
             } else {
+                ball.hide();
                 pointer::restore();
                 dot = None;
             }
@@ -192,7 +262,8 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         // 等待和卡顿后不让动画跳一大步。
         let dt = (now - before).as_secs_f64().clamp(0.0005, 0.05);
         before = now;
-        if !enabled {
+        let changed = volume.as_mut().and_then(system::Volume::change);
+        if !store.settings().enabled {
             continue;
         }
 
@@ -219,18 +290,31 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             clicks.swap(0, 1);
         }
         let primary = if swapped { VK_RBUTTON } else { VK_LBUTTON };
-        let mouse = Mouse {
-            x: at.x.into(),
-            y: at.y.into(),
-            left_held: unsafe { GetAsyncKeyState(primary.0.into()) } < 0,
-            clicks,
+        let mouse = MouseSample {
+            p: position(at),
+            left: unsafe { GetAsyncKeyState(primary.0.into()) } < 0,
+            right: unsafe { GetAsyncKeyState(if swapped { VK_LBUTTON } else { VK_RBUTTON }.0.into()) } < 0,
+            other: unsafe { GetAsyncKeyState(VK_MBUTTON.0.into()) } < 0,
+            left_clicks: clicks[0],
+            right_clicks: clicks[1],
+            other_clicks: clicks[2],
             scroll: news.scroll,
+            volume: changed,
+            busy: system::busy(),
+            small: false,
         };
-        cat.step(dt, &mouse, scale);
-        // 大小跟随猫所在的屏幕，圆点跟随指针所在的屏幕。
-        scale = scale_at(POINT { x: cat.x.round() as i32, y: cat.y.round() as i32 });
+        ball.step(at, mouse.left, mouse.left_clicks > 0, dt)?;
+        scene.cat.size = dpi * size;
+        if let Some(sound) = scene.step(dt, &mouse, options) {
+            if let Some(audio) = audio.as_ref().filter(|_| store.settings().sounds) {
+                audio.play(sound, store.settings().sound_volume as f32);
+            }
+        }
+        dpi = scale_at(POINT { x: scene.cat.pos.x.round() as i32, y: -scene.cat.pos.y.round() as i32 });
+        scene.cat.size = dpi * size;
+        scale = scene.cat.scale();
 
-        match presenter.show(&overlay, place(&cat, scale), &scene::build(&cat, collar), scale) {
+        match presenter.show(&overlay, place(&scene.cat, scale), &scene, scale) {
             Ok(()) => failures = 0,
             Err(e) => {
                 // 显卡驱动更新或崩溃：重建一次，连续失败才放弃。
@@ -250,11 +334,15 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
     }
 }
 
+fn position(at: POINT) -> cat_core::math::P2 {
+    p2(at.x.into(), -f64::from(at.y))
+}
+
 /// 窗口左上角的位置。
 fn place(cat: &Follower, scale: f64) -> POINT {
     POINT {
-        x: (cat.x - scene::FEET.0 * scale).round() as i32,
-        y: (cat.y - scene::FEET.1 * scale).round() as i32,
+        x: (cat.pos.x - cat_core::ORIGIN.0 as f64 * scale).round() as i32,
+        y: (-cat.pos.y - (cat_core::CANVAS.1 - cat_core::ORIGIN.1) as f64 * scale).round() as i32,
     }
 }
 

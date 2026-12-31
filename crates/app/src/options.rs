@@ -1,5 +1,4 @@
 //! 启动参数。
-use crate::follow::{FOLLOW_RATE, FOLLOW_RATE_DRAGGING};
 
 /// 透明窗口的显示方式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +36,7 @@ cat-cursor.exe --restore   退出程序并强制恢复系统箭头";
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut args = args.into_iter();
-    let mut options = Options { display: Display::Wgpu, follow: FOLLOW_RATE, follow_dragging: FOLLOW_RATE_DRAGGING };
+    let mut options = Options { display: Display::Wgpu, follow: 24.0, follow_dragging: 40.0 };
     let mut command = None;
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{flag} 缺少取值\n\n{USAGE}"));
@@ -62,7 +61,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
 }
 
 fn rate(text: &str) -> Result<f64, String> {
-    text.parse().ok().filter(|r| (1.0..=200.0).contains(r)).ok_or_else(|| format!("跟随速度应为 1 到 200 的数字：{text}"))
+    text.parse()
+        .ok()
+        .filter(|r| (1.0..=200.0).contains(r))
+        .ok_or_else(|| format!("跟随速度应为 1 到 200 的数字：{text}"))
 }
 
 fn pid(text: &str) -> Result<u32, String> {

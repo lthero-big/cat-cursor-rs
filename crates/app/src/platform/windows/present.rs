@@ -3,7 +3,7 @@ use super::window::Overlay;
 use super::Result;
 use crate::options::Display;
 use crate::render::{canvas_size, Gpu, Offscreen, FORMAT};
-use crate::scene::Shape;
+use crate::scene::Scene;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use std::ffi::c_void;
 use std::num::NonZeroIsize;
@@ -63,7 +63,7 @@ impl Presenter {
     }
 
     /// 把窗口放到 `to`，并显示一帧。
-    pub fn show(&mut self, overlay: &Overlay, to: POINT, shapes: &[Shape], scale: f64) -> Result<()> {
+    pub fn show(&mut self, overlay: &Overlay, to: POINT, scene: &Scene, scale: f64) -> Result<()> {
         let size = canvas_size(scale);
         match self {
             Self::Direct { surface, config, gpu, at } => {
@@ -78,7 +78,7 @@ impl Presenter {
                 }
                 match surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                        gpu.present(frame, shapes, scale);
+                        gpu.present(frame, scene, scale)?;
                     }
                     // 跳过这一帧，下一帧再试。
                     wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {}
@@ -92,7 +92,7 @@ impl Presenter {
                     *picture = Picture::new(size)?;
                     *off = Offscreen::new(gpu, size);
                 }
-                gpu.read(off, shapes, scale, |rows| picture.fill(rows))?;
+                gpu.read(off, scene, scale, |rows| picture.fill(rows))?;
                 picture.put(overlay, to)?;
             }
         }
@@ -106,7 +106,7 @@ impl Presenter {
 
 /// 内存中的一张图片，供 UpdateLayeredWindow 使用。BGRA，预乘透明度，从上到下。
 pub struct Picture {
-    size: (u32, u32),
+    pub(super) size: (u32, u32),
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
@@ -114,7 +114,7 @@ pub struct Picture {
 }
 
 impl Picture {
-    fn new(size: (u32, u32)) -> Result<Self> {
+    pub(super) fn new(size: (u32, u32)) -> Result<Self> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -141,7 +141,7 @@ impl Picture {
         }
     }
 
-    fn fill(&mut self, rows: &mut dyn Iterator<Item = &[u8]>) {
+    pub(super) fn fill(&mut self, rows: &mut dyn Iterator<Item = &[u8]>) {
         let (width, height) = (self.size.0 as usize * 4, self.size.1 as usize);
         // 安全性：CreateDIBSection 分配了 宽 × 高 × 4 字节，且只有这里访问；先等 GDI 用完。
         let pixels = unsafe {
@@ -153,12 +153,27 @@ impl Picture {
         }
     }
 
-    fn put(&self, overlay: &Overlay, to: POINT) -> Result<()> {
+    pub(super) fn put(&self, overlay: &Overlay, to: POINT) -> Result<()> {
         let size = SIZE { cx: self.size.0 as i32, cy: self.size.1 as i32 };
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
         let from = POINT::default();
         Ok(unsafe {
-            UpdateLayeredWindow(overlay.hwnd, None, Some(&to), Some(&size), Some(self.dc), Some(&from), COLORREF(0), Some(&blend), ULW_ALPHA)
+            UpdateLayeredWindow(
+                overlay.hwnd,
+                None,
+                Some(&to),
+                Some(&size),
+                Some(self.dc),
+                Some(&from),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
         }?)
     }
 }

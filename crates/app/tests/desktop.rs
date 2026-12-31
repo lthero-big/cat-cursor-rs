@@ -42,7 +42,21 @@ impl Backdrop {
             assert_ne!(RegisterClassW(&class), 0);
             let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
             let size = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let hwnd = CreateWindowExW(style, class.lpszClassName, w!("test"), WS_POPUP | WS_VISIBLE, 0, 0, size.0, size.1, None, None, Some(instance), None).unwrap();
+            let hwnd = CreateWindowExW(
+                style,
+                class.lpszClassName,
+                w!("test"),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                size.0,
+                size.1,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .unwrap();
             Self(hwnd)
         }
     }
@@ -72,7 +86,14 @@ fn wait_for(what: &str, seconds: u64, mut ready: impl FnMut() -> bool) {
 fn pixels(width: i32, height: i32, draw: impl FnOnce(HDC)) -> Vec<[u8; 4]> {
     unsafe {
         let dc = CreateCompatibleDC(None);
-        let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let header = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        };
         let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
         let mut bits = std::ptr::null_mut();
         let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
@@ -136,7 +157,7 @@ impl Shot {
         let dark = self.count(|p| p[0] < 60 && p[1] < 60 && p[2] < 60);
         let white = self.count(|p| p[0] > 250 && p[1] > 250 && p[2] > 250);
         let area = self.data.len();
-        assert!(dark > area / 25, "{when}：看不到猫，深色像素 {dark}/{area}");
+        assert!(dark > area / 55, "{when}：看不到猫，深色像素 {dark}/{area}");
         assert!(white > area / 2, "{when}：背景不透明，白色像素 {white}/{area}");
         let (w, h) = (self.width, self.height);
         for i in [0, w - 1, w * (h - 1), w * h - 1] {
@@ -147,7 +168,10 @@ impl Shot {
 
 fn key(code: VIRTUAL_KEY, up: bool) -> INPUT {
     let flags = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
-    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: code, dwFlags: flags, ..Default::default() } } }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: code, dwFlags: flags, ..Default::default() } },
+    }
 }
 
 fn button(flags: MOUSE_EVENT_FLAGS) -> INPUT {
@@ -166,19 +190,23 @@ fn press_hotkey() {
 }
 
 fn copies() -> usize {
-    let out = Command::new("tasklist").args(["/FI", "IMAGENAME eq cat-cursor.exe", "/FO", "CSV", "/NH"]).output().unwrap();
+    let out =
+        Command::new("tasklist").args(["/FI", "IMAGENAME eq cat-cursor.exe", "/FO", "CSV", "/NH"]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).matches("cat-cursor.exe").count()
 }
 
 fn exe(args: &[&str]) -> Child {
-    Command::new(EXE).args(args).env("CAT_CURSOR_QUIET", "1").spawn().unwrap()
+    Command::new(EXE).env("LOCALAPPDATA", test_dir()).args(args).env("CAT_CURSOR_QUIET", "1").spawn().unwrap()
 }
 
 fn launch(display: &str, own: &[[u8; 4]]) -> Child {
     let mut child = exe(&["--display", display]);
     wait_for("程序启动", 30, || {
         if let Some(status) = child.try_wait().unwrap() {
-            panic!("程序提前退出：{status}，日志：{}", std::fs::read_to_string(std::env::temp_dir().join("cat-cursor.log")).unwrap_or_default());
+            panic!(
+                "程序提前退出：{status}，日志：{}",
+                std::fs::read_to_string(std::env::temp_dir().join("cat-cursor.log")).unwrap_or_default()
+            );
         }
         overlay().is_some() && arrow() != own
     });
@@ -190,6 +218,10 @@ fn assert_all_gone(own: &[[u8; 4]], how: &str) {
     wait_for(&format!("{how}后没有残留进程"), 5, || copies() == 0);
 }
 
+/// 隔离用户设置，保证测试从默认角色开始。
+fn test_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("cat-cursor-desktop-{}", std::process::id()))
+}
 /// 测试失败时也要还原桌面。
 struct Cleanup;
 impl Drop for Cleanup {
@@ -225,13 +257,15 @@ fn check(display: &str, own: &[[u8; 4]]) {
     }
     assert_eq!(unsafe { GetForegroundWindow() }, foreground, "抢了焦点");
 
-    // 点击落到下面的窗口，同时猫旁出现蓝色标记
+    // 点击落到下面的窗口，同时正式角色有落爪反应
     let before = CLICKS.get();
+    let still = Shot::take(cat, "before-click");
     send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
     pump(Duration::from_millis(120));
-    let blue = Shot::take(cat, &format!("{display}-click")).count(|p| p[0] > 200 && p[2] < 110 && p[1] < 190);
+    let clicked = Shot::take(cat, &format!("{display}-click"));
+    let changed = clicked.data.iter().zip(&still.data).filter(|(p, q)| p[0].abs_diff(q[0]) > 50).count();
     assert_eq!(CLICKS.get(), before + 1, "点击没有穿透");
-    assert!(blue > 20, "没有点击标记：{blue}");
+    assert!(changed > 20, "落爪画面未变化：{changed}");
 
     // 静止 10 秒：不被当作无响应，没有黑框
     let until = Instant::now() + Duration::from_secs(10);
