@@ -11,9 +11,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 static REPLACED: AtomicBool = AtomicBool::new(false);
 
 /// 替换箭头和“后台忙”两种指针。
-pub fn replace(scale: f64) -> Result<()> {
+pub fn replace(scale: f64, visible: bool) -> Result<()> {
     for id in [OCR_NORMAL, OCR_APPSTARTING] {
-        let cursor = make_dot(scale)?;
+        let cursor = make_dot(scale, visible)?;
         REPLACED.store(true, Ordering::SeqCst);
         // 成功后光标归系统所有，失败时才由我们释放。
         if let Err(e) = unsafe { SetSystemCursor(cursor, id) } {
@@ -43,10 +43,13 @@ impl Drop for RestoreOnDrop {
     }
 }
 
-fn make_dot(scale: f64) -> Result<HCURSOR> {
+fn make_dot(scale: f64, visible: bool) -> Result<HCURSOR> {
     let system = unsafe { GetSystemMetrics(SM_CXCURSOR) };
     let size = system.max(32).max((RADIUS * scale * 2.0).ceil() as i32 + 4);
-    let pixels = dot_pixels(size as usize, scale);
+    let mut pixels = dot_pixels(size as usize, scale);
+    if !visible {
+        pixels.fill(0);
+    }
     // 单色掩码每行按 2 字节对齐，全 1 表示透明；实际透明度来自彩色位图。
     let mask = vec![0xFFu8; (size as usize).div_ceil(16) * 2 * size as usize];
     unsafe {

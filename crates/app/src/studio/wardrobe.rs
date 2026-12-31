@@ -1,0 +1,241 @@
+//! 换装页：部位标签、服装卡片、颜色和已保存的搭配。
+use super::{paint::*, *};
+
+/// 滚动内容从这里开始，上面是固定的标题和按钮。
+pub const TOP: i32 = 136;
+const COLORS: [u32; 10] =
+    [0x2f8f83, 0xd8392f, 0xf2c53d, 0x2f4b8f, 0x4fa751, 0x8a5cc2, 0xee5e90, 0x6d4b2f, 0x2b2833, 0xfbfaf5];
+/// 取色框里的色块和色相条。
+const SHADE: [i32; 4] = [620, 262, 284, 110];
+const HUES: [i32; 4] = [620, 386, 284, 16];
+
+fn slot_name(s: Slot) -> &'static str {
+    match s.key() {
+        "head" => "头饰",
+        "eyes" => "眼镜",
+        "ears" => "耳机",
+        "neck" => "颈饰",
+        "body" => "衣服",
+        "back" => "背饰",
+        "feet" => "鞋子",
+        _ => s.key(),
+    }
+}
+fn part(k: usize) -> &'static str {
+    ["主色", "辅色"][k.min(1)]
+}
+/// 正穿着的服装和它现在的颜色。
+pub fn worn(o: &Outfit, slot: Slot) -> Option<(&'static Garment, Vec<u32>)> {
+    let w = o.get(slot)?;
+    let g = Wardrobe::builtin().get(&w.item).filter(|g| g.slot == slot)?;
+    Some((g, g.colors.iter().enumerate().map(|(i, c)| hex(*w.colors.get(i).unwrap_or(c))).collect()))
+}
+pub fn bar(p: &mut Canvas, y: i32, h: i32, scroll: i32, max: i32) {
+    if max > 0 {
+        p.rect(943, y, 4, h, 2, EDGE);
+        let len = h * h / (h + max);
+        p.rect(943, y + (h - len) * scroll / max, 4, len, 2, 0xb7a69a)
+    }
+}
+/// 画出整页，返回最多能滚动多远。
+pub fn paint(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, tab: usize, scroll: &mut i32) -> i32 {
+    let slot = Slot::ALL[tab];
+    let items: Vec<_> = Wardrobe::builtin().items().iter().enumerate().filter(|(_, g)| g.slot == slot).collect();
+    let on = worn(o, slot);
+    let presets: Vec<_> = s.presets.iter().enumerate().filter_map(|(i, v)| Some((i, preset(v)?))).collect();
+
+    let rows = |n: usize, per: usize| n.div_ceil(per) as i32;
+    let cards = 142 + 52 * rows(Slot::ALL.len(), 6) + 8;
+    let colors = cards + 148 * rows(items.len() + 1, 5);
+    let saved = colors + on.as_ref().map_or(30, |(_, v)| 36 * v.len() as i32 + 67);
+    let max = (saved + 32 + 106 * rows(presets.len().max(1), 3) + 12 - 640).max(0);
+    *scroll = (*scroll).clamp(0, max);
+    let [tabs, cards, colors, saved] = [142, cards, colors, saved].map(|y| y - *scroll);
+
+    for (i, slot) in Slot::ALL.into_iter().enumerate() {
+        let (x, y) = (344 + i as i32 % 6 * 100, tabs + i as i32 / 6 * 52);
+        if i == tab {
+            p.rect(x, y, 92, 48, 13, PALE)
+        }
+        match worn(o, slot) {
+            Some((g, v)) => p.garment(g, &v, x + 6, y + 5, true),
+            None => {
+                p.rect(x + 6, y + 5, TAB, TAB, 12, TILE);
+                p.none(x + 25, y + 24, 8)
+            }
+        }
+        p.text(x + 50, y + 24, slot_name(slot), 14, if i == tab { RED } else { MUTED }, true);
+        p.hit(x, y, 92, 48, Tab(i))
+    }
+
+    for j in 0..=items.len() {
+        let (x, y) = (344 + j as i32 % 5 * 121, cards + j as i32 / 5 * 148);
+        let item = j.checked_sub(1).map(|i| items[i]);
+        let picked = item.map(|v| &v.1.id) == on.as_ref().map(|v| &v.0.id);
+        let z = if picked { 2 } else { 1 };
+        p.rect(x - z, y - z, 108 + 2 * z, 136 + 2 * z, 12 + z, if picked { RED } else { EDGE });
+        p.rect(x, y, 108, 136, 12, if picked { PALE } else { WHITE });
+        let label = match item {
+            Some((_, g)) => {
+                let v = match &on {
+                    Some((_, v)) if picked => v.clone(),
+                    _ => g.colors.iter().copied().map(hex).collect(),
+                };
+                p.garment(g, &v, x, y, false);
+                g.name.as_str()
+            }
+            None => {
+                p.rect(x, y, CARD.0, CARD.1, 12, TILE);
+                p.rect(x, y + CARD.1 - 12, CARD.0, 12, 0, TILE);
+                p.none(x + 54, y + 51, 15);
+                if matches!(slot.key(), "body" | "back" | "feet") {
+                    "不穿"
+                } else {
+                    "不戴"
+                }
+            }
+        };
+        p.text(-x - 54, y + 119, label, 14, if picked { RED } else { INK }, picked);
+        if picked {
+            p.check(x + 91, y + 17)
+        }
+        // 再点一次已穿着的就脱下
+        p.hit(x, y, 108, 136, Wear(slot, item.filter(|_| !picked).map(|v| v.0)))
+    }
+
+    if let Some((_, v)) = &on {
+        p.panel(344, colors, 592, 36 * v.len() as i32 + 19, false);
+        for (k, &now) in v.iter().enumerate() {
+            let y = colors + 28 + 36 * k as i32;
+            p.text(363, y, part(k), 14, MUTED, false);
+            for (i, color) in COLORS.into_iter().enumerate() {
+                let x = 433 + 38 * i as i32;
+                swatch(p, x, y, color, color == now);
+                p.hit(x - 18, y - 18, 36, 36, Color(slot, k, color))
+            }
+            let custom = !COLORS.contains(&now);
+            swatch(p, 813, y, if custom { now } else { WHITE }, custom);
+            let light = [16, 8, 0].iter().map(|s| now >> s & 255).sum::<u32>() > 420;
+            p.text(-813, y, "+", 15, if custom && !light { WHITE } else { MUTED }, true);
+            p.hit(795, y - 18, 36, 36, Palette(slot, k))
+        }
+    }
+
+    p.text(344, saved, "已保存的搭配", 18, INK, true);
+    p.button(806, saved - 17, 130, "＋ 保存当前搭配", Save, false);
+    if presets.is_empty() {
+        p.text(346, saved + 66, "保存一套搭配后，可以在这里一键换上。", 15, MUTED, false)
+    }
+    for (j, (i, (name, look))) in presets.iter().enumerate() {
+        let (x, y) = (344 + j as i32 % 3 * 201, saved + 33 + j as i32 / 3 * 106);
+        let picked = look == o;
+        p.panel(x, y, 190, 94, picked);
+        p.hit(x, y, 190, 94, Load(*i));
+        p.icon(c, look, x + 43, y + 47, 70, 68);
+        p.label(x + 126, y + 47, 92, name, 16, INK);
+        if picked {
+            p.check(x + 174, y + 16)
+        }
+        let (a, b) = (x + 174, y + 78);
+        p.line(&[(a - 4, b - 4), (a + 4, b + 4)], MUTED);
+        p.line(&[(a - 4, b + 4), (a + 4, b - 4)], MUTED);
+        p.hit(a - 15, b - 15, 30, 30, Delete(*i))
+    }
+    max
+}
+fn swatch(p: &mut Canvas, x: i32, y: i32, color: u32, on: bool) {
+    if on {
+        p.dot(x, y, 17, RED);
+        p.dot(x, y, 15, WHITE)
+    }
+    p.dot(x, y, 13, EDGE);
+    p.dot(x, y, 12, color)
+}
+pub fn popup(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, a: Action, hsv: [f32; 3], text: (&str, bool)) {
+    p.hit(0, 0, 960, 640, Cancel);
+    match a {
+        Palette(slot, k) => {
+            p.panel(600, 214, 324, 250, false);
+            p.hit(600, 214, 324, 250, a);
+            p.text(620, 239, &format!("{} · {}", slot_name(slot), part(k)), 16, INK, true);
+            let [x, y, w, h] = SHADE;
+            p.gradient(x, y, w, h, false, &[(WHITE, 255), (from_hsv([hsv[0], 1., 1.]), 255)]);
+            p.gradient(x, y, w, h, true, &[(0, 0), (0, 255)]);
+            p.hit(x, y, w, h, Shade);
+            let color = from_hsv(hsv);
+            knob(p, x + (w as f32 * hsv[1]) as i32, y + (h as f32 * (1. - hsv[2])) as i32, color);
+            let [x, y, w, h] = HUES;
+            let stops: Vec<_> = (0..=6).map(|i| (from_hsv([i as f32 / 6., 1., 1.]), 255)).collect();
+            p.gradient(x, y, w, h, false, &stops);
+            p.hit(x, y - 6, w, h + 12, Hue);
+            knob(p, x + (w as f32 * hsv[0]) as i32, y + h / 2, from_hsv([hsv[0], 1., 1.]));
+            swatch(p, 634, 434, color, false);
+            p.text(656, 434, &format!("#{color:06X}"), 14, MUTED, false);
+            p.button(818, 417, 86, "完成", Cancel, true)
+        }
+        Save => {
+            dialog(p, c, o, "保存当前搭配", ConfirmSave(label(text.0)), "保存");
+            p.panel(516, 364, 248, 36, false);
+            let shown = if text.0.is_empty() { "输入名称" } else { text.0 };
+            let wide = p.width(shown, 15);
+            if text.1 {
+                p.rect(526, 371, wide + 6, 22, 4, 0xffd9c6)
+            }
+            p.text(529, 382, shown, 15, if text.0.is_empty() { MUTED } else { INK }, false);
+            if !text.1 {
+                p.rect(if text.0.is_empty() { 526 } else { 531 + wide }, 372, 2, 20, 0, RED)
+            }
+        }
+        Delete(i) => {
+            if let Some((name, look)) = s.presets.get(i).and_then(preset) {
+                dialog(p, c, &look, &format!("删除“{name}”？"), ConfirmDelete(i), "删除")
+            }
+        }
+        _ => (),
+    }
+}
+fn knob(p: &mut Canvas, x: i32, y: i32, color: u32) {
+    p.dot(x, y, 10, 0xb7a69a);
+    p.dot(x, y, 9, WHITE);
+    p.dot(x, y, 7, color)
+}
+fn dialog(p: &mut Canvas, c: &Character, o: &Outfit, title: &str, a: Action, ok: &str) {
+    let tall = matches!(a, ConfirmSave(_)) as i32 * 46;
+    p.panel(476, 230, 328, 212 + tall, false);
+    p.hit(476, 230, 328, 212 + tall, Hold);
+    p.label(640, 260, 290, title, 18, INK);
+    p.icon(c, o, 640, 316, 86, 78);
+    p.button(522, 382 + tall, 106, "取消", Cancel, false);
+    p.button(652, 382 + tall, 106, ok, a, true)
+}
+/// 输入法候选窗要放在名称框旁边。
+pub const CARET: (i32, i32) = (529, 400);
+
+pub fn hex(c: [f32; 3]) -> u32 {
+    c.iter().fold(0, |n, v| n << 8 | (v * 255.).round() as u32)
+}
+pub fn rgb(c: u32) -> [f32; 3] {
+    [16, 8, 0].map(|shift| ((c >> shift) & 255) as f32 / 255.)
+}
+/// 色相、饱和度、明度都是 0..1。
+pub fn from_hsv([h, s, v]: [f32; 3]) -> u32 {
+    hex([5., 3., 1.].map(|n| {
+        let k = (n + h * 6.) % 6.;
+        v - v * s * k.min(4. - k).clamp(0., 1.)
+    }))
+}
+pub fn to_hsv(c: u32) -> [f32; 3] {
+    let [r, g, b] = rgb(c);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let h = if d == 0. {
+        0.
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.)
+    } else if max == g {
+        (b - r) / d + 2.
+    } else {
+        (r - g) / d + 4.
+    };
+    [h / 6., if max > 0. { d / max } else { 0. }, max]
+}

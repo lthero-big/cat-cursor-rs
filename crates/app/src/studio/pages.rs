@@ -1,0 +1,308 @@
+use super::*;
+use paint::*;
+const GROUPS: &[(&str, &[(Field, &str)])] = &[
+    ("显示", &[(Size, "大小"), (Opacity, "不透明度"), (Hide, "隐藏系统鼠标箭头"), (Dot, "点击位置显示小圆点")]),
+    (
+        "行为",
+        &[
+            (Speed, "跟随速度"),
+            (Nap, "离开时打盹"),
+            (Toy, "闲置玩具"),
+            (Keys, "键盘互动"),
+            (Bat, "闲时扒拉光标"),
+            (SleepWait, "睡醒后多久追光标"),
+            (FallWait, "晕倒醒来后多久追光标"),
+            (Chase, "醒后追光标速度"),
+        ],
+    ),
+    ("声音", &[(Audio, "音效"), (Volume, "音量")]),
+];
+const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
+pub fn overflow() -> i32 {
+    (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() - 10).max(0)
+}
+impl Studio {
+    pub(super) fn paint(&mut self, i: usize, o: &Outfit) {
+        let p = &mut self.canvas;
+        let s = &self.settings;
+        let c = &self.all[i];
+        p.hits.clear();
+        p.rect(0, 0, 960, 640, 0, PAPER);
+        let dressable = !matches!(c.look, Look::Picture(_));
+        if self.page == 1 && dressable {
+            // 滚动的内容先画，再用标题栏盖住
+            let max = wardrobe::paint(p, c, s, o, self.slot, &mut self.scroll);
+            p.cover(320, wardrobe::TOP);
+            wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
+        }
+        p.rect(0, 0, 960, 69, 0, EDGE);
+        p.rect(0, 0, 960, 68, 0, WHITE);
+        logo(p, 25, 16);
+        p.text(73, 34, NAME, 18, INK, true);
+        for (j, title) in ["角色", "换装", "设置"].iter().enumerate() {
+            let x = 318 + j as i32 * 112;
+            let on = self.page == j;
+            let color = if on { RED } else { MUTED };
+            if on {
+                p.rect(x, 13, 100, 42, 13, PALE)
+            }
+            p.hit(x, 13, 100, 42, Page(j));
+            p.text(x + 48, 34, title, 16, color, true);
+            let x = x + 28;
+            match j {
+                0 => {
+                    p.line(
+                        &[
+                            (x - 9, 34),
+                            (x - 8, 25),
+                            (x - 3, 29),
+                            (x + 3, 29),
+                            (x + 8, 25),
+                            (x + 9, 34),
+                            (x + 6, 41),
+                            (x - 6, 41),
+                            (x - 9, 34),
+                        ],
+                        color,
+                    );
+                    for k in [-4, 4] {
+                        p.dot(x + k, 35, 1, color)
+                    }
+                }
+                1 => p.line(
+                    &[
+                        (x - 10, 29),
+                        (x - 4, 25),
+                        (x, 28),
+                        (x + 4, 25),
+                        (x + 10, 29),
+                        (x + 8, 34),
+                        (x + 5, 33),
+                        (x + 5, 42),
+                        (x - 5, 42),
+                        (x - 5, 33),
+                        (x - 8, 34),
+                        (x - 10, 29),
+                    ],
+                    color,
+                ),
+                _ => {
+                    for k in [-5, 5] {
+                        p.rect(x - 9, 33 + k, 18, 2, 1, color);
+                        p.dot(x + k, 34 + k, 4, color);
+                        p.dot(x + k, 34 + k, 2, if on { PALE } else { WHITE })
+                    }
+                }
+            }
+        }
+        p.text(-921, 34, "×", 24, INK, false);
+        p.hit(896, 8, 52, 52, Close);
+        preview(p, c, s.follow_cursor);
+        p.text(344, 113, ["选择角色", "我的衣柜", "设置"][self.page], 23, INK, true);
+        match self.page {
+            0 => {
+                p.text(454, 115, &format!("{} 个角色", self.all.len()), 14, MUTED, false);
+                for (j, ch) in self.all.iter().enumerate() {
+                    let x = 344 + j as i32 % 5 * 121;
+                    let y = 152 + j as i32 / 5 * 141;
+                    p.panel(x, y, 108, 128, i == j);
+                    p.hit(x, y, 108, 128, Pick(j));
+                    p.icon(ch, &ch.outfit, x + 54, y + 51, 85, 73);
+                    p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
+                    if i == j {
+                        p.check(x + 93, y + 15)
+                    }
+                }
+                p.dot(352, 595, 8, MUTED);
+                p.text(-352, 595, "i", 11, WHITE, true);
+                p.text(370, 595, "青蛙是图片角色，没有可穿戴服饰的部位。", 14, MUTED, false);
+            }
+            1 if dressable => {
+                p.button(745, 93, 90, "脱下全部", Clear, false);
+                p.button(847, 93, 89, "随机换装", Random, true)
+            }
+            1 => {
+                p.panel(344, 150, 592, 300, false);
+                p.icon(c, o, 640, 265, 120, 112);
+                p.text(-640, 356, &format!("{}是图片角色，没有可穿戴服饰的部位。", name(c)), 16, MUTED, false);
+                p.button(580, 388, 120, "选择角色", Page(0), true);
+            }
+            _ => preferences(p, s, self.scroll),
+        }
+        match self.popup {
+            Some(ToyMenu) => {
+                // 跟着按钮走，下面放不下就放到上面
+                let Some(y) = p.hits.iter().find(|(_, a)| *a == ToyMenu).map(|(r, _)| r.y) else { return };
+                let y = if y + 36 + 270 <= 632 { y + 36 } else { y - 272 };
+                p.hit(0, 0, 960, 640, Cancel);
+                p.panel(744, y, 182, 270, false);
+                for (i, t) in TOYS.iter().enumerate() {
+                    p.button(754, y + 11 + 43 * i as i32, 162, t, ToyPick(i), false)
+                }
+            }
+            Some(a) => wardrobe::popup(p, c, s, o, a, self.hsv, (&self.typing, self.fresh)),
+            None => (),
+        }
+    }
+}
+pub fn logo(p: &mut Canvas, x: i32, y: i32) {
+    p.rect(x, y, 36, 36, 12, RED);
+    for (a, b, r) in PAW {
+        p.dot(x + a, y + b, r, WHITE)
+    }
+}
+fn preview(p: &mut Canvas, c: &Character, follow: bool) {
+    p.rect(24, 92, 288, 524, 22, 0xffe9d7);
+    for (x, y) in [(65, 195), (245, 242), (216, 173)] {
+        for (a, b, r) in [(0, 0, 11), (13, -5, 13), (26, 1, 9)] {
+            p.dot(x + a, y + b, r, 0xfff8ed)
+        }
+        p.rect(x - 5, y, 36, 10, 5, 0xfff8ed)
+    }
+    for (x, y, r) in [(78, 260, 8), (244, 307, 6), (117, 167, 5), (201, 216, 7), (54, 324, 4)] {
+        let [x, y, r] = [x, y, r].map(|v| v as f32);
+        let star = |i: usize| {
+            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let r = if i % 2 == 0 { r } else { r * 0.3 };
+            (x + r * c, y + r * s)
+        };
+        p.fill((0..8).map(star), 0xe99452)
+    }
+    for (top, middle, flat, color) in [(359, 130, 750, 0xfad5b7), (378, 188, 950, 0xfff3df)] {
+        let hill = (24..=312).map(|x| (x as f32, top as f32 + ((x - middle) * (x - middle)) as f32 / flat as f32));
+        p.fill(hill.chain([(312., 470.), (24., 470.)]), color)
+    }
+    p.rect(24, 415, 288, 201, 22, 0xfff3df);
+    let ground = (0..64).map(|i| (i as f32 * std::f32::consts::TAU / 64.).sin_cos());
+    // 图片角色自带影子
+    if !matches!(c.look, Look::Picture(_)) {
+        p.fill(ground.map(|(s, c)| (168. + 80. * c, 399. + 10. * s)), 0xeed1ac);
+    }
+    for (x, y) in [(57, 410), (262, 421), (278, 396), (88, 436)] {
+        for (a, b) in [(0, 4), (0, -4), (-4, 0), (4, 0)] {
+            p.dot(x + a, y + b, 3, WHITE)
+        }
+        p.dot(x, y, 2, 0xedac48)
+    }
+    p.rect(44, 112, 86, 28, 14, 0xfffaf3);
+    p.dot(59, 126, 4, 0x488b70);
+    p.text(70, 126, "实时预览", 12, MUTED, true);
+    p.text(-168, 485, name(c), 24, INK, true);
+    p.rect(108, 549, 120, 36, 18, 0xffe3c8);
+    let brown = 0x994c2c;
+    let pointer = [(126, 559), (129, 575), (133, 570), (137, 576), (140, 574), (136, 568), (142, 566), (126, 559)];
+    p.line(&pointer, brown);
+    p.text(-180, 567, if follow { "跟随光标" } else { "桌面宠物" }, 14, brown, true)
+}
+fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
+    p.rect(683, 93, 253, 42, 12, EDGE);
+    for (j, label) in ["跟随光标", "桌面宠物"].iter().enumerate() {
+        let x = 687 + 124 * j as i32;
+        let on = s.follow_cursor == (j == 0);
+        if on {
+            p.rect(x, 97, 121, 34, 9, WHITE)
+        }
+        p.text(-x - 60, 114, label, 15, if on { RED } else { MUTED }, true);
+        p.hit(x, 97, 121, 34, Follow(j == 0))
+    }
+    wardrobe::bar(p, 150, 460, scroll * 46, overflow() * 46);
+    let mut row = -scroll;
+    for &(group, fields) in GROUPS {
+        if (0..10).contains(&row) {
+            p.text(348, 172 + 46 * row, group, 16, INK, true)
+        }
+        row += 1;
+        for &(f, label) in fields {
+            let y = 172 + row * 46;
+            row += 1;
+            if !(150..610).contains(&y) {
+                continue;
+            }
+            let enabled = match f {
+                Dot => s.hide_pointer,
+                Volume => s.sounds,
+                _ => true,
+            };
+            let col = if enabled { INK } else { 0xb6aca5 };
+            p.rect(344, y - 22, 592, 44, 10, WHITE);
+            p.text(365, y, label, 15, col, false);
+            match f {
+                Size | Opacity | Volume => {
+                    let (v, t) = match f {
+                        Size => ((s.size - 36.) / 114., format!("{:.0}", s.size)),
+                        Opacity => ((s.opacity - 0.3) / 0.7, format!("{:.0}%", 100. * s.opacity)),
+                        _ => ((s.sound_volume - 0.05) / 0.95, format!("{:.0}%", 100. * s.sound_volume)),
+                    };
+                    let x = 565 + (242. * v).round() as i32;
+                    let color = if enabled { RED } else { EDGE };
+                    p.rect(556, y - 3, 260, 6, 3, EDGE);
+                    p.rect(556, y - 3, x - 556, 6, 3, color);
+                    p.dot(x, y, 9, color);
+                    p.dot(x, y, 5, WHITE);
+                    p.panel(846, y - 16, 70, 32, false);
+                    p.text(-881, y, &t, 15, col, true);
+                    if enabled {
+                        p.hit(556, y - 21, 260, 42, Slide(f))
+                    }
+                }
+                Speed | SleepWait | FallWait => {
+                    let t = match f {
+                        Speed => format!("{:.0}", s.follow_speed),
+                        SleepWait => format!("{} 秒", s.sleep_wait),
+                        _ => format!("{} 秒", s.fall_wait),
+                    };
+                    p.button(775, y - 17, 40, "−", Step(f, -1), false);
+                    p.text(-846, y, &t, 15, INK, true);
+                    p.button(876, y - 17, 40, "＋", Step(f, 1), false)
+                }
+                Chase => {
+                    p.rect(755, y - 17, 161, 34, 10, EDGE);
+                    for (i, label) in ["慢", "中", "快"].iter().enumerate() {
+                        let x = 758 + 52 * i as i32;
+                        let on = s.chase_limit == LIMITS[i];
+                        if on {
+                            p.rect(x, y - 14, 51, 28, 8, WHITE)
+                        }
+                        p.text(-x - 25, y, label, 14, if on { RED } else { MUTED }, true);
+                        p.hit(x, y - 14, 51, 28, Limit(i))
+                    }
+                }
+                Toy => {
+                    let i = Plaything::ALL.iter().position(|v| v == &s.toy).unwrap();
+                    p.button(755, y - 17, 161, TOYS[i], ToyMenu, false);
+                    p.line(&[(892, y - 2), (897, y + 3), (902, y - 2)], MUTED)
+                }
+                _ => {
+                    let on = match f {
+                        Nap => s.naps,
+                        Hide => s.hide_pointer,
+                        Dot => s.show_dot,
+                        Keys => s.keyboard_interact,
+                        Bat => s.bat_cursor,
+                        _ => s.sounds,
+                    };
+                    p.rect(
+                        872,
+                        y - 12,
+                        44,
+                        24,
+                        12,
+                        if on && enabled {
+                            RED
+                        } else {
+                            if enabled {
+                                0xc3b9b1
+                            } else {
+                                EDGE
+                            }
+                        },
+                    );
+                    p.dot(if on { 904 } else { 884 }, y, 9, WHITE);
+                    if enabled {
+                        p.hit(344, y - 22, 592, 44, Toggle(f))
+                    }
+                }
+            }
+        }
+    }
+}
