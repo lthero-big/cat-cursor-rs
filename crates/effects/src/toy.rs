@@ -86,24 +86,25 @@ pub fn is_toy_visible(input: &ToyInput) -> bool {
 /// 渲染单帧闲置玩具（含地面投影、羽毛挂绳与玩具本体）到透明背景预乘 RGBA 图像。
 pub fn render_toy(input: &ToyInput, target: RenderTarget) -> RgbaImage {
     let (width, height) = target.resolved_dimensions();
+    let Some(mut pixmap) = Pixmap::new(width, height) else {
+        return RgbaImage::transparent(width, height);
+    };
+    paint_toy_frame(&mut pixmap, input, target);
+    pixmap_to_rgba(pixmap)
+}
+
+/// 画到已有的透明画布上。
+pub(crate) fn paint_toy_frame(pixmap: &mut Pixmap, input: &ToyInput, target: RenderTarget) {
+    if !is_toy_visible(input) {
+        return;
+    }
     let scale = if target.scale.is_finite() && target.scale > 0.0 {
         target.scale
     } else {
         1.0
     };
-
-    let mut pixmap = match Pixmap::new(width, height) {
-        Some(p) => p,
-        None => return RgbaImage::transparent(width, height),
-    };
-
-    if !is_toy_visible(input) {
-        return pixmap_to_rgba(pixmap);
-    }
-
-    let base_tx = canvas_transform(height, scale, target.offset.x, target.offset.y);
-    draw_toy(&mut pixmap, input, base_tx);
-    pixmap_to_rgba(pixmap)
+    let base_tx = canvas_transform(pixmap.height(), scale, target.offset.x, target.offset.y);
+    draw_toy(pixmap, input, base_tx);
 }
 
 fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform) {
