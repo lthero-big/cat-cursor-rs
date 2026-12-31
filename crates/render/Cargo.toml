@@ -3,6 +3,7 @@ name = "cat-render"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license-file.workspace = true
 
 [dependencies]
 bytemuck = "1"

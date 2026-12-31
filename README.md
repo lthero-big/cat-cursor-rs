@@ -2,9 +2,12 @@
 
 把鼠标指针换成一只跟着跑的小动物。Rust 编写，先支持 Windows 10/11，结构上为 macOS 预留。
 
-**仅供个人使用，请勿公开或分发。** 本项目参考并移植自
-[brocketdesign/cat-cursor](https://github.com/brocketdesign/cat-cursor)（基准：v1.4，提交 `f4417f81`）。
-上游没有声明许可证，对外发布前必须先取得作者授权，或替换掉所有源自上游的代码、形象和音效。
+本项目参考并移植自 [brocketdesign/cat-cursor](https://github.com/brocketdesign/cat-cursor)（基准：v1.4，提交 `f4417f81`）。
+
+## 许可证
+
+本项目自己编写的部分采用 [MITNC-1.1](LICENSE)（MIT + No Capture，源码可见，不属于 OSI 开源许可证）。
+源自上游的代码、形象和音效不在此许可范围内，上游没有声明许可证，详见 [NOTICE.md](NOTICE.md)。
 
 ## 结构
 

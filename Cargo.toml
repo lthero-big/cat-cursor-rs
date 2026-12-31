@@ -6,6 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2021"
 publish = false
+license-file = "LICENSE"
 
 # 骨骼和像素计算在完全不优化时很慢，测试会多花几倍时间
 [profile.dev]
