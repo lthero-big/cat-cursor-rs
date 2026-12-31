@@ -3,9 +3,9 @@ use crate::options::Options;
 use cat_audio::Sound;
 use cat_core::{
     math::{p2, P2},
-    Act, Character, Drawing, Follower, MouseSample, Outfit, Plaything, Puppet, State, Toy, Wardrobe,
+    Act, Ball, Character, Drawing, Follower, MouseSample, Outfit, Plaything, Puppet, Screen, State, Toy, Wardrobe,
 };
-use cat_effects::{Anchors, EffectInput, EffectKind, KeyboardInput, ToyInput, ToyKind, Vec2};
+use cat_effects::{Anchors, EffectInput, EffectKind, KeyboardInput, ToyInput, ToyKind, Vec2, WorkArea, Yarn};
 
 /// 静止的小鱼干只提交一次。进食、出现和消失期间逐帧画。
 #[derive(Default)]
@@ -118,6 +118,22 @@ impl<'a> Scene<'a> {
 
     pub fn logical(&self, x: i32, y: i32) -> P2 {
         p2(f64::from(x) / self.dpi, -f64::from(y) / self.dpi)
+    }
+
+    /// 告诉角色毛线球在哪里。够不到时 `area` 为 `None`。
+    pub fn see_ball(&mut self, yarn: &Yarn, area: Option<WorkArea>) {
+        let logical = |(x, y): (f64, f64)| p2(x / self.dpi, -y / self.dpi);
+        self.cat.ball = yarn.is_present().then(|| Ball {
+            pos: logical(yarn.position()),
+            vel: logical(yarn.velocity()),
+            grabbed: yarn.is_grabbed(),
+            area: area.map(|a| Screen { min: logical((a.left, a.bottom)), max: logical((a.right, a.top)) }),
+        });
+    }
+
+    /// 这一帧角色拨到了球：球应有的速度，物理像素，y 向下。
+    pub fn ball_hit(&self) -> Option<(f64, f64)> {
+        self.cat.ball_hit.map(|v| (v.x * self.dpi, -v.y * self.dpi))
     }
 
     pub fn wear(&mut self, outfit: &Outfit) -> Vec<String> {
@@ -540,5 +556,72 @@ mod tests {
         }
         assert!(ate && scene.cat.food().is_none());
         assert_eq!(scene.cat.pos, home);
+    }
+
+    /// 真实的球和角色一起跑：拨到球的那一刻，爪子在屏幕上贴着球，各种缩放都一样。
+    #[test]
+    fn paws_meet_the_ball_at_every_scale() {
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let all = cat_core::builtins();
+        for c in all.iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+            for (dpi, pet, size) in
+                [(1., false, 72.), (1.25, true, 72.), (1.5, false, 72.), (2., true, 72.), (1.5, false, 110.)]
+            {
+                let mut settings = cat_settings::Settings::default();
+                settings.size = size;
+                let mut s = Scene::new(c, 3, &settings);
+                let area = WorkArea::new(0., 0., 1920. * dpi, 1040. * dpi);
+                let at = ((900. * dpi) as i32, (600. * dpi) as i32);
+                let p = s.cursor(at.0, at.1, dpi);
+                s.cat.jump(p);
+                if pet {
+                    s.cat.set_home(Some(p));
+                }
+                let mut yarn = Yarn::new();
+                yarn.toss_seeded(at.0.into(), at.1.into(), dpi, 5);
+                let (mut touches, mut hits) = (0, 0);
+                for _ in 0..1200 {
+                    let input = cat_effects::YarnInput {
+                        cursor_x: at.0.into(),
+                        cursor_y: at.1.into(),
+                        held: false,
+                        just_pressed: false,
+                        dt: 1. / 60.,
+                        scale: dpi,
+                        work_area: area,
+                    };
+                    yarn.step(&input);
+                    s.see_ball(&yarn, Some(area));
+                    s.step(1. / 60., &MouseSample { p, ..Default::default() }, options);
+                    let Some((vx, vy)) = s.ball_hit() else { continue };
+                    let feet = s.feet();
+                    let k = s.scale();
+                    let (bx, by) = yarn.position();
+                    let to_ball = |x: f32, y: f32| {
+                        let x = feet.x + (x - cat_core::ORIGIN.0) as f64 * k - bx;
+                        let y = feet.y - (y - cat_core::ORIGIN.1) as f64 * k - by;
+                        x.hypot(y) / dpi
+                    };
+                    let gap = match s.draw() {
+                        // 爪子本身有厚度，量到爪心
+                        Drawing::Rig(r) => to_ball(r.paw.x, r.paw.y),
+                        // 图片朝球的一边，与球同高处
+                        Drawing::Picture(f) => {
+                            let y = cat_core::ORIGIN.1 + ((feet.y - by) / k) as f32;
+                            let side = if bx > feet.x { 0.5 } else { -0.5 };
+                            to_ball(f.at[0] + side * f.side * f.scale[0], y)
+                        }
+                    };
+                    assert!(gap < 26., "{} {dpi} {size} {:?} 差 {gap:.1}", c.id, s.cat.state.act);
+                    touches += 1;
+                    hits += (vx.hypot(vy) > 0.) as u32;
+                    yarn.hit(vx, vy);
+                }
+                assert!(touches >= 4 && hits == touches, "{} {dpi} 只拨了 {touches} 次", c.id);
+                if pet {
+                    assert_eq!(s.cat.home(), Some(p));
+                }
+            }
+        }
     }
 }

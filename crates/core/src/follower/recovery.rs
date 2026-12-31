@@ -113,7 +113,7 @@ impl Follower {
                 let fall = act == Act::Fall;
                 let length = if fall { self.fall_wait } else { self.sleep_wait };
                 let last = &mut self.last_kind[fall as usize];
-                let mut kinds = pool(fall, length, self.toy != Plaything::None).to_vec();
+                let mut kinds = pool(fall, length, self.toy != Plaything::None && self.ball.is_none()).to_vec();
                 kinds.retain(|k| Some(*k) != *last);
                 let kind = kinds[self.recovery_rng.range(0., kinds.len() as f64) as usize];
                 *last = Some(kind);
@@ -121,7 +121,9 @@ impl Follower {
             }
         }
         let Some(mut p) = self.pause else { return false };
-        if input || self.hurry || p.elapsed + 1e-8 >= p.length {
+        // 桌面上有了真的毛线球，就不再拿着玩具玩。
+        let duplicate = p.kind == Kind::Toy && self.ball.is_some();
+        if input || self.hurry || duplicate || p.elapsed + 1e-8 >= p.length {
             self.state.play(Act::Idle, false);
             self.start_chase();
             return false;

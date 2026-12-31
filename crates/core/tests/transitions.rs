@@ -335,3 +335,83 @@ fn interrupted_bats_are_smooth() {
         }
     }
 }
+
+/// 球的滚动只需大致像样，规则见 `ball.rs`。
+fn roll(b: &mut Ball) {
+    let s = b.area.unwrap();
+    b.pos = p2(b.pos.x + b.vel.x * DT, b.pos.y + b.vel.y * DT);
+    if b.pos.x < s.min.x + 17. || b.pos.x > s.max.x - 17. {
+        b.vel.x *= -0.7;
+    }
+    if b.pos.y < s.min.y + 17. || b.pos.y > s.max.y - 17. {
+        b.vel.y *= -0.7;
+    }
+    b.pos = p2(b.pos.x.clamp(s.min.x + 17., s.max.x - 17.), b.pos.y.clamp(s.min.y + 17., s.max.y - 17.));
+    let k = libm::exp(-1.5 * DT);
+    b.vel = p2(b.vel.x * k, b.vel.y * k);
+}
+
+/// 跑、扑、拨、返回，以及任意时刻被打断，都没有硬切。
+#[test]
+fn chasing_the_ball_is_smooth() {
+    let area = Screen { min: p2(0., 0.), max: p2(1400., 900.) };
+    let at = |x: f64| MouseSample { p: p2(x, 450.), ..Default::default() };
+    for c in &builtins() {
+        // 0 玩到自己回来；其余依次为移动、点击、滚动、收起、抓走、打字、改音量
+        for (kind, stop) in (0..8).flat_map(|k| (0..if k == 0 { 2 } else { 9 }).map(move |s| (k, 60 + s * 31))) {
+            let mut cat = Follower::new(c.anchor, stop as u64);
+            cat.size = 0.72;
+            cat.keyboard_interact = true;
+            let pet = kind == 0 && stop == 60;
+            cat.jump(p2(700., 450.));
+            cat.set_home(pet.then_some(p2(700., 450.)));
+            let mut body = Puppet::new(c);
+            body.snap(&cat.state);
+            let sign = if stop % 2 == 0 { 1. } else { -1. };
+            let mut ball =
+                Some(Ball { pos: p2(700., 450.), vel: p2(500. * sign, 200.), grabbed: false, area: Some(area) });
+            let mut seen = std::collections::HashSet::new();
+            for n in 0..if kind == 0 { 1300 } else { stop + 150 } {
+                let mut input = at(700.);
+                if kind > 0 && n >= stop {
+                    let i = n - stop;
+                    match kind {
+                        1 => input = at(700. - 12. * i.min(40) as f64),
+                        2 => (input.left, input.left_clicks) = (i < 8, (i == 0) as u32),
+                        3 => input.scroll = if i < 12 { 3. } else { 0. },
+                        4 => ball = None,
+                        5 => {
+                            let b = ball.as_mut().unwrap();
+                            b.grabbed = i < 50;
+                            if i < 50 {
+                                b.vel = p2(0., 0.);
+                                b.pos.y = (b.pos.y + 6.).min(880.);
+                            }
+                            input = MouseSample { p: b.pos, left: i < 50, ..Default::default() };
+                        }
+                        6 => input.typed = i % 6 == 0,
+                        _ => input.volume = (i == 0).then_some(0.8),
+                    }
+                }
+                if let Some(b) = ball.as_mut().filter(|b| !b.grabbed) {
+                    roll(b);
+                }
+                cat.ball = ball;
+                let old = cat.pos;
+                check(&mut cat, &mut body, input, &format!("ball {} {kind} {stop}", c.id), n);
+                if cat.playing_ball() {
+                    assert!(hypot(cat.pos.x - old.x, cat.pos.y - old.y) <= 1600. * DT + 1e-6);
+                }
+                if let (Some(v), Some(b)) = (cat.ball_hit, ball.as_mut()) {
+                    b.vel = v;
+                }
+                seen.insert(cat.state.act);
+            }
+            if kind == 0 {
+                for act in [Act::Run, Act::Pounce, Act::Swat] {
+                    assert!(seen.contains(&act), "{} 没有 {act:?}", c.id);
+                }
+            }
+        }
+    }
+}

@@ -171,6 +171,45 @@ pub(super) fn pose(p: &mut Pose, toy: Toy, t: f32) {
     }
 }
 
+/// 扑向毛线球：压低身子扭两下，跃起，前爪按在球上。
+pub(super) fn pounce(p: &mut Pose, t: f32) {
+    p.tail_side = sin(t * 14.0) * 0.5;
+    if t < 0.3 {
+        p.hip = v3(-15.0, sin(t * 26.0) * 2.4, 32.0);
+        p.chest = v3(8.0, 0.0, 21.0);
+        p.head = v3(19.0, 0.0, 37.0);
+        p.head_pitch = -0.1;
+        p.fl = v3(24.0, 6.0, 5.0);
+        p.fr = v3(24.0, -6.0, 5.0);
+    } else if t < 0.5 {
+        p.lift = 13.0 * sin((t - 0.3) / 0.2 * PI);
+        p.squash = 0.06;
+        p.hip = v3(-10.0, 0.0, 34.0);
+        p.chest = v3(14.0, 0.0, 33.0);
+        p.head = v3(26.0, 0.0, 50.0);
+        p.head_pitch = -0.2;
+        p.fl = v3(35.0, 6.0, 22.0);
+        p.fr = v3(35.0, -6.0, 22.0);
+    } else {
+        p.hip = v3(-13.0, 0.0, 34.0);
+        p.chest = v3(13.0, 0.0, 27.0);
+        p.head = v3(22.0, 0.0, 46.0);
+        p.head_pitch = -0.25;
+        p.fl = v3(36.0, 6.0, 17.0);
+        p.fr = v3(36.0, -6.0, 17.0);
+        p.squash = if t < 0.6 { -0.07 } else { 0.0 };
+    }
+}
+
+/// 半蹲着拨球；伸哪只爪、伸到哪里由 `State::bat` 决定。
+pub(super) fn swat(p: &mut Pose, t: f32) {
+    p.hip = v3(-15.0, 0.0, 29.0);
+    p.chest = v3(8.0, 0.0, 30.0);
+    p.head = v3(18.0, 0.0, 51.0);
+    p.head_pitch = -0.1;
+    p.tail_side = sin(t * 12.0) * 0.5;
+}
+
 fn crouch(p: &mut Pose) {
     p.hip = v3(-11.0, 0.0, 18.0);
     p.chest = v3(6.0, 0.0, 30.0);

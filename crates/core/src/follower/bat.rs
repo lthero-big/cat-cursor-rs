@@ -43,6 +43,7 @@ impl Follower {
         }
         if self.pause.is_some()
             || self.chasing
+            || self.game.on()
             || self.food.is_some()
             || !matches!(self.state.act, Act::Sit | Act::Idle)
             || hypot(dx, dy / 0.55) > 44.

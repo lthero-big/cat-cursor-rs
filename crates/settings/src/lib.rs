@@ -217,32 +217,38 @@ enum Change {
     Flush(Sender<io::Result<()>>),
 }
 
+const DEBOUNCE: Duration = Duration::from_millis(400);
+const RETRY_MIN: Duration = Duration::from_millis(100);
+const RETRY_MAX: Duration = Duration::from_secs(5);
+
 fn writer(dir: PathBuf, rx: Receiver<Change>) {
     let mut settings = None;
     let mut characters = None;
-    let mut dirty = false;
+    let mut wait: Option<Duration> = None;
+    let mut retry = RETRY_MIN;
     loop {
-        let event = if dirty {
-            rx.recv_timeout(Duration::from_millis(400))
-        } else {
-            rx.recv().map_err(Into::into)
+        let event = match wait {
+            Some(delay) => rx.recv_timeout(delay),
+            None => rx.recv().map_err(Into::into),
         };
-        dirty = true;
         let reply = match event {
             Ok(Change::Settings(s)) => {
                 settings = Some(s);
+                wait = Some(DEBOUNCE);
+                retry = RETRY_MIN;
                 continue;
             }
             Ok(Change::Characters(c)) => {
                 characters = Some(c);
+                wait = Some(DEBOUNCE);
+                retry = RETRY_MIN;
                 continue;
             }
             Ok(Change::Flush(reply)) => Some(reply),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => None,
         };
-        dirty = false;
-        // Keep failed snapshots for the next explicit flush or change.
+        // Keep failed snapshots and retry with backoff until saved or replaced.
         fn save<T: Serialize>(dir: &Path, file: &str, pending: &mut Option<T>) -> io::Result<()> {
             if let Some(data) = pending.as_ref() {
                 write_json(dir, file, data)?;
@@ -252,6 +258,13 @@ fn writer(dir: PathBuf, rx: Receiver<Change>) {
         }
         let result =
             save(&dir, SETTINGS, &mut settings).and(save(&dir, CHARACTERS, &mut characters));
+        if settings.is_some() || characters.is_some() {
+            wait = Some(retry);
+            retry = (retry * 2).min(RETRY_MAX);
+        } else {
+            wait = None;
+            retry = RETRY_MIN;
+        }
         if let Some(reply) = reply {
             let _ = reply.send(result);
         }

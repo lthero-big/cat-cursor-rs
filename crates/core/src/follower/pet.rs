@@ -27,6 +27,11 @@ impl Follower {
         if let Some(p) = &mut self.pause {
             p.origin = scale(p.origin);
         }
+        self.game.rescale(scale);
+        if let Some(b) = &mut self.ball {
+            (b.pos, b.vel) = (scale(b.pos), scale(b.vel));
+            b.area = b.area.map(|s| Screen { min: scale(s.min), max: scale(s.max) });
+        }
         self.grab = self.grab.map(|(start, origin)| (scale(start), scale(origin)));
         if let Some(food) = &mut self.food {
             food.pos = scale(food.pos);
@@ -43,6 +48,7 @@ impl Follower {
             self.food = None;
         }
         self.cue = None;
+        self.stop_ball();
         let returning = self.home.is_some() && home.is_none();
         self.home = home;
         self.pause = None;
@@ -180,7 +186,9 @@ impl Follower {
             return;
         }
         let over = self.hit_test(m.p);
-        if over && m.left_clicks > 0 {
+        // 点在球上是抓球，不是抓角色。
+        if over && m.left_clicks > 0 && !self.ball.is_some_and(|b| b.grabbed) {
+            self.stop_ball();
             self.grab = Some((m.p, self.pos));
         }
         if let Some((start, origin)) = self.grab {
@@ -204,10 +212,14 @@ impl Follower {
             return;
         }
         if let Some(f) = self.food {
+            self.stop_ball();
             self.clear_typing();
             if !self.try_bite(dt) {
                 self.walk_to(f.pos, dt);
             }
+            return;
+        }
+        if self.play_ball(dt, m) {
             return;
         }
         if self.pos != home {

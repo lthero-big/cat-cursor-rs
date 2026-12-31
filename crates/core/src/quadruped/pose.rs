@@ -200,6 +200,7 @@ impl Body for Quadruped {
             Act::Sleep | Act::Sit | Act::Loading => 11.0,
             Act::Play => 24.0,
             Act::Type => 26.0,
+            Act::Pounce => 28.0,
             Act::Fall if s.t >= 0.8 => 14.0,
             _ => 19.0,
         };
@@ -282,6 +283,8 @@ fn target(s: &State) -> Pose {
         }
         Act::Play => super::play::pose(&mut p, s.toy, t),
         Act::Type => typing(&mut p, s),
+        Act::Pounce => super::play::pounce(&mut p, t),
+        Act::Swat => super::play::swat(&mut p, t),
         Act::Loading => {
             sit(&mut p, time);
             p.head_roll = sin(time * 2.6) * 0.2;
@@ -426,6 +429,7 @@ fn target(s: &State) -> Pose {
             p.tail_side *= view_side;
             p.tail_side_curl *= view_side;
         }
+        Act::Idle if s.ball.is_some() => p.head_pitch = -0.05,
         Act::Idle => p.head_yaw = look.clamp(-0.25, 0.25),
         _ => {}
     }
@@ -575,7 +579,8 @@ fn bat(p: &mut Pose, s: &State) {
     let Some((dot, left, w)) = s.bat else { return };
     let angle = s.heading + s.spin();
     let (a, b) = (sin(angle), cos(angle));
-    let z = 4. + (1. - w) * 10.;
+    // 球有厚度，拨球时爪子落在球的侧面，不是地上。
+    let z = if s.act == Act::Swat { 16. } else { 4. } + (1. - w) * 10.;
     let y = (dot.y - ((z - 4.) * (1. + p.squash) + p.lift) * CAM_COS) / CAM_SIN;
     let scale = 1. - p.squash * 0.5;
     let tip = v3((b * dot.x + a * y) / scale - 5., (b * y - a * dot.x) / scale, z);
