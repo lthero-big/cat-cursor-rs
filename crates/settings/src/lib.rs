@@ -76,6 +76,8 @@ pub struct Settings {
     pub pet_dpi: f64,
     /// Versioned Outfit documents keyed by character id.
     pub outfits: Map<String, Value>,
+    #[serde(default)]
+    pub presets: Vec<Value>,
     pub selected: String,
     pub enabled: bool,
     pub size: f64,
@@ -100,6 +102,7 @@ impl Default for Settings {
             pet_position: None,
             pet_dpi: 1.,
             outfits: Map::new(),
+            presets: Vec::new(),
             selected: "midnight".into(),
             enabled: true,
             size: 72.,
@@ -135,6 +138,8 @@ impl Settings {
         self.sound_volume = bounded(self.sound_volume, 0.05, 1., 0.5);
         if self.follow_speed <= 0. || !self.drag_speed().is_finite() {
             self.follow_speed = 24.;
+        } else {
+            self.follow_speed = self.follow_speed.clamp(1.,120.);
         }
     }
 }

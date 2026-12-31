@@ -15,7 +15,7 @@ mod types;
 mod yarn;
 
 pub use effects::{is_effect_visible, render_effect};
-pub use font::{FontData, FontError, FontSet};
+pub use font::{FontData, FontError, FontSet, TextPath};
 pub use keyboard::{is_keyboard_visible, render_keyboard, KeyboardInput, KEYBOARD_SHOW_EPSILON};
 pub use toy::{is_toy_visible, render_toy, ToyInput, ToyKind, DEFAULT_TOY_ACCENT, TOY_SHOW_EPSILON};
 pub use types::{

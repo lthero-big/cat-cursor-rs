@@ -6,6 +6,7 @@ mod window;
 
 mod ball;
 mod desktop;
+mod studio;
 mod system;
 mod tray;
 use crate::options::{Command, Options};
@@ -64,7 +65,12 @@ pub fn report(message: &str) {
     log(message);
     if std::env::var_os("CAT_CURSOR_QUIET").is_none() {
         unsafe {
-            MessageBoxW(None, &HSTRING::from(message), w!("Cat Cursor"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND)
+            MessageBoxW(
+                None,
+                &HSTRING::from(message),
+                &HSTRING::from(crate::studio::NAME),
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+            )
         };
     }
 }
@@ -135,7 +141,7 @@ fn start(options: Options) -> Result<()> {
     follow_mouse(options, &quit, guarded.is_ok())
 }
 
-fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Result<()> {
+fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool) -> Result<()> {
     let mut at = cursor().unwrap_or_default();
     let dpi = scale_at(at);
     let overlay = Overlay::new(options.display, canvas_size(dpi))?;
@@ -147,6 +153,13 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
     }
     let dir = std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?;
     let mut store = Store::open(std::path::Path::new(&dir).join("CatCursorRs"))?;
+    // Explicit launch rates apply until the user adjusts speed in the window.
+    if options.follow == 24. {
+        options.follow = store.settings().follow_speed;
+    }
+    if options.follow_dragging == 40. {
+        options.follow_dragging = store.settings().drag_speed();
+    }
     let all = cat_core::builtins();
     let selected = all.iter().find(|c| c.id == store.settings().selected).unwrap_or(&all[0]);
     let seed = u64::from(std::process::id());
@@ -174,11 +187,13 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         options.follow_dragging
     ));
 
-    let mut dot: Option<f64> = None; // 圆点当前的缩放比例
+    let mut studio = studio::Host::default();
+    let mut dot: Option<(f64, bool)> = None; // 圆点当前的缩放比例
     let mut dot_checked = Instant::now();
     let mut raised = Instant::now();
     let mut before = Instant::now();
     let mut failures = 0;
+    let mut last_alpha = 255;
     loop {
         // 必须用 MsgWaitForMultipleObjectsEx 查看队列。只调用 PeekMessage 时，鼠标静止约 5 秒后
         // 窗口会被系统当作无响应，猫身后出现黑框（上游 PR #88）。
@@ -228,6 +243,38 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         };
         let dot_scale = scale_at(at);
         let mut jump = false;
+        if news.studio || cmd == tray::STUDIO {
+            studio.open(store.settings(), at, tray.icon())
+        }
+        let mut edited = false;
+        let mut dress = false;
+        let was_follow = store.settings().follow_cursor;
+        while let Some((action, value, random)) = studio.next() {
+            use crate::studio::Action::*;
+            dress |= matches!(action, Wear(..) | Color(..) | Load(_) | Clear | Random);
+            store.update(|s| crate::studio::edit(s, &all, action, value, random))?;
+            if matches!(action, Rate(_)) {
+                options.follow = store.settings().follow_speed;
+                options.follow_dragging = store.settings().drag_speed();
+            }
+            edited = true;
+        }
+        if edited {
+            let s = store.settings();
+            if scene.character.id != s.selected {
+                let c = all.iter().find(|c| c.id == s.selected).unwrap_or(&all[0]);
+                scene = Scene::new(c, seed, s);
+                jump = true;
+            } else {
+                scene.apply(s, dress);
+            }
+            if s.follow_cursor != was_follow {
+                scene.cat.set_home((!s.follow_cursor).then_some(scene.cat.pos));
+            }
+            if !jump && !s.follow_cursor {
+                desktop::fit(&mut scene, &mut store)?;
+            }
+        }
         match cmd {
             tray::EXIT => {
                 store.flush()?;
@@ -277,6 +324,9 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
                 dot = None;
             }
         }
+        if cmd != 0 || news.toggles != 0 {
+            studio.sync(store.settings());
+        }
         let now = Instant::now();
         // 等待和卡顿后不让动画跳一大步。
         let dt = (now - before).as_secs_f64().clamp(0.0005, 0.05);
@@ -305,11 +355,17 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         }
         // 切换主题时系统会重新加载指针，所以收到通知就补换，另外每 2 秒补一次。
         let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
-        if follow && replace_pointer && (dot != Some(dot_scale) || stale) {
-            if let Err(e) = pointer::replace(dot_scale) {
+        let s = store.settings();
+        let show = s.show_dot;
+        if !follow || !s.hide_pointer {
+            if dot.take().is_some() {
+                pointer::restore();
+            }
+        } else if replace_pointer && (dot != Some((dot_scale, show)) || stale) {
+            if let Err(e) = pointer::replace(dot_scale, show) {
                 log(&format!("替换系统箭头失败：{e}"));
             }
-            dot = Some(dot_scale);
+            dot = Some((dot_scale, show));
             dot_checked = now;
         }
         // 其他置顶窗口（例如任务栏）可能会盖住猫。
@@ -357,6 +413,13 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         fish.show(&scene)?;
         let scale = scene.scale();
 
+        if last_alpha != scene.alpha && options.display == crate::options::Display::Wgpu {
+            use windows::Win32::UI::WindowsAndMessaging::{SetLayeredWindowAttributes, LWA_ALPHA};
+            unsafe {
+                SetLayeredWindowAttributes(overlay.hwnd, Default::default(), scene.alpha, LWA_ALPHA)?;
+            }
+            last_alpha = scene.alpha;
+        }
         match presenter.show(&overlay, place(&scene, scale), &scene, scale) {
             Ok(()) => failures = 0,
             Err(e) => {

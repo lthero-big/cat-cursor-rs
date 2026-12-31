@@ -17,7 +17,8 @@ pub const RANDOM: usize = 6;
 pub const RESET: usize = 7;
 pub const FEED: usize = 8;
 pub const KEYBOARD: usize = 9;
-pub const FIRST: usize = 10;
+pub const STUDIO: usize = 10;
+pub const FIRST: usize = 11;
 
 pub struct Tray {
     data: NOTIFYICONDATAW,
@@ -26,24 +27,10 @@ pub struct Tray {
 
 impl Tray {
     pub fn new(owner: &Overlay) -> Result<Self> {
-        // 16 × 16 黑猫，金色眼睛。掩码的高位在左边。
-        let rows = [
-            0u16, 0x4002, 0x6006, 0x700e, 0x7ffe, 0x7ffe, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0x7ffe, 0x3ffc,
-            0x1ff8, 0x07e0, 0,
-        ];
-        let mask = rows.map(|r| (!r).to_be_bytes());
-        let pixels: [u32; 256] = std::array::from_fn(|i| {
-            let (x, y) = (i % 16, i / 16);
-            if rows[y] & (0x8000 >> x) == 0 {
-                0
-            } else if matches!(x, 4 | 5 | 10 | 11) && matches!(y, 8 | 9) {
-                0xffffca42
-            } else {
-                0xff393149
-            }
-        });
+        let pixels = crate::studio::icon_pixels();
+        let mask = [0xffu8; 128];
         unsafe {
-            let icon = CreateIcon(None, 16, 16, 1, 32, mask.as_ptr().cast(), pixels.as_ptr().cast())?;
+            let icon = CreateIcon(None, 32, 32, 1, 32, mask.as_ptr().cast(), pixels.as_ptr().cast())?;
             let mut data = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                 hWnd: owner.hwnd,
@@ -53,13 +40,16 @@ impl Tray {
                 hIcon: icon,
                 ..Default::default()
             };
-            for (slot, ch) in data.szTip.iter_mut().zip("小猫光标".encode_utf16()) {
+            for (slot, ch) in data.szTip.iter_mut().zip(crate::studio::NAME.encode_utf16()) {
                 *slot = ch;
             }
             let tray = Self { data, restart: RegisterWindowMessageW(w!("TaskbarCreated")) };
             tray.add()?;
             Ok(tray)
         }
+    }
+    pub fn icon(&self) -> HICON {
+        self.data.hIcon
     }
     pub fn add(&self) -> Result<()> {
         if !unsafe { Shell_NotifyIconW(NIM_ADD, &self.data) }.as_bool() {
@@ -73,26 +63,12 @@ impl Tray {
         };
         unsafe {
             let root = Menu(CreatePopupMenu()?);
-            item(root.0, ENABLE, "启用小猫光标", settings.enabled)?;
+            item(root.0, STUDIO, "设置…", false)?;
+            item(root.0, ENABLE, &format!("启用{}", crate::studio::NAME), settings.enabled)?;
             item(root.0, FOLLOW, "跟随光标", settings.follow_cursor)?;
             let sub = Menu(CreatePopupMenu()?);
             for (i, c) in all.iter().enumerate() {
-                let label = match c.id.as_str() {
-                    "midnight" => "午夜黑猫",
-                    "marmalade" => "橘猫",
-                    "tuxedo" => "奶牛猫",
-                    "calico" => "三花猫",
-                    "siamese" => "暹罗猫",
-                    "smoke" => "烟灰猫",
-                    "fox" => "狐狸",
-                    "bunny" => "兔子",
-                    "bear" => "小熊",
-                    "puppy" => "小狗",
-                    "santa" => "圣诞猫",
-                    "frog" => "青蛙",
-                    "hamster" => "仓鼠",
-                    _ => &c.name,
-                };
+                let label = crate::studio::name(c);
                 item(sub.0, FIRST + i, label, c.id == settings.selected)?;
             }
             AppendMenuW(root.0, MF_POPUP, sub.0 .0 as usize, w!("切换角色"))?;

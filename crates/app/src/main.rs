@@ -6,6 +6,7 @@ mod options;
 mod platform;
 mod render;
 mod scene;
+mod studio;
 
 fn main() -> std::process::ExitCode {
     let done =

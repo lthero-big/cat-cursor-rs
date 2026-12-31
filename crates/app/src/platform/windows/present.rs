@@ -93,7 +93,7 @@ impl Presenter {
                     *off = Offscreen::new(gpu, size);
                 }
                 gpu.read(off, scene, scale, |rows| picture.fill(rows))?;
-                picture.put(overlay, to)?;
+                picture.put_alpha(overlay, to, scene.alpha)?;
             }
         }
         let (Self::Direct { gpu, .. } | Self::Layered { gpu, .. }) = self;
@@ -154,11 +154,14 @@ impl Picture {
     }
 
     pub(super) fn put(&self, overlay: &Overlay, to: POINT) -> Result<()> {
+        self.put_alpha(overlay, to, 255)
+    }
+    fn put_alpha(&self, overlay: &Overlay, to: POINT, alpha: u8) -> Result<()> {
         let size = SIZE { cx: self.size.0 as i32, cy: self.size.1 as i32 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let from = POINT::default();

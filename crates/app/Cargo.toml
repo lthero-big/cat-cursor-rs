@@ -6,6 +6,8 @@ publish.workspace = true
 license-file.workspace = true
 
 [dependencies]
+tiny-skia = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
 cat-core = { path = "../core" }
 cat-render = { path = "../render" }
 cat-audio = { path = "../audio" }
