@@ -89,12 +89,18 @@ impl IdleMove {
         p.hip.y += 10.0 * m.sway;
         p.chest.y += 4.0 * m.sway;
         p.head_roll += 0.16 * m.sway;
-        p.tail_base.z -= 11.0 * m.loaf;
-        p.tail_side += 0.95 * m.sway + side * 1.35 * m.loaf;
-        p.tail_up -= 0.42 * m.sway.abs() + 0.16 * m.beat + 0.92 * m.loaf;
-        p.tail_curl -= 0.11 * m.loaf;
-        p.tail_side_curl += side * 0.32 * m.loaf;
-        p.tail_wave *= 1.0 - m.loaf;
+        p.tail_side += 0.95 * m.sway;
+        p.tail_up -= 0.42 * m.sway.abs() + 0.16 * m.beat;
+        if m.loaf > 0.0 {
+            // 趴下时直接向固定贴地姿势插值，覆盖待机尾巴摆动，仅保留轻微尾尖动作。
+            let mix = |a: f32, b: f32| a + (b - a) * m.loaf;
+            p.tail_base = V3::mix(p.tail_base, v3(-13.0, 0.0, -11.5), m.loaf);
+            p.tail_up = mix(p.tail_up, -0.20);
+            p.tail_curl = mix(p.tail_curl, -0.02);
+            p.tail_side = mix(p.tail_side, side * 0.96);
+            p.tail_side_curl = mix(p.tail_side_curl, side * 0.36);
+            p.tail_wave = mix(p.tail_wave, 0.025);
+        }
         p.hip.z += 4.0 * m.crouch - 2.5 * m.beat - 16.0 * m.loaf;
         p.chest.z -= 15.0 * m.crouch + 4.0 * m.beat + 17.0 * m.loaf;
         p.head.z -= 18.0 * m.crouch + 10.0 * m.beat + 21.0 * m.loaf;

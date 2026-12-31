@@ -302,3 +302,161 @@ fn idle_moves_enter_finish_and_yield() {
         }
     }
 }
+
+/// 从投影后的 `Prim` 端点反算角色局部坐标 (x 向前, y 向左, z 向上)。
+fn unproject_local(pt: [f32; 4], heading: f32) -> (f32, f32, f32) {
+    const CAM_SIN: f32 = 0.42;
+    const CAM_COS: f32 = 0.9075;
+    let denom = CAM_SIN * CAM_SIN + CAM_COS * CAM_COS;
+    let wx = pt[0] - ORIGIN.0;
+    let py = pt[1] - ORIGIN.1;
+    let pd = pt[2];
+    let wy = (py * CAM_SIN - pd * CAM_COS) / denom;
+    let wz = (py * CAM_COS + pd * CAM_SIN) / denom;
+    let (sh, ch) = (sin(heading), cos(heading));
+    (wx * ch + wy * sh, -wx * sh + wy * ch, wz)
+}
+
+#[test]
+fn loaf_tail_rests_on_ground_across_idle_phases() {
+    // 覆盖待机尾巴摆动（sin(1.7*t) 周期 ~3.7s、sin(1.1*t) 周期 ~5.7s）的完整相位。
+    let start_times = [0.0f32, 0.75, 1.5, 2.25, 3.0, 3.85, 4.7, 5.6];
+    let mut cape_outfit = Outfit::default();
+    for (slot, id) in
+        Slot::ALL.into_iter().zip(["top-hat", "sunglasses", "scarf", "striped-shirt", "cape", "rain-boots"])
+    {
+        cape_outfit.set(slot, Some(Worn::new(id)));
+    }
+    let mut bag_outfit = Outfit::default();
+    for (slot, id) in Slot::ALL.into_iter().zip(["beanie", "round-glasses", "bow", "sweater", "backpack", "sneakers"]) {
+        bag_outfit.set(slot, Some(Worn::new(id)));
+    }
+
+    for c in builtins() {
+        let Look::Quadruped(spec) = &c.look else { continue };
+        let is_long_tail = matches!(spec.tail, quadruped::Tail::Long { .. });
+
+        for heading in [-0.94f32, -2.55] {
+            let view_side = if cos(heading) <= 0.0 { 1.0 } else { -1.0 };
+            let mut tip_samples: Vec<(f32, f32, f32)> = Vec::new();
+
+            for &start_time in &start_times {
+                for outfit in [None, Some(&bag_outfit), Some(&cape_outfit)] {
+                    let mut s = State::still(Act::Idle, start_time, heading, 1.6);
+                    let mut body = Puppet::new(&c);
+                    if let Some(o) = outfit {
+                        assert!(body.wear(o, Wardrobe::builtin()).is_empty());
+                    }
+                    body.snap(&s);
+                    let mut rng = Rng::new(1);
+
+                    // 从当前待机相位切入揣手趴着，保留 s.time
+                    s.play(Act::Idle, true);
+                    s.idle_move = Some(IdleMove::Loaf);
+                    let total = ((IdleMove::Loaf.duration() + 0.5) * 60.0).round() as usize;
+                    let end = (IdleMove::Loaf.duration() * 60.0).round() as usize;
+
+                    for n in 0..total {
+                        let before = s.clone();
+                        let drawing = body.draw(&s);
+                        if n == end {
+                            s.play(Act::Idle, true);
+                        }
+                        s.step(DT as f32, &mut rng);
+                        body.tick(&s, DT as f32);
+                        compare(&before, drawing, &s, body.draw(&s), &format!("loaf-{} t0={start_time}", c.id), n);
+
+                        // 稳定趴下阶段：t ∈ [1.15, 3.25]
+                        if s.idle_move == Some(IdleMove::Loaf) && s.t >= 1.15 && s.t <= 3.25 && n % 12 == 0 {
+                            let Drawing::Rig(rig) = body.draw(&s) else { unreachable!() };
+                            let tail_prims: Vec<_> =
+                                rig.prims.iter().filter(|p| (p.info[0] - 9.0).abs() < 0.1).collect();
+                            let cloth_prims: Vec<_> = rig
+                                .prims
+                                .iter()
+                                .filter(|p| (p.info[0] - 10.0).abs() < 0.1 || (p.info[0] - 11.0).abs() < 0.1)
+                                .collect();
+
+                            if is_long_tail {
+                                assert_eq!(tail_prims.len(), 18, "{} 应有 18 段长尾", c.id);
+                                for (idx, tp) in tail_prims.iter().enumerate() {
+                                    let (bx, by, bz) = unproject_local(tp.b, heading);
+                                    // 尾巴根部起步低、第 2 节起全部贴在地面 z≈4.5，不得悬空
+                                    let z_cap = if idx < 2 { 6.6 } else { 5.2 };
+                                    assert!(
+                                        bz >= 4.0 && bz <= z_cap,
+                                        "{} t0={start_time} t={:.2} seg={idx} 尾巴未贴地: z={bz:.2}",
+                                        c.id,
+                                        s.t
+                                    );
+                                    // 外段尾巴绕向可见身侧，不向内穿入躯干或压上背饰/衣服
+                                    if idx >= 5 {
+                                        assert!(
+                                            by * view_side > 8.0,
+                                            "{} t0={start_time} t={:.2} seg={idx} 尾巴未绕向身侧: y={by:.2}",
+                                            c.id,
+                                            s.t
+                                        );
+                                        // 披风和背包位于背侧高位（z>=18），与贴地尾巴应有明显竖直间距
+                                        for cp in &cloth_prims {
+                                            let (_, _, caz) = unproject_local(cp.a, heading);
+                                            let (_, _, cbz) = unproject_local(cp.b, heading);
+                                            if caz.min(cbz) > 16.0 {
+                                                let (cax, cay, _) = unproject_local(cp.a, heading);
+                                                let (cbx, cby, _) = unproject_local(cp.b, heading);
+                                                let mx = 0.5 * (cax + cbx);
+                                                let my = 0.5 * (cay + cby);
+                                                let mz = 0.5 * (caz + cbz);
+                                                let d = ((bx - mx).powi(2) + (by - my).powi(2) + (bz - mz).powi(2))
+                                                    .sqrt();
+                                                assert!(
+                                                    d > tp.b[3] + cp.b[3] * 0.5,
+                                                    "{} t0={start_time} seg={idx} 尾巴与服装/背饰相撞: d={d:.2}",
+                                                    c.id
+                                                );
+                                            }
+                                        }
+                                    }
+                                    if idx == 17 && outfit.is_none() && (s.t - 2.0).abs() < 0.15 {
+                                        tip_samples.push((bx, by, bz));
+                                    }
+                                }
+                            } else {
+                                // 绒球尾（兔/熊/仓鼠）在 dress() 之前写入，是第一个 Tail(9) 或白色 Trim(11) 图元
+                                let tp = rig
+                                    .prims
+                                    .iter()
+                                    .find(|p| (p.info[0] - 9.0).abs() < 0.1 || (p.info[0] - 11.0).abs() < 0.1)
+                                    .unwrap_or_else(|| panic!("{} 应画出短尾", c.id));
+                                let (_, _, bz) = unproject_local(tp.b, heading);
+                                assert!(
+                                    bz >= 10.0 && bz <= 26.0,
+                                    "{} t0={start_time} 短尾高度异常: z={bz:.2}",
+                                    c.id
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            if is_long_tail {
+                assert!(tip_samples.len() >= start_times.len());
+                let z_min = tip_samples.iter().map(|p| p.2).fold(f32::INFINITY, f32::min);
+                let z_max = tip_samples.iter().map(|p| p.2).fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    z_max - z_min < 0.5,
+                    "{} 不同开始时刻的尾尖高度不一致: [{z_min:.2}, {z_max:.2}]",
+                    c.id
+                );
+                let y_min = tip_samples.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+                let y_max = tip_samples.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    y_max - y_min < 6.0,
+                    "{} 不同开始时刻的尾尖横向摆动过大: [{y_min:.2}, {y_max:.2}]",
+                    c.id
+                );
+            }
+        }
+    }
+}
