@@ -66,6 +66,26 @@ fn shortcuts_do_not_change_a_single_pixel() {
     }
 }
 
+/// 图片角色也只画贴纸和影子所在的范围，画面不变。
+#[test]
+fn picture_characters_skip_the_empty_part() {
+    let _gpu = one_at_a_time();
+    let (fast, slow) = (Offscreen::new().unwrap(), Offscreen::with_culling(false).unwrap());
+    for c in builtins().into_iter().filter(|c| matches!(c.look, Look::Picture(_))) {
+        let (skin, slow_skin) = (fast.load(&c).unwrap(), slow.load(&c).unwrap());
+        fast.renderer().counts();
+        for (i, act) in Act::ALL.into_iter().enumerate() {
+            let scale = [0.72, 1.0, 0.5, 1.44][i % 4];
+            let drawing = posed(&c, &Outfit::default(), &State::still(act, 0.6, -0.8, 1.6));
+            let (a, b) =
+                (fast.image(&drawing, &skin, scale).unwrap(), slow.image(&drawing, &slow_skin, scale).unwrap());
+            assert!(a == b, "{} {act:?} {scale}", c.id);
+            let share = fast.renderer().counts().shaded as f64 / f64::from(a.width() * a.height());
+            assert!(share <= 0.5, "{} {act:?} 画了 {share:.2}", c.id);
+        }
+    }
+}
+
 /// 防止变慢：画角色的面积和骨头数量。上限略高于现值，超过时先确认是否必要，再改这里。
 #[test]
 fn characters_stay_within_budget() {
