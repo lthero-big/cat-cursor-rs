@@ -1,4 +1,5 @@
 use super::{window::Overlay, Result};
+use crate::update::{Status, VERSION};
 use cat_core::Character;
 use cat_settings::Settings;
 use windows::core::{w, HSTRING};
@@ -17,7 +18,16 @@ pub const RANDOM: usize = 6;
 pub const RESET: usize = 7;
 pub const FEED: usize = 8;
 pub const KEYBOARD: usize = 9;
-pub const FIRST: usize = 10;
+pub const BAT: usize = 10;
+pub const SLEEP: usize = 11;
+pub const FALL: usize = SLEEP + WAITS.len();
+pub const SPEED: usize = FALL + WAITS.len();
+pub const WAITS: [f64; 6] = [0., 1., 1.5, 2.5, 3.5, 5.];
+pub use crate::studio::LIMITS;
+pub const STUDIO: usize = SPEED + LIMITS.len();
+pub const UPDATE: usize = STUDIO + 1;
+pub const AUTO_UPDATE: usize = STUDIO + 2;
+pub const FIRST: usize = STUDIO + 3;
 
 pub struct Tray {
     data: NOTIFYICONDATAW,
@@ -26,24 +36,10 @@ pub struct Tray {
 
 impl Tray {
     pub fn new(owner: &Overlay) -> Result<Self> {
-        // 16 × 16 黑猫，金色眼睛。掩码的高位在左边。
-        let rows = [
-            0u16, 0x4002, 0x6006, 0x700e, 0x7ffe, 0x7ffe, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0x7ffe, 0x3ffc,
-            0x1ff8, 0x07e0, 0,
-        ];
-        let mask = rows.map(|r| (!r).to_be_bytes());
-        let pixels: [u32; 256] = std::array::from_fn(|i| {
-            let (x, y) = (i % 16, i / 16);
-            if rows[y] & (0x8000 >> x) == 0 {
-                0
-            } else if matches!(x, 4 | 5 | 10 | 11) && matches!(y, 8 | 9) {
-                0xffffca42
-            } else {
-                0xff393149
-            }
-        });
+        let pixels = crate::studio::icon_pixels();
+        let mask = [0xffu8; 128];
         unsafe {
-            let icon = CreateIcon(None, 16, 16, 1, 32, mask.as_ptr().cast(), pixels.as_ptr().cast())?;
+            let icon = CreateIcon(None, 32, 32, 1, 32, mask.as_ptr().cast(), pixels.as_ptr().cast())?;
             let mut data = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                 hWnd: owner.hwnd,
@@ -53,7 +49,7 @@ impl Tray {
                 hIcon: icon,
                 ..Default::default()
             };
-            for (slot, ch) in data.szTip.iter_mut().zip("小猫光标".encode_utf16()) {
+            for (slot, ch) in data.szTip.iter_mut().zip(crate::studio::NAME.encode_utf16()) {
                 *slot = ch;
             }
             let tray = Self { data, restart: RegisterWindowMessageW(w!("TaskbarCreated")) };
@@ -61,38 +57,49 @@ impl Tray {
             Ok(tray)
         }
     }
+    pub fn icon(&self) -> HICON {
+        self.data.hIcon
+    }
     pub fn add(&self) -> Result<()> {
         if !unsafe { Shell_NotifyIconW(NIM_ADD, &self.data) }.as_bool() {
             return Err("无法添加托盘图标".into());
         }
         Ok(())
     }
-    pub fn menu(&self, at: POINT, settings: &Settings, all: &[Character], ball: bool, feeding: bool) -> Result<usize> {
+    /// 在托盘旁弹出一条提示。全屏或勿扰时由系统决定是否显示。
+    pub fn notify(&self, text: &str) {
+        let mut data = self.data;
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        // 末尾留一个 0
+        let fill = |slots: &mut [u16], text: &str| {
+            let last = slots.len() - 1;
+            slots[..last].iter_mut().zip(text.encode_utf16()).for_each(|(slot, c)| *slot = c);
+        };
+        fill(&mut data.szInfoTitle, crate::studio::NAME);
+        fill(&mut data.szInfo, text);
+        let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+    }
+    pub fn menu(
+        &self,
+        at: POINT,
+        settings: &Settings,
+        all: &[Character],
+        ball: bool,
+        feeding: bool,
+        update: &Status,
+    ) -> Result<usize> {
         let item = |menu: HMENU, id: usize, label: &str, on: bool| unsafe {
             AppendMenuW(menu, if on { MF_CHECKED } else { MF_STRING }, id, &HSTRING::from(label))
         };
         unsafe {
             let root = Menu(CreatePopupMenu()?);
-            item(root.0, ENABLE, "启用小猫光标", settings.enabled)?;
+            item(root.0, STUDIO, "设置…", false)?;
+            item(root.0, ENABLE, "启用桌宠", settings.enabled)?;
             item(root.0, FOLLOW, "跟随光标", settings.follow_cursor)?;
             let sub = Menu(CreatePopupMenu()?);
             for (i, c) in all.iter().enumerate() {
-                let label = match c.id.as_str() {
-                    "midnight" => "午夜黑猫",
-                    "marmalade" => "橘猫",
-                    "tuxedo" => "奶牛猫",
-                    "calico" => "三花猫",
-                    "siamese" => "暹罗猫",
-                    "smoke" => "烟灰猫",
-                    "fox" => "狐狸",
-                    "bunny" => "兔子",
-                    "bear" => "小熊",
-                    "puppy" => "小狗",
-                    "santa" => "圣诞猫",
-                    "frog" => "青蛙",
-                    "hamster" => "仓鼠",
-                    _ => &c.name,
-                };
+                let label = crate::studio::name(c);
                 item(sub.0, FIRST + i, label, c.id == settings.selected)?;
             }
             AppendMenuW(root.0, MF_POPUP, sub.0 .0 as usize, w!("切换角色"))?;
@@ -111,6 +118,31 @@ impl Tray {
             )?;
             item(root.0, AUDIO, "音效", settings.sounds)?;
             item(root.0, KEYBOARD, "键盘互动", settings.keyboard_interact)?;
+            item(root.0, BAT, "闲时扒拉光标", settings.bat_cursor)?;
+            for (base, label, value) in
+                [(SLEEP, "睡醒后多久追光标", settings.sleep_wait), (FALL, "晕倒醒来后多久追光标", settings.fall_wait)]
+            {
+                let menu = Menu(CreatePopupMenu()?);
+                for (i, seconds) in WAITS.into_iter().enumerate() {
+                    item(menu.0, base + i, &format!("{seconds} 秒"), value == seconds)?;
+                }
+                AppendMenuW(root.0, MF_POPUP, menu.0 .0 as usize, &HSTRING::from(label))?;
+                std::mem::forget(menu);
+            }
+            let speed = Menu(CreatePopupMenu()?);
+            for (i, label) in ["慢 · 1200", "中 · 1600", "快 · 2400"].iter().enumerate() {
+                item(speed.0, SPEED + i, label, settings.chase_limit == LIMITS[i])?;
+            }
+            AppendMenuW(root.0, MF_POPUP, speed.0 .0 as usize, w!("醒后追光标速度"))?;
+            std::mem::forget(speed);
+            AppendMenuW(root.0, MF_SEPARATOR, 0, None)?;
+            let (label, enabled) = update.menu();
+            let state = if enabled { MF_STRING } else { MF_GRAYED };
+            AppendMenuW(root.0, state, UPDATE, &HSTRING::from(label))?;
+            if *update != Status::Off {
+                item(root.0, AUTO_UPDATE, "自动更新", settings.auto_update)?;
+            }
+            AppendMenuW(root.0, MF_GRAYED, 0, &HSTRING::from(format!("当前版本 {VERSION}")))?;
             AppendMenuW(root.0, MF_SEPARATOR, 0, None)?;
             item(root.0, EXIT, "退出", false)?;
             let hwnd = self.data.hWnd;

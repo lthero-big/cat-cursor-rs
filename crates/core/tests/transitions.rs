@@ -168,13 +168,13 @@ fn interruptions_chase_and_food() {
                 }
             }
             if act == Act::Fall {
-                for n in 0..60 {
+                for n in 0..450 {
                     let old = cat.pos;
                     check(&mut cat, &mut body, far, "chase", n);
                     if n == 0 {
-                        assert_eq!(cat.state.act, Act::Run);
+                        assert!(matches!(cat.state.act, Act::Walk | Act::Sit));
                     }
-                    assert!(hypot(cat.pos.x - old.x, cat.pos.y - old.y) < 220.);
+                    assert!(hypot(cat.pos.x - old.x, cat.pos.y - old.y) <= 1600. * DT + 1e-6);
                 }
                 assert!(cat.gap < 40.);
             }
@@ -265,6 +265,158 @@ fn typing_transitions_are_smooth() {
 }
 
 #[test]
+fn sleep_pause_run_and_bat() {
+    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "frog")) {
+        run("sleep and chase", c, 91., &|t, _| MouseSample {
+            p: if t < 82. { p2(0., 0.) } else { p2(1920., 1080.) },
+            ..Default::default()
+        });
+    }
+}
+
+/// 睡醒和晕倒后的每种活动，直到追上光标。
+#[test]
+fn every_wake_activity_is_smooth() {
+    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+        for (from, waits) in [(Act::Sleep, [0., 1., 1.5, 2.5, 3.5, 5.]), (Act::Fall, [0., 1., 1.5, 2.5, 3.5, 5.])] {
+            for (wait, toy) in waits.iter().flat_map(|w| [(w, Plaything::Any), (w, Plaything::None)]) {
+                let mut cat = Follower::new(c.anchor, 5);
+                cat.size = 0.72;
+                cat.toy = toy;
+                (cat.sleep_wait, cat.fall_wait) = (*wait, *wait);
+                let mut body = Puppet::new(c);
+                for round in 0..6 {
+                    let to = if round % 2 == 0 { p2(900., 500.) } else { p2(0., 0.) };
+                    cat.state.play(from, true);
+                    cat.state.t = 2.59;
+                    for _ in 0..60 {
+                        body.tick(&cat.state, DT as f32);
+                    }
+                    for n in 0..540 {
+                        check(&mut cat, &mut body, MouseSample { p: to, ..Default::default() }, "activity", n);
+                    }
+                    assert!(cat.gap < 40.);
+                }
+            }
+        }
+    }
+}
+
+/// 伸爪途中任意一帧被打断都要平滑收回。
+#[test]
+fn interrupted_bats_are_smooth() {
+    let at = |x: f64| MouseSample { p: p2(x, 500.), ..Default::default() };
+    for c in &builtins() {
+        for (kind, stop) in (0..5).flat_map(|k| (1..100).step_by(7).map(move |s| (k, s))) {
+            let mut cat = Follower::new(c.anchor, 7);
+            cat.size = 0.72;
+            cat.keyboard_interact = true;
+            cat.jump(p2(500., 500.));
+            let mut body = Puppet::new(c);
+            body.snap(&cat.state);
+            let mut batting = 0;
+            for n in 0..700 {
+                check(&mut cat, &mut body, at(500.), "bat", n);
+                batting += cat.state.bat.is_some() as usize;
+                if batting == stop {
+                    break;
+                }
+            }
+            for n in 0..60 {
+                let input = match kind {
+                    0 => at(500. + 8. * n as f64),
+                    1 => MouseSample { left: n < 8, left_clicks: (n == 0) as u32, ..at(500.) },
+                    2 => MouseSample { scroll: if n < 10 { 4. } else { 0. }, ..at(500.) },
+                    3 => MouseSample { typed: n % 5 == 0, ..at(500.) },
+                    _ => MouseSample { busy: true, ..at(500.) },
+                };
+                check(&mut cat, &mut body, input, "bat interrupted", n);
+            }
+        }
+    }
+}
+
+/// 球的滚动只需大致像样，规则见 `ball.rs`。
+fn roll(b: &mut Ball) {
+    let s = b.area.unwrap();
+    b.pos = p2(b.pos.x + b.vel.x * DT, b.pos.y + b.vel.y * DT);
+    if b.pos.x < s.min.x + 17. || b.pos.x > s.max.x - 17. {
+        b.vel.x *= -0.7;
+    }
+    if b.pos.y < s.min.y + 17. || b.pos.y > s.max.y - 17. {
+        b.vel.y *= -0.7;
+    }
+    b.pos = p2(b.pos.x.clamp(s.min.x + 17., s.max.x - 17.), b.pos.y.clamp(s.min.y + 17., s.max.y - 17.));
+    let k = libm::exp(-1.5 * DT);
+    b.vel = p2(b.vel.x * k, b.vel.y * k);
+}
+
+/// 跑、扑、拨、返回，以及任意时刻被打断，都没有硬切。
+#[test]
+fn chasing_the_ball_is_smooth() {
+    let area = Screen { min: p2(0., 0.), max: p2(1400., 900.) };
+    let at = |x: f64| MouseSample { p: p2(x, 450.), ..Default::default() };
+    for c in &builtins() {
+        // 0 玩到自己回来；其余依次为移动、点击、滚动、收起、抓走、打字、改音量
+        for (kind, stop) in (0..8).flat_map(|k| (0..if k == 0 { 2 } else { 9 }).map(move |s| (k, 60 + s * 31))) {
+            let mut cat = Follower::new(c.anchor, stop as u64);
+            cat.size = 0.72;
+            cat.keyboard_interact = true;
+            let pet = kind == 0 && stop == 60;
+            cat.jump(p2(700., 450.));
+            cat.set_home(pet.then_some(p2(700., 450.)));
+            let mut body = Puppet::new(c);
+            body.snap(&cat.state);
+            let sign = if stop % 2 == 0 { 1. } else { -1. };
+            let mut ball =
+                Some(Ball { pos: p2(700., 450.), vel: p2(500. * sign, 200.), grabbed: false, area: Some(area) });
+            let mut seen = std::collections::HashSet::new();
+            for n in 0..if kind == 0 { 1300 } else { stop + 150 } {
+                let mut input = at(700.);
+                if kind > 0 && n >= stop {
+                    let i = n - stop;
+                    match kind {
+                        1 => input = at(700. - 12. * i.min(40) as f64),
+                        2 => (input.left, input.left_clicks) = (i < 8, (i == 0) as u32),
+                        3 => input.scroll = if i < 12 { 3. } else { 0. },
+                        4 => ball = None,
+                        5 => {
+                            let b = ball.as_mut().unwrap();
+                            b.grabbed = i < 50;
+                            if i < 50 {
+                                b.vel = p2(0., 0.);
+                                b.pos.y = (b.pos.y + 6.).min(880.);
+                            }
+                            input = MouseSample { p: b.pos, left: i < 50, ..Default::default() };
+                        }
+                        6 => input.typed = i % 6 == 0,
+                        _ => input.volume = (i == 0).then_some(0.8),
+                    }
+                }
+                if let Some(b) = ball.as_mut().filter(|b| !b.grabbed) {
+                    roll(b);
+                }
+                cat.ball = ball;
+                let old = cat.pos;
+                check(&mut cat, &mut body, input, &format!("ball {} {kind} {stop}", c.id), n);
+                if cat.playing_ball() {
+                    assert!(hypot(cat.pos.x - old.x, cat.pos.y - old.y) <= 1600. * DT + 1e-6);
+                }
+                if let (Some(v), Some(b)) = (cat.ball_hit, ball.as_mut()) {
+                    b.vel = v;
+                }
+                seen.insert(cat.state.act);
+            }
+            if kind == 0 {
+                for act in [Act::Run, Act::Pounce, Act::Swat] {
+                    assert!(seen.contains(&act), "{} 没有 {act:?}", c.id);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn idle_moves_enter_finish_and_yield() {
     for c in builtins() {
         for m in IdleMove::ALL {
@@ -322,13 +474,25 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
     // 覆盖待机尾巴摆动（sin(1.7*t) 周期 ~3.7s、sin(1.1*t) 周期 ~5.7s）的完整相位。
     let start_times = [0.0f32, 0.75, 1.5, 2.25, 3.0, 3.85, 4.7, 5.6];
     let mut cape_outfit = Outfit::default();
-    for (slot, id) in
-        Slot::ALL.into_iter().zip(["top-hat", "sunglasses", "scarf", "striped-shirt", "cape", "rain-boots"])
-    {
+    for (slot, id) in [
+        (Slot::Head, "top-hat"),
+        (Slot::Eyes, "sunglasses"),
+        (Slot::Neck, "scarf"),
+        (Slot::Body, "striped-shirt"),
+        (Slot::Back, "cape"),
+        (Slot::Feet, "rain-boots"),
+    ] {
         cape_outfit.set(slot, Some(Worn::new(id)));
     }
     let mut bag_outfit = Outfit::default();
-    for (slot, id) in Slot::ALL.into_iter().zip(["beanie", "round-glasses", "bow", "sweater", "backpack", "sneakers"]) {
+    for (slot, id) in [
+        (Slot::Head, "beanie"),
+        (Slot::Eyes, "round-glasses"),
+        (Slot::Neck, "bow"),
+        (Slot::Body, "sweater"),
+        (Slot::Back, "backpack"),
+        (Slot::Feet, "sneakers"),
+    ] {
         bag_outfit.set(slot, Some(Worn::new(id)));
     }
 

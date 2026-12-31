@@ -11,9 +11,10 @@ use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
     RID_INPUT, RIM_TYPEMOUSE,
 };
+use windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const CLASS: PCWSTR = w!("CatCursorRsOverlay");
+pub const CLASS: PCWSTR = w!("DeskPawOverlay");
 
 /// 窗口过程收到、等待主循环处理的消息。
 #[derive(Clone, Copy, Default)]
@@ -27,6 +28,9 @@ pub struct Inbox {
     pub settings_changed: bool,
     pub quit: bool,
     pub menu: bool,
+    pub studio: bool,
+    /// 点了托盘弹出的提示。
+    pub balloon: bool,
     pub restart: bool,
 }
 
@@ -51,10 +55,10 @@ impl Overlay {
         Self::create(display, width, height, CLASS, false)
     }
     pub fn ball() -> Result<Self> {
-        Self::create(Display::Layered, 64, 64, w!("CatCursorRsYarn"), true)
+        Self::create(Display::Layered, 64, 64, w!("DeskPawYarn"), true)
     }
     pub fn food() -> Result<Self> {
-        Self::create(Display::Layered, 64, 64, w!("CatCursorRsFood"), false)
+        Self::create(Display::Layered, 64, 64, w!("DeskPawFood"), false)
     }
 
     pub fn interactive(&self, on: bool) -> Result<()> {
@@ -93,7 +97,7 @@ impl Overlay {
             let hwnd = CreateWindowExW(
                 style,
                 name,
-                w!("Cat Cursor"),
+                &windows::core::HSTRING::from(crate::studio::NAME),
                 WS_POPUP,
                 0,
                 0,
@@ -147,7 +151,9 @@ impl Drop for Overlay {
 
 extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        super::tray::CALLBACK if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) => note(|i| i.menu = true),
+        super::tray::CALLBACK if lparam.0 as u32 == WM_LBUTTONDBLCLK => note(|i| i.studio = true),
+        super::tray::CALLBACK if lparam.0 as u32 == WM_RBUTTONUP => note(|i| i.menu = true),
+        super::tray::CALLBACK if lparam.0 as u32 == NIN_BALLOONUSERCLICK => note(|i| i.balloon = true),
         m if m >= 0xc000 && m == RESTART.get() => note(|i| i.restart = true),
         WM_INPUT => read_mouse(lparam),
         WM_HOTKEY => note(|i| i.toggles += 1),

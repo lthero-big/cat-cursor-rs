@@ -1,5 +1,6 @@
 //! Open one Store per private application directory. Call flush before exit
 //! to report write errors. Drop also attempts a synchronous flush.
+pub mod migrate;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -76,6 +77,8 @@ pub struct Settings {
     pub pet_dpi: f64,
     /// Versioned Outfit documents keyed by character id.
     pub outfits: Map<String, Value>,
+    #[serde(default)]
+    pub presets: Vec<Value>,
     pub selected: String,
     pub enabled: bool,
     pub size: f64,
@@ -85,10 +88,16 @@ pub struct Settings {
     pub show_dot: bool,
     pub hide_typing: bool,
     pub keyboard_interact: bool,
+    pub sleep_wait: f64,
+    pub fall_wait: f64,
+    pub chase_limit: f64,
+    pub bat_cursor: bool,
     pub naps: bool,
     pub toy: Plaything,
     pub sounds: bool,
     pub sound_volume: f64,
+    /// 自动检查、下载并在下次启动时换上新版本。关闭后只有手动检查才联网。
+    pub auto_update: bool,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -100,6 +109,7 @@ impl Default for Settings {
             pet_position: None,
             pet_dpi: 1.,
             outfits: Map::new(),
+            presets: Vec::new(),
             selected: "midnight".into(),
             enabled: true,
             size: 72.,
@@ -109,10 +119,15 @@ impl Default for Settings {
             show_dot: true,
             hide_typing: true,
             keyboard_interact: false,
+            sleep_wait: 2.5,
+            fall_wait: 1.5,
+            chase_limit: 1600.,
+            bat_cursor: true,
             naps: true,
             toy: Plaything::Yarn,
             sounds: true,
             sound_volume: 0.5,
+            auto_update: true,
             extra: Map::new(),
         }
     }
@@ -130,11 +145,20 @@ impl Settings {
                 x.clamp(min, max)
             }
         }
+        self.sleep_wait = (bounded(self.sleep_wait, 0., 5., 2.5) * 2.).round() / 2.;
+        self.fall_wait = (bounded(self.fall_wait, 0., 5., 1.5) * 2.).round() / 2.;
+        self.chase_limit = match bounded(self.chase_limit, 1200., 2400., 1600.) {
+            x if x < 1400. => 1200.,
+            x if x < 2000. => 1600.,
+            _ => 2400.,
+        };
         self.size = bounded(self.size, 36., 150., 72.);
         self.opacity = bounded(self.opacity, 0.3, 1., 1.);
         self.sound_volume = bounded(self.sound_volume, 0.05, 1., 0.5);
         if self.follow_speed <= 0. || !self.drag_speed().is_finite() {
             self.follow_speed = 24.;
+        } else {
+            self.follow_speed = self.follow_speed.clamp(1., 120.);
         }
     }
 }
@@ -196,32 +220,38 @@ enum Change {
     Flush(Sender<io::Result<()>>),
 }
 
+const DEBOUNCE: Duration = Duration::from_millis(400);
+const RETRY_MIN: Duration = Duration::from_millis(100);
+const RETRY_MAX: Duration = Duration::from_secs(5);
+
 fn writer(dir: PathBuf, rx: Receiver<Change>) {
     let mut settings = None;
     let mut characters = None;
-    let mut dirty = false;
+    let mut wait: Option<Duration> = None;
+    let mut retry = RETRY_MIN;
     loop {
-        let event = if dirty {
-            rx.recv_timeout(Duration::from_millis(400))
-        } else {
-            rx.recv().map_err(Into::into)
+        let event = match wait {
+            Some(delay) => rx.recv_timeout(delay),
+            None => rx.recv().map_err(Into::into),
         };
-        dirty = true;
         let reply = match event {
             Ok(Change::Settings(s)) => {
                 settings = Some(s);
+                wait = Some(DEBOUNCE);
+                retry = RETRY_MIN;
                 continue;
             }
             Ok(Change::Characters(c)) => {
                 characters = Some(c);
+                wait = Some(DEBOUNCE);
+                retry = RETRY_MIN;
                 continue;
             }
             Ok(Change::Flush(reply)) => Some(reply),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => None,
         };
-        dirty = false;
-        // Keep failed snapshots for the next explicit flush or change.
+        // Keep failed snapshots and retry with backoff until saved or replaced.
         fn save<T: Serialize>(dir: &Path, file: &str, pending: &mut Option<T>) -> io::Result<()> {
             if let Some(data) = pending.as_ref() {
                 write_json(dir, file, data)?;
@@ -231,6 +261,13 @@ fn writer(dir: PathBuf, rx: Receiver<Change>) {
         }
         let result =
             save(&dir, SETTINGS, &mut settings).and(save(&dir, CHARACTERS, &mut characters));
+        if settings.is_some() || characters.is_some() {
+            wait = Some(retry);
+            retry = (retry * 2).min(RETRY_MAX);
+        } else {
+            wait = None;
+            retry = RETRY_MIN;
+        }
         if let Some(reply) = reply {
             let _ = reply.send(result);
         }

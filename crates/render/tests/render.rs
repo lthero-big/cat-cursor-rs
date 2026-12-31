@@ -5,6 +5,9 @@ use cat_effects::{render_keyboard, render_toy, KeyboardInput, RenderTarget, Rgb,
 use cat_render::Offscreen;
 use image::RgbaImage;
 
+mod common;
+use common::one_at_a_time;
+
 fn tile(gpu: &Offscreen, c: &Character, state: &State) -> RgbaImage {
     let skin = gpu.load(c).unwrap();
     gpu.still(c, &skin, state, 1.0).unwrap()
@@ -34,6 +37,7 @@ fn pieces(i: &RgbaImage) -> usize {
 
 #[test]
 fn every_character_and_move_is_whole_and_inside_the_canvas() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     for c in builtins() {
         for act in Act::ALL {
@@ -54,6 +58,7 @@ fn every_character_and_move_is_whole_and_inside_the_canvas() {
 
 #[test]
 fn same_state_gives_the_same_picture() {
+    let _gpu = one_at_a_time();
     let (a, b) = (Offscreen::new().unwrap(), Offscreen::new().unwrap());
     for c in builtins() {
         let s = State::still(Act::Walk, 0.3, -2.3, 1.6);
@@ -63,6 +68,7 @@ fn same_state_gives_the_same_picture() {
 
 #[test]
 fn every_character_and_toy_fits_inside_canvas() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let samples: [(Toy, ToyKind, &[f32]); 4] = [
         (Toy::Yarn, ToyKind::Yarn, &[0.15, 0.55, 3.25, 3.55]),
@@ -89,7 +95,12 @@ fn every_character_and_toy_fits_inside_canvas() {
                         }
                     }
                     if !bad.is_empty() {
-                        issues.push(format!("{what} body border hits={} first={:?} last={:?}", bad.len(), bad[0], bad[bad.len()-1]));
+                        issues.push(format!(
+                            "{what} body border hits={} first={:?} last={:?}",
+                            bad.len(),
+                            bad[0],
+                            bad[bad.len() - 1]
+                        ));
                     }
                     if pieces(&body) != 1 {
                         issues.push(format!("{what} pieces={}", pieces(&body)));
@@ -123,6 +134,7 @@ fn every_character_and_toy_fits_inside_canvas() {
 
 #[test]
 fn a_damaged_picture_is_an_error() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let mut frog = builtins().into_iter().find(|c| c.id == "frog").unwrap();
     let Look::Picture(spec) = &mut frog.look else { unreachable!() };
@@ -147,43 +159,37 @@ fn full_outfits() -> Vec<Outfit> {
 
 #[test]
 fn dressed_animals_are_whole_and_inside_the_canvas() {
+    let _gpu = one_at_a_time();
     let (outfits, all) = (full_outfits(), builtins());
-    let animals: Vec<_> = ["marmalade", "fox", "bunny", "bear", "puppy", "hamster"]
-        .map(|id| all.iter().find(|c| c.id == id).unwrap())
-        .to_vec();
-    std::thread::scope(|scope| {
-        for pair in animals.chunks(2) {
-            let outfits = &outfits;
-            scope.spawn(move || {
-                let gpu = Offscreen::new().unwrap();
-                for (c, outfit) in pair.iter().flat_map(|c| outfits.iter().map(move |o| (c, o))) {
-                    for act in Act::ALL {
-                        for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
-                            let what = format!("{} {act:?} {t} {heading} {outfit:?}", c.id);
-                            let s = State::still(act, t, heading, 1.6);
-                            let (i, _) = gpu.dressed(c, outfit, Wardrobe::builtin(), &s, 1.0).unwrap();
-                            let (w, h) = i.dimensions();
-                            let edge = |x, y| x == 0 || y == 0 || x == w - 1 || y == h - 1;
-                            let cut = i.enumerate_pixels().any(|(x, y, p)| edge(x, y) && p[3] >= 128);
-                            assert!(!cut, "{what}：被画布切掉");
-                            assert_eq!(pieces(&i), 1, "{what}：有东西脱落");
-                        }
-                    }
-                }
-            });
+    let animals =
+        ["marmalade", "fox", "bunny", "bear", "puppy", "hamster"].map(|id| all.iter().find(|c| c.id == id).unwrap());
+    let gpu = Offscreen::new().unwrap();
+    for (c, outfit) in animals.iter().flat_map(|c| outfits.iter().map(move |o| (c, o))) {
+        for act in Act::ALL {
+            for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
+                let what = format!("{} {act:?} {t} {heading} {outfit:?}", c.id);
+                let s = State::still(act, t, heading, 1.6);
+                let (i, _) = gpu.dressed(c, outfit, Wardrobe::builtin(), &s, 1.0).unwrap();
+                let (w, h) = i.dimensions();
+                let edge = |x, y| x == 0 || y == 0 || x == w - 1 || y == h - 1;
+                let cut = i.enumerate_pixels().any(|(x, y, p)| edge(x, y) && p[3] >= 128);
+                assert!(!cut, "{what}：被画布切掉");
+                assert_eq!(pieces(&i), 1, "{what}：有东西脱落");
+            }
         }
-    });
+    }
 }
 
 /// 真正画出来：六个部位各用一种颜色，每种都看得到；改一个部位只影响它自己的像素。
 #[test]
 fn colours_do_not_leak_between_slots() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let cat = &builtins()[0];
     let s = State::still(Act::Walk, 0.3, -2.3, 1.6);
     let picture = |paint: Option<Slot>| {
         let mut o = Outfit::default();
-        for (slot, item) in Slot::ALL.into_iter().zip(["cap", "sunglasses", "scarf", "sweater", "cape", "sneakers"]) {
+        for (slot, item) in Slot::ALL.into_iter().zip(["cap", "sunglasses", "headphones", "scarf", "sweater", "cape", "sneakers"]) {
             let c = if paint == Some(slot) { [1.0, 0.0, 1.0] } else { [0.5; 3] };
             o.set(slot, Some(Worn { item: item.into(), colors: vec![c, c] }));
         }
@@ -207,6 +213,7 @@ fn colours_do_not_leak_between_slots() {
 /// 键盘画在角色下层（DST_OVER）时，在左、右、正、背四种朝向下都清晰可见且不越界。
 #[test]
 fn keyboard_visible_under_character_in_all_four_orientations() {
+    let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let orientations = [
         ("left", PI),
@@ -257,6 +264,44 @@ fn keyboard_visible_under_character_in_all_four_orientations() {
     }
 }
 
+/// 可用 BAT_PREVIEW 指定验收图路径，每行依次是收爪、左爪、右爪。
+#[test]
+fn bat_cursor_fits_canvas_with_shoes() {
+    use cat_core::{Puppet, ORIGIN};
+    let gpu = Offscreen::new().unwrap();
+    let mut sheet = RgbaImage::from_pixel(1200, 7 * 170, image::Rgba([244, 244, 242, 255]));
+    for (row, c) in builtins().iter().enumerate() {
+        let skin = gpu.load(c).unwrap();
+        let mut puppet = Puppet::new(c);
+        if matches!(c.look, Look::Quadruped(_)) {
+            let mut outfit = Outfit::default();
+            outfit.set(Slot::Feet, Some(Worn::new("sneakers")));
+            assert!(puppet.wear(&outfit, Wardrobe::builtin()).is_empty());
+        }
+        let mut state = State::still(Act::Sit, 1., -0.8, 1.1);
+        let mut dot = project_ground(cos(state.heading) * c.anchor.reach, sin(state.heading) * c.anchor.reach);
+        dot.y -= 1.;
+        for col in 0..3 {
+            state.bat = Some((dot, col == 1, if col == 0 { 0. } else { 1. }));
+            puppet.snap(&state);
+            let mut frame = gpu.image(&puppet.draw(&state), &skin, 1.).unwrap();
+            for (x, y, p) in frame.enumerate_pixels_mut() {
+                if x == 0 || y == 0 || x == 239 || y == 219 {
+                    assert!(p[3] < 128, "{}", c.id);
+                }
+                if (x as f32 - ORIGIN.0 - dot.x).hypot(220. - y as f32 - ORIGIN.1 - dot.y) < 3. {
+                    *p = image::Rgba([232, 64, 78, 255]);
+                }
+            }
+            let tile = image::imageops::crop_imm(&frame, 20, 30, 200, 170).to_image();
+            image::imageops::overlay(&mut sheet, &tile, (row % 2 * 600 + col * 200) as i64, (row / 2 * 170) as i64);
+        }
+    }
+    if let Some(path) = std::env::var_os("BAT_PREVIEW") {
+        sheet.save(path).unwrap();
+    }
+}
+
 #[test]
 fn idle_moves_stay_whole_and_in_bounds() {
     let gpu = Offscreen::new().unwrap();
@@ -265,7 +310,7 @@ fn idle_moves_stay_whole_and_in_bounds() {
     for c in builtins() {
         let skin = gpu.load(&c).unwrap();
         let mut puppet = cat_core::Puppet::new(&c);
-        // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴等）
+        // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机等）
         let check_all_outfits = matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster");
         let variants: Vec<Option<&Outfit>> = if check_all_outfits {
             std::iter::once(None).chain(outfits.iter().map(Some)).collect()

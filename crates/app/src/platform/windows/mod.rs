@@ -6,18 +6,27 @@ mod window;
 
 mod ball;
 mod desktop;
+mod studio;
 mod system;
 mod tray;
-use crate::options::{Command, Options};
+mod update;
+mod usage;
+use crate::options::{Command, Options, Perf};
+use crate::perf::{self, Phase};
 use crate::render::canvas_size;
 use crate::scene::Scene;
-use cat_core::MouseSample;
+use crate::update::{Status, Updates};
+use cat_core::{math::p2, MouseSample};
 use cat_settings::Store;
 
 use present::Presenter;
 use std::error::Error;
 use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use usage::{Meter, Play};
 use window::{Overlay, INBOX};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
@@ -40,14 +49,41 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const MUTEX: PCWSTR = w!("Local\\CatCursorRs.App");
-const QUIT: PCWSTR = w!("Local\\CatCursorRs.Quit");
+const MUTEX: PCWSTR = w!("Local\\DeskPaw.App");
+const QUIT: PCWSTR = w!("Local\\DeskPaw.Quit");
+const LEGACY_MUTEX: PCWSTR = w!("Local\\CatCursorRs.App");
+const LEGACY_QUIT: PCWSTR = w!("Local\\CatCursorRs.Quit");
 /// 等旧程序退出的最长时间（毫秒）。
 const TAKEOVER_MS: u32 = 5000;
 
+/// 刚换上的新版本还没有确认。这时出错要直接退出，由旧版本换回，不能停在弹窗上。
+static UNCONFIRMED: AtomicBool = AtomicBool::new(false);
+
+/// 程序文件的路径，启动时取一次。更新会给运行中的程序改名，之后再取可能得到改名后的路径。
+fn exe() -> Result<PathBuf> {
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    if EXE.get().is_none() {
+        let _ = EXE.set(std::env::current_exe()?);
+    }
+    Ok(EXE.get().cloned().unwrap_or_default())
+}
+
+/// 主循环为什么结束。
+#[derive(PartialEq)]
+enum Exit {
+    Quit,
+    /// 换上下载好的新版本并重启。
+    Update,
+}
+
 pub fn run(command: Command) -> Result<()> {
+    exe()?;
     match command {
-        Command::Run(options) => start(options),
+        Command::Run(options) => update::launch(options, update::Entry::Usual),
+        Command::Updated(options) => update::launch(options, update::Entry::Updated),
+        Command::RolledBack(options, version) => update::launch(options, update::Entry::RolledBack(version)),
+        // 测量时不检查更新，结果才可比
+        Command::Measure(options, perf) => start(options, Some(perf), &update::Entry::Usual).map(drop),
         Command::Quit => quit_running(),
         Command::Restore => {
             let quit = quit_running();
@@ -59,19 +95,24 @@ pub fn run(command: Command) -> Result<()> {
     }
 }
 
-/// 写日志并弹窗。设置 `CAT_CURSOR_QUIET` 时不弹窗，供自动测试使用。
+/// 写日志并弹窗。设置 `DESKPAW_QUIET` 时不弹窗，供自动测试使用。
 pub fn report(message: &str) {
     log(message);
-    if std::env::var_os("CAT_CURSOR_QUIET").is_none() {
+    if std::env::var_os("DESKPAW_QUIET").is_none() && !UNCONFIRMED.load(Ordering::SeqCst) {
         unsafe {
-            MessageBoxW(None, &HSTRING::from(message), w!("Cat Cursor"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND)
+            MessageBoxW(
+                None,
+                &HSTRING::from(message),
+                &HSTRING::from(crate::studio::NAME),
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+            )
         };
     }
 }
 
 /// 日志只记录启动信息和错误，不记录任何鼠标活动。
 fn log(message: &str) {
-    let path = std::env::temp_dir().join("cat-cursor.log");
+    let path = std::env::temp_dir().join("deskpaw.log");
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(file, "[{}] {message}", std::process::id());
     }
@@ -85,39 +126,73 @@ impl Drop for Handle {
     }
 }
 
-/// “正在运行”的标记。进程结束时系统会自动释放，所以强制结束后不会残留。
-struct Running(Handle);
-impl Running {
-    /// 在 `wait_ms` 内取得标记；仍有其他程序在运行时返回 `None`。
-    fn claim(wait_ms: u32) -> Result<Option<Self>> {
-        let mutex = Handle(unsafe { CreateMutexW(None, false, MUTEX) }?);
+struct MutexLock(Handle);
+impl MutexLock {
+    fn claim(name: PCWSTR, wait_ms: u32) -> Result<Option<Self>> {
+        let mutex = Handle(unsafe { CreateMutexW(None, false, name) }?);
         let got = unsafe { WaitForSingleObject(mutex.0, wait_ms) };
         Ok((got == WAIT_OBJECT_0 || got == WAIT_ABANDONED).then_some(Self(mutex)))
     }
 }
-impl Drop for Running {
+impl Drop for MutexLock {
     fn drop(&mut self) {
         let _ = unsafe { ReleaseMutex(self.0 .0) };
     }
 }
 
-fn quit_running() -> Result<()> {
-    // 事件不存在，说明没有程序在运行。
-    if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, QUIT) } {
+/// “正在运行”的标记，同时持有新版和旧版互斥锁。进程结束时系统会自动释放；只拿到其中一把时会立即释放。
+struct Running {
+    _current: MutexLock,
+    _legacy: MutexLock,
+}
+impl Running {
+    /// 在 `wait_ms` 内同时取得新旧两把锁；仍有其他程序在运行时返回 `None`。
+    fn claim(wait_ms: u32) -> Result<Option<Self>> {
+        let deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
+        let Some(current) = MutexLock::claim(MUTEX, wait_ms)? else {
+            return Ok(None);
+        };
+        let left = if wait_ms == 0 {
+            0
+        } else {
+            deadline.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX)) as u32
+        };
+        let Some(legacy) = MutexLock::claim(LEGACY_MUTEX, left)? else {
+            drop(current);
+            return Ok(None);
+        };
+        Ok(Some(Self { _current: current, _legacy: legacy }))
+    }
+}
+
+fn signal_quit(name: PCWSTR) -> Result<bool> {
+    if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, name) } {
         let event = Handle(event);
         unsafe { SetEvent(event.0) }?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn quit_running() -> Result<()> {
+    // 事件都不存在，说明没有程序在运行。
+    let current = signal_quit(QUIT)?;
+    let legacy = signal_quit(LEGACY_QUIT)?;
+    if current || legacy {
         Running::claim(TAKEOVER_MS)?.ok_or("正在运行的程序没有响应，请在任务管理器中结束它")?;
     }
     Ok(())
 }
 
-fn start(options: Options) -> Result<()> {
+fn start(options: Options, perf: Option<Perf>, entry: &update::Entry) -> Result<Exit> {
     let quit = Handle(unsafe { CreateEventW(None, false, false, QUIT) }?);
     // 已有一个在运行：请它退出，由新的接替，这样切换显示方式时不用先手动关闭。
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe { SetEvent(quit.0) }?;
     }
-    let _running = Running::claim(TAKEOVER_MS)?.ok_or("另一个 Cat Cursor 没有响应，请在任务管理器中结束它")?;
+    // 旧名称的程序在运行时也请它正常退出，避免同时出现两只。
+    let _ = signal_quit(LEGACY_QUIT)?;
+    let _running = Running::claim(TAKEOVER_MS)?.ok_or("另一个 DeskPaw 或旧版程序没有响应，请在任务管理器中结束它")?;
     unsafe { ResetEvent(quit.0) }?;
 
     let default_hook = std::panic::take_hook();
@@ -128,15 +203,26 @@ fn start(options: Options) -> Result<()> {
     }));
     let _restore = pointer::RestoreOnDrop;
     // 没有守护进程就不替换指针，否则程序被强制结束后箭头无法恢复。
-    let guarded = guard::start();
+    // 播放内置操作时不碰系统箭头，也就不需要守护。
+    let playing = perf.as_ref().is_some_and(|p| p.playback.is_some());
+    let guarded = if playing { Err("正在播放内置操作".into()) } else { guard::start() };
     if let Err(e) = &guarded {
-        log(&format!("守护进程启动失败，本次不替换系统箭头：{e}"));
+        log(&format!("守护进程没有启动，本次不替换系统箭头：{e}"));
     }
-    follow_mouse(options, &quit, guarded.is_ok())
+    follow_mouse(options, &quit, guarded.is_ok(), perf, entry)
 }
 
-fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Result<()> {
-    let mut at = cursor().unwrap_or_default();
+fn follow_mouse(
+    mut options: Options,
+    quit: &Handle,
+    replace_pointer: bool,
+    perf: Option<Perf>,
+    entry: &update::Entry,
+) -> Result<Exit> {
+    let measuring = perf.is_some();
+    let meter = perf.map(Meter::new);
+    let origin = meter.as_ref().and_then(Meter::origin);
+    let mut at = origin.or_else(cursor).unwrap_or_default();
     let dpi = scale_at(at);
     let overlay = Overlay::new(options.display, canvas_size(dpi))?;
     if let Err(e) = overlay.listen() {
@@ -146,10 +232,35 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         log(&format!("快捷键 Ctrl+Alt+Shift+C 注册失败，可能已被其他程序占用：{e}"));
     }
     let dir = std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?;
-    let mut store = Store::open(std::path::Path::new(&dir).join("CatCursorRs"))?;
+    // 播放内置操作时用默认设置，不读也不改用户的设置，也不触发迁移。
+    let scratch =
+        origin.map(|_| Scratch(std::env::temp_dir().join(format!("deskpaw-playback-{}", std::process::id()))));
+    let store_dir = match &scratch {
+        Some(scratch) => scratch.0.clone(),
+        None => {
+            let root = std::path::Path::new(&dir);
+            let migration = cat_settings::migrate::prepare(&root.join("CatCursorRs"), &root.join("DeskPaw"));
+            if let cat_settings::migrate::Migration::Fallback { error, .. } = &migration {
+                log(&format!("设置迁移失败，本次暂继续使用旧目录：{error}"));
+            }
+            migration.dir().to_path_buf()
+        }
+    };
+    let mut store = Store::open(store_dir)?;
+    if scratch.is_some() {
+        store.update(|s| s.sounds = false)?;
+    }
+    // 启动参数里的速度一直有效，直到用户在设置窗口里修改。
+    if options.follow == 24. {
+        options.follow = store.settings().follow_speed;
+    }
+    if options.follow_dragging == 40. {
+        options.follow_dragging = store.settings().drag_speed();
+    }
     let all = cat_core::builtins();
     let selected = all.iter().find(|c| c.id == store.settings().selected).unwrap_or(&all[0]);
-    let seed = u64::from(std::process::id());
+    // 播放内置操作时每次的眨眼等随机动作也相同。
+    let seed = if origin.is_some() { 1 } else { std::process::id().into() };
     let mut scene = Scene::new(selected, seed, store.settings());
     desktop::restore(&mut scene, &mut store, at)?;
     let mut fish = desktop::Fish::default();
@@ -174,11 +285,24 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         options.follow_dragging
     ));
 
-    let mut dot: Option<f64> = None; // 圆点当前的缩放比例
+    let mut studio = studio::Host::default();
+    // 比显示部分后声明，所以先释放：写最后一段时显卡资源还在，占用才读得准。
+    let mut meter = meter;
+    if let Some(meter) = &mut meter {
+        meter.start(options.display, presenter.gpu_name(), at)?;
+    }
+    let mut dot: Option<(f64, bool)> = None; // 圆点当前的缩放比例，以及是否显示
     let mut dot_checked = Instant::now();
     let mut raised = Instant::now();
     let mut before = Instant::now();
     let mut failures = 0;
+    let mut last_alpha = 255;
+    let mut updates = if measuring { Updates::off() } else { update::watch(store.settings().auto_update) };
+    if let update::Entry::RolledBack(version) = entry {
+        tray.notify(&format!("新版本 {version} 启动失败，已换回 {}", crate::update::VERSION));
+    }
+    let mut unconfirmed = (*entry == update::Entry::Updated).then(Instant::now);
+    let short_nap = std::env::var_os("DESKPAW_TRIAL_NAP").is_some();
     loop {
         // 必须用 MsgWaitForMultipleObjectsEx 查看队列。只调用 PeekMessage 时，鼠标静止约 5 秒后
         // 窗口会被系统当作无响应，猫身后出现黑框（上游 PR #88）。
@@ -192,12 +316,12 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         if unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
             == WAIT_OBJECT_0
         {
-            return Ok(());
+            return Ok(Exit::Quit);
         }
         let mut msg = MSG::default();
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == WM_QUIT {
-                return Ok(());
+                return Ok(Exit::Quit);
             }
             unsafe {
                 let _ = TranslateMessage(&msg);
@@ -206,16 +330,38 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         }
         let news = INBOX.take();
         if news.quit {
-            return Ok(());
+            return Ok(Exit::Quit);
+        }
+        if unconfirmed.is_some_and(|since| since.elapsed() > crate::update::HEALTHY_AFTER) {
+            updates.confirm();
+            unconfirmed = None;
+        }
+        if let Some(text) = updates.poll() {
+            tray.notify(&text);
+        }
+        match updates.status() {
+            Status::Updated(_) => UNCONFIRMED.store(false, Ordering::SeqCst),
+            Status::Broken(why) => return Err(format!("更新无效：{why}").into()),
+            _ => {}
         }
         // 权限提示等安全界面上读不到位置，保持原处。
-        at = cursor().unwrap_or(at);
+        let real = cursor().unwrap_or(at);
+        let mut script = None;
+        match meter.as_mut().map_or(Ok(Play::Off), |m| m.play(&mut scene))? {
+            Play::Off => at = real,
+            Play::Step(to, step) => (at, script) = (to, Some(step)),
+            Play::Over => return Ok(Exit::Quit),
+        }
+        if let Some(meter) = &mut meter {
+            meter.frame(presenter.timings())?;
+        }
 
         if news.restart {
             tray.add()?;
         }
         let cmd = if news.menu {
-            let cmd = tray.menu(at, store.settings(), &all, ball.yarn.is_present(), scene.cat.food().is_some())?;
+            let (toy, feeding) = (ball.yarn.is_present(), scene.cat.food().is_some());
+            let cmd = tray.menu(at, store.settings(), &all, toy, feeding, updates.status())?;
             // 菜单运行自己的消息循环，关闭后重新采样位置，不重放菜单内的点击。
             at = cursor().unwrap_or(at);
             let mut pending = INBOX.get();
@@ -228,10 +374,58 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         };
         let dot_scale = scale_at(at);
         let mut jump = false;
+        if news.studio || cmd == tray::STUDIO {
+            studio.open(store.settings(), at, tray.icon())
+        }
+        let mut edited = false;
+        let mut dress = false;
+        let was_follow = store.settings().follow_cursor;
+        while let Some((action, value, random)) = studio.next() {
+            use crate::studio::Action::*;
+            dress |= matches!(action, Wear(..) | Color(..) | Load(_) | Clear | Random);
+            store.update(|s| crate::studio::edit(s, &all, action, value, random))?;
+            if matches!(action, Step(crate::studio::Field::Speed, _)) {
+                options.follow = store.settings().follow_speed;
+                options.follow_dragging = store.settings().drag_speed();
+            }
+            edited = true;
+        }
+        if edited {
+            let s = store.settings();
+            if scene.character.id != s.selected {
+                let c = all.iter().find(|c| c.id == s.selected).unwrap_or(&all[0]);
+                scene = Scene::new(c, seed, s);
+                jump = true;
+            } else {
+                scene.apply(s, dress);
+            }
+            if s.follow_cursor != was_follow {
+                scene.cat.set_home((!s.follow_cursor).then_some(scene.cat.pos));
+            }
+            if !jump && !s.follow_cursor {
+                desktop::fit(&mut scene, &mut store)?;
+            }
+        }
+        if cmd == tray::UPDATE || news.balloon {
+            match updates.status() {
+                Status::Ready(_) => {
+                    store.flush()?;
+                    return Ok(Exit::Update);
+                }
+                Status::Manual(_) => update::open_page(),
+                // 点“已是最新”之类的提示不用做什么
+                _ if cmd == tray::UPDATE => updates.check(),
+                _ => {}
+            }
+        }
         match cmd {
             tray::EXIT => {
                 store.flush()?;
-                return Ok(());
+                return Ok(Exit::Quit);
+            }
+            tray::AUTO_UPDATE => {
+                store.update(|s| s.auto_update = !s.auto_update)?;
+                updates.set_auto(store.settings().auto_update);
             }
             tray::FOLLOW => {
                 let follow = !store.settings().follow_cursor;
@@ -248,6 +442,15 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
                 store.update(|s| scene.dress(s, choice))?;
             }
             tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
+            i if (tray::BAT..tray::STUDIO).contains(&i) => {
+                store.update(|s| match i {
+                    tray::BAT => s.bat_cursor = !s.bat_cursor,
+                    i if i < tray::FALL => s.sleep_wait = tray::WAITS[i - tray::SLEEP],
+                    i if i < tray::SPEED => s.fall_wait = tray::WAITS[i - tray::FALL],
+                    _ => s.chase_limit = tray::LIMITS[i - tray::SPEED],
+                })?;
+                scene.apply(store.settings(), false);
+            }
             tray::KEYBOARD => {
                 store.update(|s| s.keyboard_interact = !s.keyboard_interact)?;
                 scene.cat.keyboard_interact = store.settings().keyboard_interact;
@@ -277,6 +480,9 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
                 dot = None;
             }
         }
+        if cmd != 0 || news.toggles != 0 {
+            studio.sync(store.settings());
+        }
         let now = Instant::now();
         // 等待和卡顿后不让动画跳一大步。
         let dt = (now - before).as_secs_f64().clamp(0.0005, 0.05);
@@ -305,11 +511,17 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         }
         // 切换主题时系统会重新加载指针，所以收到通知就补换，另外每 2 秒补一次。
         let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
-        if follow && replace_pointer && (dot != Some(dot_scale) || stale) {
-            if let Err(e) = pointer::replace(dot_scale) {
+        let s = store.settings();
+        let show = s.show_dot;
+        if !follow || !s.hide_pointer {
+            if dot.take().is_some() {
+                pointer::restore();
+            }
+        } else if replace_pointer && (dot != Some((dot_scale, show)) || stale) {
+            if let Err(e) = pointer::replace(dot_scale, show) {
                 log(&format!("替换系统箭头失败：{e}"));
             }
-            dot = Some(dot_scale);
+            dot = Some((dot_scale, show));
             dot_checked = now;
         }
         // 其他置顶窗口（例如任务栏）可能会盖住猫。
@@ -325,7 +537,7 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             clicks.swap(0, 1);
         }
         let primary = if swapped { VK_RBUTTON } else { VK_LBUTTON };
-        let mouse = MouseSample {
+        let mut mouse = MouseSample {
             p,
             typed,
             left: unsafe { GetAsyncKeyState(primary.0.into()) } < 0,
@@ -339,12 +551,38 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             busy: system::busy(),
             small: false,
         };
-        ball.step(at, mouse.left, mouse.left_clicks > 0, dt)?;
+        if let Some(step) = &script {
+            mouse = step.sample(p);
+            if step.ball != ball.yarn.is_present() {
+                ball.toggle(at, dot_scale);
+            }
+        }
+        perf::time(Phase::Ball, || ball.step(at, mouse.left, mouse.left_clicks > 0, dt))?;
+        // 测量静止的球时，角色不去碰它。
+        let area = (ball.yarn.is_present() && script.is_none())
+            .then(|| {
+                let (x, y) = ball.yarn.position();
+                let (ball_at, feet) = (desktop::point(p2(x, y)), desktop::point(scene.feet()));
+                desktop::same_screen(&[ball_at, feet, if follow { at } else { feet }]).then_some(ball.area)
+            })
+            .flatten();
+        scene.see_ball(&ball.yarn, area);
         let previous_home = scene.cat.home();
-        if let Some(sound) = scene.step(dt, &mouse, options) {
+        if short_nap
+            && follow
+            && scene.cat.idle >= 4.
+            && scene.cat.state.act == cat_core::Act::Idle
+            && !scene.cat.catching_up()
+        {
+            scene.cat.idle = 81.;
+        }
+        if let Some(sound) = perf::time(Phase::Step, || scene.step(dt, &mouse, options)) {
             if let Some(audio) = audio.as_ref().filter(|_| store.settings().sounds) {
                 audio.play(sound, store.settings().sound_volume as f32);
             }
+        }
+        if let Some((vx, vy)) = scene.ball_hit() {
+            ball.yarn.hit(vx, vy);
         }
         if scene.cat.home() != previous_home {
             desktop::fit(&mut scene, &mut store)?;
@@ -357,6 +595,13 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
         fish.show(&scene)?;
         let scale = scene.scale();
 
+        if last_alpha != scene.alpha && options.display == crate::options::Display::Wgpu {
+            use windows::Win32::UI::WindowsAndMessaging::{SetLayeredWindowAttributes, LWA_ALPHA};
+            unsafe {
+                SetLayeredWindowAttributes(overlay.hwnd, Default::default(), scene.alpha, LWA_ALPHA)?;
+            }
+            last_alpha = scene.alpha;
+        }
         match presenter.show(&overlay, place(&scene, scale), &scene, scale) {
             Ok(()) => failures = 0,
             Err(e) => {
@@ -371,9 +616,17 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
             }
         }
         // 与桌面合成器同步。合成器不可用时改为短暂等待，避免占满处理器。
-        if unsafe { DwmFlush() }.is_err() {
+        if perf::time(Phase::Wait, || unsafe { DwmFlush() }).is_err() {
             std::thread::sleep(Duration::from_millis(8));
         }
+    }
+}
+
+/// 播放内置操作时用的临时设置目录，结束后删除。
+struct Scratch(std::path::PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

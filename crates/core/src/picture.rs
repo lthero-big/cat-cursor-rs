@@ -117,8 +117,29 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
             rot = (lp - rp) * 0.11;
             tall(1.0 + energy * 0.09 - (1.0 - energy) * 0.03 * show)
         }
+        Act::Pounce => {
+            // 蹲下，小跳，落地时往前一撞
+            let hop = sin(((t - 0.3) / 0.2).clamp(0.0, 1.0) * pi);
+            let bump = sin(((t - 0.44) / 0.24).clamp(0.0, 1.0) * pi);
+            y = 14.0 * hop;
+            x = -left * 9.0 * bump;
+            rot = left * 0.14 * bump;
+            tall(1.0 - 0.14 * sin((t / 0.32).min(1.0) * pi) + 0.08 * hop)
+        }
+        Act::Swat => {
+            let k = s.bat.map_or(0.0, |b| b.2 as f64);
+            x = -left * 9.0 * k;
+            y = 5.0 * sin((t / 0.3).min(1.0) * pi);
+            rot = left * 0.16 * k;
+            tall(1.0 + 0.05 * k)
+        }
         Act::Idle | Act::Sit => tall(1.0 + sin(time * 2.4) * 0.025),
     };
+    if let Some((dot, _, w)) = s.bat.filter(|_| s.act != Act::Swat) {
+        x += dot.x as f64 * 0.70 * w as f64;
+        y += (dot.y as f64 - 9.) * w as f64;
+        rot -= dot.x as f64 * 0.007 * w as f64;
+    }
     const SIDE: f32 = 78.0;
     let spinning = matches!(s.act, Act::Roll | Act::Fall);
     let foot = match (spinning, spec.placement) {

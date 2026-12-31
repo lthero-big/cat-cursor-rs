@@ -22,7 +22,7 @@ mod toy;
 
 pub use act::Act;
 pub use character::{builtins, load_dir, Anchor, Character, Look};
-pub use follower::{Follower, Food, MouseSample, Screen};
+pub use follower::{Ball, Follower, Food, MouseSample, Screen};
 pub use idle::IdleMove;
 pub use outfit::{Facing, Garment, Limb, Outfit, Shape, Slot, Wardrobe, Worn};
 pub use picture::{PictureFrame, PictureSpec, Placement};

@@ -1,11 +1,17 @@
-//! 小猫光标的 Windows 程序。共用部分在本目录，系统相关部分在 `platform/`。
+//! DeskPaw（桌爪）的 Windows 程序。共用部分在本目录，系统相关部分在 `platform/`。
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod fonts;
 mod options;
+mod perf;
 mod platform;
+mod playback;
+mod redraw;
 mod render;
 mod scene;
+mod studio;
+mod update;
 
 fn main() -> std::process::ExitCode {
     let done =

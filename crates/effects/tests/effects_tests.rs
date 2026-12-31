@@ -631,3 +631,18 @@ fn yarn_physics_consistent_across_frame_intervals() {
         "throw speed diverged across dt: 30Hz={throw30}, 60Hz={throw60}, 120Hz={throw120}"
     );
 }
+
+#[test]
+fn yarn_rolls_when_hit_unless_held() {
+    let mut yarn = Yarn::new();
+    yarn.hit(300.0, 0.0);
+    assert!(!yarn.is_present() && yarn.velocity() == (0.0, 0.0));
+    yarn.toss_with_velocity(500.0, 350.0, 0.0, 0.0, 1.0);
+    yarn.hit(300.0, -40.0);
+    assert_eq!(yarn.velocity(), (300.0, -40.0));
+    yarn.hit(f64::NAN, 0.0);
+    assert_eq!(yarn.velocity(), (300.0, -40.0));
+    yarn.grab();
+    yarn.hit(300.0, 0.0);
+    assert_eq!(yarn.velocity(), (0.0, 0.0));
+}

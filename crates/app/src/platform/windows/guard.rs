@@ -12,11 +12,11 @@ use windows::Win32::System::Threading::{
 };
 
 fn ready_event(pid: u32) -> HSTRING {
-    HSTRING::from(format!("Local\\CatCursorRs.Guard.{pid}"))
+    HSTRING::from(format!("Local\\DeskPaw.Guard.{pid}"))
 }
 
 fn spawn(flag: &str, pid: u32) -> Result<std::process::Child> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::new(super::exe()?);
     command.args([flag, &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     Ok(command.spawn()?)
 }

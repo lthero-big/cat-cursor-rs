@@ -74,7 +74,7 @@ impl Rig<'_> {
         let pose = self.pose;
         let left = v3(0.0, 1.0, 0.0);
         match slot {
-            Slot::Head | Slot::Eyes => vec![Mount {
+            Slot::Head | Slot::Eyes | Slot::Ears => vec![Mount {
                 origin: pose.head,
                 center: pose.head,
                 axes: [self.f, self.l, self.u],
