@@ -16,6 +16,7 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
         ],
     ),
     ("声音", &[(Audio, "音效"), (Volume, "音量")]),
+    ("启动", &[(Startup, "启动时打开设置")]),
 ];
 const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
 pub fn overflow() -> i32 {
@@ -279,6 +280,7 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
                         Dot => s.show_dot,
                         Keys => s.keyboard_interact,
                         Bat => s.bat_cursor,
+                        Startup => s.open_settings_on_start,
                         _ => s.sounds,
                     };
                     p.rect(
