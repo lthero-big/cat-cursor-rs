@@ -1,8 +1,6 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use cat_effects::{
-    is_keyboard_visible, render_keyboard, KeyboardInput, RenderTarget, Rgb, KEYBOARD_SHOW_EPSILON,
-};
+use cat_effects::{is_keyboard_visible, render_keyboard, KeyboardInput, RenderTarget, Rgb, KEYBOARD_SHOW_EPSILON};
 
 #[test]
 fn hidden_or_invalid_inputs_render_nothing() {
@@ -23,7 +21,7 @@ fn all_orientations_render_cleanly_inside_canvas_and_deterministically() {
             show: 1.0,
             left_press: 0.9,
             right_press: 0.1,
-            taps: 3,
+            zones: cat_core::KeyZone::REST,
             accent: Rgb::from_hex(0xE5B437),
         };
         assert!(is_keyboard_visible(&input));
@@ -42,26 +40,39 @@ fn all_orientations_render_cleanly_inside_canvas_and_deterministically() {
 
 #[test]
 fn show_scale_and_left_right_press_produce_distinct_frames() {
-    let small = render_keyboard(
-        &KeyboardInput { show: 0.3, ..Default::default() },
-        RenderTarget::new(1.0),
-    );
-    let full = render_keyboard(
-        &KeyboardInput { show: 1.0, ..Default::default() },
-        RenderTarget::new(1.0),
-    );
+    let small = render_keyboard(&KeyboardInput { show: 0.3, ..Default::default() }, RenderTarget::new(1.0));
+    let full = render_keyboard(&KeyboardInput { show: 1.0, ..Default::default() }, RenderTarget::new(1.0));
     assert!(small.non_empty_pixel_count() > 0);
     assert!(full.non_empty_pixel_count() > small.non_empty_pixel_count() * 2);
 
     let left = render_keyboard(
-        &KeyboardInput { show: 1.0, left_press: 1.0, right_press: 0.0, taps: 1, ..Default::default() },
+        &KeyboardInput { show: 1.0, left_press: 1.0, right_press: 0.0, ..Default::default() },
         RenderTarget::new(1.0),
     );
     let right = render_keyboard(
-        &KeyboardInput { show: 1.0, left_press: 0.0, right_press: 1.0, taps: 2, ..Default::default() },
+        &KeyboardInput { show: 1.0, left_press: 0.0, right_press: 1.0, ..Default::default() },
         RenderTarget::new(1.0),
     );
     assert_ne!(left.data, full.data, "左爪按下应产生键帽视觉变化");
     assert_ne!(right.data, full.data, "右爪按下应产生键帽视觉变化");
     assert_ne!(left.data, right.data, "左右爪按下应对应不同键区");
+}
+
+#[test]
+fn each_zone_depresses_a_distinct_key_even_without_paws() {
+    for heading in [-FRAC_PI_2, FRAC_PI_2] {
+        let mut frames = Vec::new();
+        for zone in cat_core::KeyZone::ALL {
+            let mut input = KeyboardInput { heading, ..Default::default() };
+            input.zones[usize::from(!zone.left())] = zone;
+            if zone.left() {
+                input.left_press = 1.;
+            } else {
+                input.right_press = 1.;
+            }
+            let frame = render_keyboard(&input, RenderTarget::new(1.)).data;
+            assert!(!frames.contains(&frame));
+            frames.push(frame);
+        }
+    }
 }

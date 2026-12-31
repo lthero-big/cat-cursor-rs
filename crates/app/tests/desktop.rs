@@ -379,6 +379,9 @@ fn plays_back_and_logs(own: &[[u8; 4]]) {
     unsafe { GetCursorPos(&mut at) }.unwrap();
     assert_eq!((at.x, at.y), (37, 41), "播放时移动了真实光标");
     let text = std::fs::read_to_string(&file).unwrap();
+    for field in ["MakeCode", "VKey", "KeyZone", "key_zone", "扫描码"] {
+        assert!(!text.contains(field) && !app_log().contains(field));
+    }
     println!("{text}");
     if let Some(dir) = std::env::var_os("DESKPAW_SHOTS") {
         std::fs::copy(&file, std::path::Path::new(&dir).join("perf-log.txt")).unwrap();

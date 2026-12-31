@@ -299,6 +299,9 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32, status: &crate::update
                     }
                 }
                 _ => {
+                    if f == Keys {
+                        p.text(565, y, "只看大致区域，不记录按了什么键。", 14, MUTED, false);
+                    }
                     let on = match f {
                         AutoUpdate => s.auto_update,
                         Nap => s.naps,

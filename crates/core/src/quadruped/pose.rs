@@ -168,7 +168,12 @@ impl Quadruped {
         self.starts = s.starts;
     }
     pub(crate) fn draw(&self, s: &State) -> RigFrame {
-        rig::build(&self.pose, &self.spec, &self.worn, s, eyes(s))
+        // 键帽与前爪共用同一条平滑曲线，避免再次经过身体弹簧导致落爪滞后。
+        let mut pose = self.pose;
+        if s.act == Act::Type {
+            press_keys(&mut pose, s);
+        }
+        rig::build(&pose, &self.spec, &self.worn, s, eyes(s))
     }
 
     /// 换动作时给一下压扁或拉长，看起来才有力。
@@ -565,7 +570,7 @@ fn bow(p: &mut Pose) {
     p.tail_curl = 0.1;
 }
 
-/// 坐下微微前倾，两只前爪在身前小键盘上交替踩踏（猫踩奶节奏）。
+/// 坐下微微前倾，两只前爪在身前小键盘上按区域踩踏（猫踩奶节奏）。
 fn typing(p: &mut Pose, s: &State) {
     sit(p, s.time);
     let lp = s.key_left_press.clamp(0.0, 1.0);
@@ -580,12 +585,8 @@ fn typing(p: &mut Pose, s: &State) {
     p.head_yaw = (lp - rp) * 0.10;
     p.head_roll = (lp - rp) * 0.07;
     p.squash = -0.04 * energy;
-    let fl_up = v3(27.5, 10.5, 17.5 + 2.5 * rp);
-    let fl_down = v3(35.0, 9.5, 7.0);
-    let fr_up = v3(27.5, -10.5, 17.5 + 2.5 * lp);
-    let fr_down = v3(35.0, -9.5, 7.0);
-    p.fl = V3::mix(fl_up, fl_down, lp);
-    p.fr = V3::mix(fr_up, fr_down, rp);
+    p.fl = v3(27.5, 10.5, 17.5 + 2.5 * rp);
+    p.fr = v3(27.5, -10.5, 17.5 + 2.5 * lp);
     p.hl = v3(3.0, 11.5, 5.0);
     p.hr = v3(3.0, -11.5, 5.0);
     p.tail_side = 0.85 + sin(s.time * (2.2 + 3.6 * tempo)) * (0.12 + 0.14 * tempo);
@@ -605,4 +606,16 @@ fn bat(p: &mut Pose, s: &State) {
     *paw = V3::mix(*paw, tip, w);
     p.head_pitch -= 0.17 * w;
     p.head_roll += if left { 0.09 * w } else { -0.09 * w };
+}
+
+fn press_keys(p: &mut Pose, s: &State) {
+    let target = |zone: crate::KeyZone| {
+        let (x, y, _, _) = zone.geometry();
+        let k = s.key_show;
+        let scale = 1. - p.squash * 0.5;
+        v3((37. + (x - 37.) * k) / scale - 5., y * k / scale, 4. + (3.7 + (x - 25.5) * 3. / 23.) * k / (1. + p.squash))
+    };
+    let (left, right) = (target(s.key_zones[0]), target(s.key_zones[1]));
+    p.fl = V3::mix(p.fl, left, s.key_left_press);
+    p.fr = V3::mix(p.fr, right, s.key_right_press);
 }

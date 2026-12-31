@@ -78,7 +78,7 @@ fn reused_canvas_matches_a_fresh_picture() {
                 let input = ToyInput { toy, elapsed: step as f32 * 0.3, show: step as f32 / 11., ..Default::default() };
                 same(canvas.toy(&input, target), &render_toy(&input, target), &format!("{input:?}"));
             }
-            let keys = KeyboardInput { show: step as f32 / 11., taps: step, left_press: 0.6, ..Default::default() };
+            let keys = KeyboardInput { show: step as f32 / 11., left_press: 0.6, ..Default::default() };
             same(canvas.keyboard(&keys, target), &render_keyboard(&keys, target), "小键盘");
             let (age, eating) = (step as f32 * 0.1, (step > 5).then_some(step as f32 * 0.12));
             same(canvas.food(age, eating, target), &render_food(age, eating, target), "小鱼干");
@@ -115,7 +115,7 @@ fn playing_does_not_allocate_pictures() {
         });
     }
     frames("Keyboard".into(), &mut |c, t| {
-        c.keyboard(&KeyboardInput { taps: (t * 60.) as u32, left_press: t, ..Default::default() }, target);
+        c.keyboard(&KeyboardInput { left_press: t, ..Default::default() }, target);
     });
     println!("{worst:?}");
     for (name, (count, size)) in worst {

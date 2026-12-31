@@ -9,7 +9,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
-    RID_INPUT, RIM_TYPEMOUSE,
+    RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
 };
 use windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -21,6 +21,7 @@ pub const CLASS: PCWSTR = w!("DeskPawOverlay");
 pub struct Inbox {
     /// 物理按键新按下的次数：左、右、中。
     pub mouse_event: bool,
+    pub zone: Option<cat_core::KeyZone>,
     pub clicks: [u32; 3],
     pub scroll: f64,
     pub toggles: u32,
@@ -35,6 +36,7 @@ pub struct Inbox {
 }
 
 thread_local! {
+    static RAW_KEYS: Cell<bool> = const { Cell::new(false) };
     pub static RESTART: Cell<u32> = const { Cell::new(0) };
     /// 再次打开程序时发来的消息，见 [`open_message`]。为 0 时不接受。
     pub static OPEN: Cell<u32> = const { Cell::new(0) };
@@ -142,7 +144,7 @@ impl Overlay {
         Ok(unsafe { SetWindowPos(self.hwnd, None, at.x, at.y, width as i32, height as i32, flags) }?)
     }
 
-    /// 在后台接收鼠标输入。只注册鼠标（用途页 1、用途 2），不注册键盘。
+    /// 在后台接收鼠标输入。键盘另由互动开关控制。
     pub fn listen(&self) -> Result<()> {
         let mouse = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK, hwndTarget: self.hwnd };
         Ok(unsafe { RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32) }?)
@@ -170,7 +172,7 @@ extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
             note(|i| i.studio = true);
             return LRESULT(OPENED);
         }
-        WM_INPUT => read_mouse(lparam),
+        WM_INPUT => read_input(lparam),
         WM_HOTKEY => note(|i| i.toggles += 1),
         WM_DISPLAYCHANGE => note(|i| i.display_changed = true),
         WM_SETTINGCHANGE | WM_THEMECHANGED => note(|i| i.settings_changed = true),
@@ -197,7 +199,7 @@ extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-fn read_mouse(lparam: LPARAM) {
+fn read_input(lparam: LPARAM) {
     let mut raw = RAWINPUT::default();
     let mut size = size_of::<RAWINPUT>() as u32;
     let read = unsafe {
@@ -209,7 +211,22 @@ fn read_mouse(lparam: LPARAM) {
             size_of::<RAWINPUTHEADER>() as u32,
         )
     };
-    if read == u32::MAX || read == 0 || raw.header.dwType != RIM_TYPEMOUSE.0 {
+    if read == u32::MAX || read < size_of::<RAWINPUTHEADER>() as u32 {
+        return;
+    }
+    if raw.header.dwType == RIM_TYPEKEYBOARD.0 && RAW_KEYS.get() {
+        let key = unsafe { raw.data.keyboard };
+        let flags = u32::from(key.Flags);
+        if flags & RI_KEY_BREAK == 0 {
+            if let Some(zone) =
+                super::super::zones::physical(key.MakeCode, flags & RI_KEY_E0 != 0, flags & RI_KEY_E1 != 0)
+            {
+                note(|i| i.zone = Some(zone));
+            }
+        }
+        return;
+    }
+    if raw.header.dwType != RIM_TYPEMOUSE.0 {
         return;
     }
     let buttons = unsafe { raw.data.mouse.Anonymous.Anonymous };
@@ -227,4 +244,124 @@ fn read_mouse(lparam: LPARAM) {
             i.scroll += f64::from(buttons.usButtonData as i16) / f64::from(WHEEL_DELTA);
         }
     });
+}
+
+#[derive(Default)]
+pub(super) enum Keyboard {
+    #[default]
+    Off,
+    Raw,
+    Fallback(Option<u32>),
+}
+
+impl Keyboard {
+    pub fn sync(&mut self, hwnd: HWND, enabled: bool) -> Result<()> {
+        if enabled == !matches!(self, Self::Off) {
+            return Ok(());
+        }
+        if enabled || matches!(self, Self::Raw) {
+            let device = RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: 6,
+                dwFlags: if enabled { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+                hwndTarget: if enabled { hwnd } else { HWND::default() },
+            };
+            let result = unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) };
+            if enabled && result.is_err() {
+                super::log("键盘互动注册失败，改用最后输入时间");
+                *self = Self::Fallback(None);
+                return Ok(());
+            }
+            result?;
+        }
+        RAW_KEYS.set(enabled);
+        note(|i| i.zone = None);
+        *self = if enabled { Self::Raw } else { Self::Off };
+        Ok(())
+    }
+}
+
+impl Drop for Keyboard {
+    fn drop(&mut self) {
+        let _ = self.sync(HWND::default(), false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Input::{GetRegisteredRawInputDevices, KeyboardAndMouse::*};
+
+    fn registered() -> bool {
+        let mut devices = [RAWINPUTDEVICE::default(); 16];
+        let mut n = devices.len() as u32;
+        let count = unsafe {
+            GetRegisteredRawInputDevices(Some(devices.as_mut_ptr()), &mut n, size_of::<RAWINPUTDEVICE>() as u32)
+        };
+        assert_ne!(count, u32::MAX);
+        devices[..count as usize].iter().any(|d| d.usUsagePage == 1 && d.usUsage == 6)
+    }
+
+    #[test]
+    fn keyboard_lifetime_and_desktop_input() {
+        let overlay = Overlay::new(Display::Layered, (64, 64)).unwrap();
+        overlay.listen().unwrap();
+        let mut keyboard = Keyboard::default();
+        for enabled in [false, true, false, true] {
+            keyboard.sync(overlay.hwnd, enabled).unwrap();
+            assert_eq!(registered(), enabled);
+            // 仅在 CI 专用桌面发送模拟输入，避免影响本地前台程序。
+            if std::env::var_os("GITHUB_ACTIONS").is_none() {
+                continue;
+            }
+            for (scan, zone) in [(0x10, 0), (0x26, 10), (0x39, 13)] {
+                let key = |flags| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT { wScan: scan, dwFlags: KEYEVENTF_SCANCODE | flags, ..Default::default() },
+                    },
+                };
+                let pair = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+                assert_eq!(unsafe { SendInput(&pair, size_of::<INPUT>() as i32) }, 2);
+                for _ in 0..50 {
+                    let mut msg = MSG::default();
+                    while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                        unsafe {
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    if INBOX.get().zone.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let actual: Option<cat_core::KeyZone> = INBOX.take().zone;
+                assert_eq!(actual, enabled.then_some(cat_core::KeyZone::ALL[zone]));
+                let all = cat_core::builtins();
+                let mut settings = cat_settings::Settings::default();
+                settings.keyboard_interact = enabled;
+                let mut scene = crate::scene::Scene::new(&all[0], 1, &settings);
+                let p = cat_core::math::p2(500., 500.);
+                scene.cat.jump(p);
+                for frame in 0..15 {
+                    let key_zone = actual.filter(|_| frame == 4 || frame == 12);
+                    scene.step(
+                        1. / 60.,
+                        &cat_core::MouseSample { p, typed: key_zone.is_some(), key_zone, ..Default::default() },
+                        crate::options::Options { display: Display::Layered, follow: 24., follow_dragging: 40. },
+                    );
+                }
+                if let Some(zone) = actual {
+                    let kb = scene.keyboard().unwrap();
+                    let i = usize::from(!zone.left());
+                    assert_eq!(kb.zones[i], zone);
+                    assert!([kb.left_press, kb.right_press][i] > 0.9);
+                } else {
+                    assert!(scene.keyboard().is_none());
+                }
+            }
+        }
+        drop(keyboard);
+        assert!(!registered());
+    }
 }
