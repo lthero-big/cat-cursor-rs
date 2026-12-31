@@ -143,7 +143,7 @@ pub fn paint(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, tab: usize
     }
     max
 }
-fn swatch(p: &mut Canvas, x: i32, y: i32, color: u32, on: bool) {
+pub(super) fn swatch(p: &mut Canvas, x: i32, y: i32, color: u32, on: bool) {
     if on {
         p.dot(x, y, 17, RED);
         p.dot(x, y, 15, WHITE)
@@ -154,10 +154,14 @@ fn swatch(p: &mut Canvas, x: i32, y: i32, color: u32, on: bool) {
 pub fn popup(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, a: Action, hsv: [f32; 3], text: (&str, bool)) {
     p.hit(0, 0, 960, 640, Cancel);
     match a {
-        Palette(slot, k) => {
+        Palette(..) | OutlinePalette => {
+            let title = match a {
+                Palette(slot, k) => format!("{} · {}", slot_name(slot), part(k)),
+                _ => "描边颜色".into(),
+            };
             p.panel(600, 214, 324, 250, false);
             p.hit(600, 214, 324, 250, a);
-            p.text(620, 239, &format!("{} · {}", slot_name(slot), part(k)), 16, INK, true);
+            p.text(620, 239, &title, 16, INK, true);
             let [x, y, w, h] = SHADE;
             p.gradient(x, y, w, h, false, &[(WHITE, 255), (from_hsv([hsv[0], 1., 1.]), 255)]);
             p.gradient(x, y, w, h, true, &[(0, 0), (0, 255)]);

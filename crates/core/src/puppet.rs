@@ -1,6 +1,6 @@
 use crate::{
     picture::{self, PictureFrame, PictureSpec},
-    quadruped::{Quadruped, RigFrame},
+    quadruped::{Quadruped, Rgb, RigFrame},
     Character, Look, Outfit, State, Wardrobe,
 };
 
@@ -43,6 +43,12 @@ impl Puppet {
                 problems
             }
             Puppet::Picture(..) => Vec::new(),
+        }
+    }
+    /// 调整描边粗细倍率（0..=2，1 为默认）与颜色（`None` 用角色自带颜色）。图片角色不支持，什么也不做。
+    pub fn set_outline(&mut self, width_scale: f32, color: Option<Rgb>) {
+        if let Puppet::Quadruped(q) = self {
+            q.set_outline(width_scale, color);
         }
     }
     /// 跳过过渡，直接摆成 `state` 的样子，用来出静态图。

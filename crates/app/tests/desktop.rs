@@ -716,15 +716,15 @@ fn resizes_smoothly(display: &str, own: &[[u8; 4]]) {
     let mut bad = Vec::new();
     for (i, now) in sizes.iter().enumerate() {
         let last = sizes[i.max(1) - 1];
-        // 深色像素约占高度平方的三成，随姿势变化
-        let (height, dark) = (now.height(), now.dark as f64 / f64::from(now.height().pow(2)));
+        // 深色像素约占高度平方的三成，随姿势变化；大小突变改按深色面积比开方判断，避免伸懒腰竖尾引起高度误报
+        let dark = now.dark as f64 / f64::from(now.height().pow(2));
         let what = if now.dark < 200 || dark < 0.18 {
             "小猫不完整"
         } else if dark > 0.6 {
             "有黑框或残影"
         } else if last.dark > 0 && (now.bottom - last.bottom).abs() > 5 {
             "脚底跳动"
-        } else if last.dark > 0 && !(0.8..1.25).contains(&(f64::from(height) / f64::from(last.height()))) {
+        } else if last.dark > 0 && !(0.8..1.25).contains(&(now.dark as f64 / last.dark as f64).sqrt()) {
             "大小突变"
         } else {
             continue;

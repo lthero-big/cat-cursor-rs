@@ -148,6 +148,8 @@ fn spring(a: &mut Pose, v: &mut Pose, goal: &Pose, rate: f32, front_speed: f32, 
 #[derive(Clone, Debug)]
 pub struct Quadruped {
     pub spec: QuadrupedSpec,
+    base_outline: Rgb,
+    base_outline_width: f32,
     pub pose: Pose,
     motion: Pose,
     raised: Option<(V3, V3)>,
@@ -157,14 +159,32 @@ pub struct Quadruped {
 
 impl Quadruped {
     pub fn new(spec: QuadrupedSpec) -> Self {
-        Quadruped { spec, raised: None, pose: REST, motion: Pose::default(), starts: 0, worn: Dressed::default() }
+        let base_outline = spec.outline;
+        let base_outline_width = spec.outline_width;
+        Quadruped {
+            spec,
+            base_outline,
+            base_outline_width,
+            raised: None,
+            pose: REST,
+            motion: Pose::default(),
+            starts: 0,
+            worn: Dressed::default(),
+        }
+    }
+    pub fn set_outline(&mut self, width_scale: f32, color: Option<Rgb>) {
+        self.spec.outline_width = self.base_outline_width * width_scale.clamp(0.0, 2.0);
+        self.spec.outline = color.unwrap_or(self.base_outline);
     }
     pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
         self.worn = Dressed::new(on);
     }
+    fn extra_outline(&self) -> f32 {
+        (self.spec.outline_width - self.base_outline_width).max(0.0)
+    }
     pub(crate) fn snap(&mut self, s: &State) {
         self.raised = None;
-        self.pose = target(s);
+        self.pose = target(s, self.extra_outline());
         bat(&mut self.pose, s);
         self.motion = Pose::default();
         self.starts = s.starts;
@@ -225,7 +245,7 @@ impl Body for Quadruped {
         } else {
             SPEED.fl.x
         };
-        let mut goal = target(s);
+        let mut goal = target(s, self.extra_outline());
         bat(&mut goal, s);
         spring(&mut self.pose, &mut self.motion, &goal, rate, front_speed, dt.min(0.05));
         let p = &mut self.pose;
@@ -268,7 +288,7 @@ fn foot(p: f32, amp: f32, lift: f32) -> V3 {
 }
 
 /// 这一刻想要的姿势。
-fn target(s: &State) -> Pose {
+fn target(s: &State, extra_outline: f32) -> Pose {
     let mut p = REST;
     let (t, time) = (s.t, s.time);
     let view_side = if cos(s.heading) <= 0.0 { 1.0 } else { -1.0 };
@@ -303,7 +323,7 @@ fn target(s: &State) -> Pose {
             p.head_pitch -= 0.68 * lean;
             p.mouth = bite * lean;
         }
-        Act::Play => super::play::pose(&mut p, s.toy, t),
+        Act::Play => super::play::pose(&mut p, s.toy, t, extra_outline),
         Act::Type => typing(&mut p, s),
         Act::Pounce => super::play::pounce(&mut p, t),
         Act::Swat => super::play::swat(&mut p, t),

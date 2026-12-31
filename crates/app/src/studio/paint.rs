@@ -344,8 +344,27 @@ impl Canvas {
         tab.draw_pixmap(0, 0, half.as_ref(), &paint, ts, None);
         Some([card, tab])
     }
-    fn render(&self, c: &Character, o: &Outfit, t: f32, heading: f32, scale: f32) -> Option<Pixmap> {
+    fn render(
+        &self,
+        c: &Character,
+        o: &Outfit,
+        t: f32,
+        heading: f32,
+        scale: f32,
+        outline: Option<(f32, Option<[f32; 3]>)>,
+    ) -> Option<Pixmap> {
         let state = cat_core::State::still(cat_core::Act::Idle, t, heading, 1.6);
+        let adjusted = outline.map(|(width, color)| {
+            let mut ch = c.clone();
+            if let Look::Quadruped(s) = &mut ch.look {
+                s.outline_width *= width.clamp(0.0, 2.0);
+                if let Some(rgb) = color {
+                    s.outline = rgb;
+                }
+            }
+            ch
+        });
+        let c = adjusted.as_ref().unwrap_or(c);
         let (img, _) = self.gpu.dressed(c, o, Wardrobe::builtin(), &state, scale).ok()?;
         let (w, h) = img.dimensions();
         let (mut l, mut r, mut u, mut b) = (w, 0, h, 0);
@@ -379,7 +398,7 @@ impl Canvas {
             if self.icons.len() > 100 {
                 self.icons.clear()
             }
-            if let Some(p) = self.render(c, o, 0.6, if w > 70 { -1.15 } else { -0.68 }, 1.35) {
+            if let Some(p) = self.render(c, o, 0.6, if w > 70 { -1.15 } else { -0.68 }, 1.35, None) {
                 self.icons.insert(key.clone(), p);
             }
         }
@@ -389,11 +408,18 @@ impl Canvas {
         }
     }
     /// 画出预览里的角色。平时只返回这一小块和它的位置，`full` 时返回整个窗口。
-    pub fn animate(&mut self, c: &Character, o: &Outfit, time: f32, full: bool) -> (i32, i32, &Pixmap) {
+    pub fn animate(
+        &mut self,
+        c: &Character,
+        o: &Outfit,
+        outline: (f32, Option<[f32; 3]>),
+        time: f32,
+        full: bool,
+    ) -> (i32, i32, &Pixmap) {
         let [x, y] = [STAGE[0], STAGE[1]].map(|v| (v * self.scale).round() as i32);
         let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
         self.stage.draw_pixmap(-x, -y, self.base.as_ref(), &copy, Transform::identity(), None);
-        if let Some(p) = self.render(c, o, time, -0.69, self.scale.max(1.25)) {
+        if let Some(p) = self.render(c, o, time, -0.69, self.scale.max(1.25), Some(outline)) {
             let at = [168. * self.scale - x as f32, 310. * self.scale - y as f32];
             blit(&mut self.stage, &p, at, [STAGE[2] * self.scale, STAGE[3] * self.scale])
         }
