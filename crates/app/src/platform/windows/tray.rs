@@ -12,7 +12,11 @@ pub const ENABLE: usize = 1;
 pub const AUDIO: usize = 2;
 pub const BALL: usize = 3;
 pub const EXIT: usize = 4;
-pub const KEYBOARD: usize = 5;
+pub const FOLLOW: usize = 5;
+pub const RANDOM: usize = 6;
+pub const RESET: usize = 7;
+pub const FEED: usize = 8;
+pub const KEYBOARD: usize = 9;
 pub const FIRST: usize = 10;
 
 pub struct Tray {
@@ -63,13 +67,14 @@ impl Tray {
         }
         Ok(())
     }
-    pub fn menu(&self, at: POINT, settings: &Settings, all: &[Character], ball: bool) -> Result<usize> {
+    pub fn menu(&self, at: POINT, settings: &Settings, all: &[Character], ball: bool, feeding: bool) -> Result<usize> {
         let item = |menu: HMENU, id: usize, label: &str, on: bool| unsafe {
             AppendMenuW(menu, if on { MF_CHECKED } else { MF_STRING }, id, &HSTRING::from(label))
         };
         unsafe {
             let root = Menu(CreatePopupMenu()?);
             item(root.0, ENABLE, "启用小猫光标", settings.enabled)?;
+            item(root.0, FOLLOW, "跟随光标", settings.follow_cursor)?;
             let sub = Menu(CreatePopupMenu()?);
             for (i, c) in all.iter().enumerate() {
                 let label = match c.id.as_str() {
@@ -91,7 +96,13 @@ impl Tray {
                 item(sub.0, FIRST + i, label, c.id == settings.selected)?;
             }
             AppendMenuW(root.0, MF_POPUP, sub.0 .0 as usize, w!("切换角色"))?;
-            std::mem::forget(sub); // 父菜单负责释放子菜单
+            std::mem::forget(sub);
+            let can_dress =
+                all.iter().any(|c| c.id == settings.selected && matches!(c.look, cat_core::Look::Quadruped(_)));
+            let dress = if can_dress { MF_STRING } else { MF_GRAYED };
+            AppendMenuW(root.0, dress, RANDOM, w!("随机换装"))?;
+            AppendMenuW(root.0, dress, RESET, w!("脱下全部"))?;
+            AppendMenuW(root.0, if settings.enabled && !feeding { MF_STRING } else { MF_GRAYED }, FEED, w!("喂食"))?;
             AppendMenuW(
                 root.0,
                 if settings.enabled { MF_STRING } else { MF_GRAYED },

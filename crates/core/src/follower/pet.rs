@@ -19,21 +19,40 @@ impl Follower {
         self.home
     }
 
+    /// 换显示器时保持桌面上的物理位置，包括拖动起点和未吃完的食物。
+    pub fn rescale_desktop(&mut self, ratio: f64) {
+        let scale = |p: P2| p2(p.x * ratio, p.y * ratio);
+        self.jump(scale(self.pos));
+        self.home = self.home.map(scale);
+        self.grab = self.grab.map(|(start, origin)| (scale(start), scale(origin)));
+        if let Some(food) = &mut self.food {
+            food.pos = scale(food.pos);
+        }
+    }
+
+    pub fn grabbed(&self) -> bool {
+        self.grab.is_some()
+    }
+
     /// 切换到桌宠时传当前 pos 或从设置恢复的坐标。切回跟随传 None。
     pub fn set_home(&mut self, home: Option<P2>) {
         if self.state.act == Act::Eat {
             self.food = None;
         }
         self.cue = None;
+        let returning = self.home.is_some() && home.is_none();
         self.home = home;
-        self.chase_speed = 0.0;
+        self.chase_speed = if returning { 600.0 } else { 0.0 };
+        if returning {
+            self.chase_until = self.clock + 1.0;
+        }
         if let Some(p) = home {
             self.pos = p;
             self.shrink = 1.0;
         }
         self.grab = None;
         self.last = None;
-        self.trail = None;
+        self.trail = returning.then_some(self.pos);
         self.down_at = None;
         self.dragging = false;
         self.velocity = 0.0;

@@ -1,9 +1,6 @@
 use super::{present::Picture, scale_at, Overlay, Result};
 use cat_effects::{WorkArea, Yarn, YarnInput};
-use windows::Win32::{
-    Foundation::POINT,
-    Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
-};
+use windows::Win32::Foundation::POINT;
 
 pub struct Ball {
     pub yarn: Yarn,
@@ -25,11 +22,7 @@ impl Ball {
         let (x, y) = self.yarn.position();
         let center = if self.yarn.is_grabbed() { at } else { POINT { x: x.round() as i32, y: y.round() as i32 } };
         let scale = scale_at(center);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        unsafe {
-            GetMonitorInfoW(MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST), &mut info).ok()?;
-        }
-        let r = info.rcWork;
+        let r = super::desktop::work_area(center)?;
         let work_area = WorkArea::new(r.left.into(), r.top.into(), r.right.into(), r.bottom.into());
         self.yarn.step(&YarnInput {
             cursor_x: at.x.into(),
