@@ -205,15 +205,7 @@ impl State {
 
     /// 无区域信息时沿用交替节奏。
     pub fn tap_key(&mut self, left: bool) {
-        let i = usize::from(!left);
-        self.zone_age[i] = None;
-        self.key_zones[i] = crate::KeyZone::REST[i];
-        if left {
-            self.key_left_press = 1.0;
-        } else {
-            self.key_right_press = 1.0;
-        }
-        self.key_taps = self.key_taps.wrapping_add(1);
+        self.tap_zone(crate::KeyZone::REST[usize::from(!left)]);
     }
 
     fn spin_return(&self, dt: f32) -> f32 {
@@ -222,7 +214,8 @@ impl State {
 
     /// 打断呼噜后，回正和转身共用原来的转速上限。
     pub(crate) fn turn_limit(&self, dt: f32) -> f32 {
-        15.0 * dt - self.spin_return(dt).abs()
+        // 伸爪时转身会放大爪尖位移，随键盘收起恢复常速。
+        ((15. - 9. * self.key_show.sqrt()) * dt - self.spin_return(dt).abs()).max(0.)
     }
 
     pub fn step(&mut self, dt: f32, rng: &mut Rng) {

@@ -194,13 +194,17 @@ fn single_shortcut_ignored_two_inputs_start_and_alternate_paws() {
     f.step(DT, &MouseSample { typed: true, ..still }, &mut body);
     assert_ne!(f.state.act, Act::Type);
 
-    // 1 秒内第二次输入：立刻进入 Act::Type 并落左爪
+    // 1 秒内第二次输入：立刻进入 Act::Type，左爪在约 45 ms 后压到底
     for _ in 0..10 {
         f.step(DT, &still, &mut body);
     }
     f.step(DT, &MouseSample { typed: true, ..still }, &mut body);
     assert_eq!(f.state.act, Act::Type);
     assert_eq!(f.state.key_taps, 1);
+    assert!((0.0..0.4).contains(&f.state.key_left_press));
+    for _ in 0..2 {
+        f.step(DT, &still, &mut body);
+    }
     assert!(f.state.key_left_press > 0.7);
     assert!(f.state.key_right_press < 0.1);
 
@@ -211,6 +215,10 @@ fn single_shortcut_ignored_two_inputs_start_and_alternate_paws() {
     f.step(DT, &MouseSample { typed: true, ..still }, &mut body);
     assert_eq!(f.state.act, Act::Type);
     assert_eq!(f.state.key_taps, 2);
+    assert!((0.0..0.4).contains(&f.state.key_right_press));
+    for _ in 0..2 {
+        f.step(DT, &still, &mut body);
+    }
     assert!(f.state.key_right_press > 0.7);
     assert!(f.state.key_right_press > f.state.key_left_press);
 
