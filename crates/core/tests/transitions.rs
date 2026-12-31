@@ -216,3 +216,50 @@ fn first_frame_between_all_actions() {
         }
     }
 }
+
+#[test]
+fn typing_transitions_are_smooth() {
+    let at = |x: f64, y: f64| MouseSample { p: p2(x, y), ..Default::default() };
+    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+        // 1. 跟随模式：闲置玩具 -> 打字 -> 变速连打 -> 停手收起 -> 再打字 -> 鼠标移动/点击/滚轮打断
+        let mut cat = Follower::new(c.anchor, 7);
+        cat.size = 0.72;
+        cat.toy = Plaything::Yarn;
+        cat.keyboard_interact = true;
+        let mut body = Puppet::new(c);
+        cat.jump(p2(500., 500.));
+        body.snap(&cat.state);
+        for n in 0..1600 {
+            let input = match n {
+                0..900 => at(500., 500.),                                                    // 进入 Play
+                900..1020 => MouseSample { typed: n % 12 == 0, ..at(500., 500.) },           // 慢速打字打断玩具
+                1020..1120 => MouseSample { typed: n % 2 == 0, ..at(500., 500.) },           // 高速连打
+                1120..1260 => at(500., 500.),                                                // 停手自然收起
+                1260..1340 => MouseSample { typed: n % 5 == 0, ..at(500., 500.) },           // 再次进入打字
+                1340..1390 => at(820., 680.),                                                // 突然大范围移动打断
+                1390..1460 => MouseSample { typed: n % 4 == 0, ..at(820., 680.) },           // 停稳后再打字
+                1460 => MouseSample { left: true, left_clicks: 1, ..at(820., 680.) },        // 点击打断
+                1461..1520 => MouseSample { typed: n % 5 == 0, ..at(820., 680.) },           // 再进入打字
+                1520..1550 => MouseSample { scroll: 5.0, ..at(820., 680.) },                 // 滚轮打断
+                _ => at(820., 680.),
+            };
+            check(&mut cat, &mut body, input, &format!("typing-follow-{}", c.id), n);
+        }
+
+        // 2. 睡眠唤醒后进入打字，以及桌面宠物模式原地打字与投喂打断
+        let mut cat = Follower::new(c.anchor, 9);
+        cat.size = 0.72;
+        cat.keyboard_interact = true;
+        cat.set_home(Some(p2(400., 400.)));
+        let mut body = Puppet::new(c);
+        body.snap(&cat.state);
+        for n in 0..2700 {
+            check(&mut cat, &mut body, at(900., 900.), &format!("typing-sleep-{}", c.id), n);
+        }
+        assert_eq!(cat.state.act, Act::Sleep);
+        for n in 0..240 {
+            let input = MouseSample { typed: n < 120 && n % 6 == 0, ..at(900., 900.) };
+            check(&mut cat, &mut body, input, &format!("typing-wake-desktop-{}", c.id), n);
+        }
+    }
+}

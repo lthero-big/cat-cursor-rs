@@ -176,6 +176,7 @@ impl Quadruped {
             (Act::Run, Act::Idle | Act::Walk) | (Act::Roll, _) => -2.6,
             (_, Act::Run) => -1.6,
             (_, Act::Sit | Act::Sleep) => -1.4,
+            (_, Act::Type) => -1.0,
             (_, Act::Meow | Act::Purr) => 1.8,
             (_, Act::BothPaws) => 2.4,
             (_, Act::Stretch | Act::Wake) => 1.0,
@@ -196,6 +197,7 @@ impl Body for Quadruped {
             Act::Walk | Act::Run | Act::Drag | Act::Roll => 34.0,
             Act::Sleep | Act::Sit | Act::Loading => 11.0,
             Act::Play => 24.0,
+            Act::Type => 26.0,
             Act::Fall if s.t >= 0.8 => 14.0,
             _ => 19.0,
         };
@@ -276,6 +278,7 @@ fn target(s: &State) -> Pose {
             p.mouth = bite * lean;
         }
         Act::Play => super::play::pose(&mut p, s.toy, t),
+        Act::Type => typing(&mut p, s),
         Act::Loading => {
             sit(&mut p, time);
             p.head_roll = sin(time * 2.6) * 0.2;
@@ -416,6 +419,10 @@ fn target(s: &State) -> Pose {
             p.tail_side *= view_side;
             p.tail_side_curl *= view_side;
         }
+        Act::Type => {
+            p.tail_side *= view_side;
+            p.tail_side_curl *= view_side;
+        }
         Act::Idle => p.head_yaw = look.clamp(-0.25, 0.25),
         _ => {}
     }
@@ -435,7 +442,7 @@ fn target(s: &State) -> Pose {
         p.head.y += bend * 3.0;
         p.hip.y -= bend * 2.0;
     }
-    if matches!(s.act, Act::Idle | Act::Sit | Act::Walk | Act::Loading | Act::Play) {
+    if matches!(s.act, Act::Idle | Act::Sit | Act::Walk | Act::Loading | Act::Play | Act::Type) {
         if s.blinking() {
             p.eye_open = 0.0;
         }
@@ -532,4 +539,30 @@ fn bow(p: &mut Pose) {
     p.fr = v3(35.0, -6.0, 5.0);
     p.tail_up = 1.2;
     p.tail_curl = 0.1;
+}
+
+/// 坐下微微前倾，两只前爪在身前小键盘上交替踩踏（猫踩奶节奏）。
+fn typing(p: &mut Pose, s: &State) {
+    sit(p, s.time);
+    let lp = s.key_left_press.clamp(0.0, 1.0);
+    let rp = s.key_right_press.clamp(0.0, 1.0);
+    let tempo = s.key_tempo.clamp(0.0, 1.0);
+    let energy = lp.max(rp);
+    let bob = sin(s.time * (2.4 + 3.0 * tempo)) * 0.45;
+    p.hip = v3(-10.0, 0.0, 17.0);
+    p.chest = v3(7.5 + energy * 1.4, 0.0, 35.5 - energy * 1.3 + bob);
+    p.head = v3(14.0 + energy * 1.5, (lp - rp) * 1.2, 58.5 - energy * 1.4 + bob * 1.2);
+    p.head_pitch = -0.15 - energy * 0.06;
+    p.head_yaw = (lp - rp) * 0.10;
+    p.head_roll = (lp - rp) * 0.07;
+    p.squash = -0.04 * energy;
+    let fl_up = v3(27.5, 10.5, 17.5 + 2.5 * rp);
+    let fl_down = v3(35.0, 9.5, 7.0);
+    let fr_up = v3(27.5, -10.5, 17.5 + 2.5 * lp);
+    let fr_down = v3(35.0, -9.5, 7.0);
+    p.fl = V3::mix(fl_up, fl_down, lp);
+    p.fr = V3::mix(fr_up, fr_down, rp);
+    p.hl = v3(3.0, 11.5, 5.0);
+    p.hr = v3(3.0, -11.5, 5.0);
+    p.tail_side = 0.85 + sin(s.time * (2.2 + 3.6 * tempo)) * (0.12 + 0.14 * tempo);
 }

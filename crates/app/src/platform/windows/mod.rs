@@ -232,6 +232,10 @@ fn follow_mouse(options: Options, quit: &Handle, replace_pointer: bool) -> Resul
                 return Ok(());
             }
             tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
+            tray::KEYBOARD => {
+                store.update(|s| s.keyboard_interact = !s.keyboard_interact)?;
+                scene.cat.keyboard_interact = store.settings().keyboard_interact;
+            }
             tray::BALL if ball.yarn.is_present() => ball.hide(),
             tray::BALL => {
                 ball.yarn.toss_seeded(at.x.into(), at.y.into(), dot_scale, seed ^ scene.cat.state.time.to_bits() as u64)

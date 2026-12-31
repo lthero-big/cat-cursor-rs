@@ -239,3 +239,25 @@ fn desktop_mode_survives_restart() -> io::Result<()> {
     assert_eq!(reopened.settings().pet_position, Some([-320.5, 250.0]));
     Ok(())
 }
+
+#[test]
+fn keyboard_interact_defaults_off_and_persists() -> io::Result<()> {
+    // 旧设置文件缺少该字段时必须默认关闭
+    let old: Settings = serde_json::from_str(r#"{"selected":"bunny","size":84}"#)?;
+    assert!(!old.keyboard_interact);
+    assert_eq!(old.selected, "bunny");
+
+    let dir = tempdir()?;
+    fs::write(dir.path().join("settings.json"), r#"{"selected":"fox"}"#)?;
+    {
+        let mut store = Store::open(&dir)?;
+        assert!(!store.settings().keyboard_interact);
+        store.update(|s| s.keyboard_interact = true)?;
+        store.flush()?;
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
+    assert_eq!(saved["keyboardInteract"], json!(true));
+    let reopened = Store::open(&dir)?;
+    assert!(reopened.settings().keyboard_interact);
+    Ok(())
+}
