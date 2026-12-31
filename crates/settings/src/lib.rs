@@ -69,6 +69,9 @@ impl<'de> Deserialize<'de> for Plaything {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    pub follow_cursor: bool,
+    /// Desktop ground point in core coordinates (y up).
+    pub pet_position: Option<[f64; 2]>,
     pub selected: String,
     pub enabled: bool,
     pub size: f64,
@@ -88,6 +91,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            follow_cursor: true,
+            pet_position: None,
             selected: "midnight".into(),
             enabled: true,
             size: 72.,

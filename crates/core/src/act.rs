@@ -23,10 +23,12 @@ pub enum Act {
     Roll,
     /// 闲置时自己拿出玩具玩。
     Play,
+    Lift,
+    Eat,
 }
 
 impl Act {
-    pub const ALL: [Act; 17] = [
+    pub const ALL: [Act; 19] = [
         Act::Idle,
         Act::Walk,
         Act::Run,
@@ -44,6 +46,8 @@ impl Act {
         Act::Meow,
         Act::Roll,
         Act::Play,
+        Act::Lift,
+        Act::Eat,
     ];
 
     /// 播放一次的秒数；`None` 表示情况持续多久就做多久。
@@ -55,6 +59,7 @@ impl Act {
             Act::Purr => Some(2.0),
             Act::Stretch => Some(1.3),
             Act::Wake => Some(0.9),
+            Act::Eat => Some(1.6),
             Act::Meow => Some(1.1),
             _ => None,
         }
