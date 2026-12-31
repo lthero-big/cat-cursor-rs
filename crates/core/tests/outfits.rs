@@ -34,7 +34,7 @@ fn fullest() -> Outfit {
 #[test]
 fn every_planned_garment_is_there() {
     let count = Slot::ALL.map(|s| Wardrobe::builtin().in_slot(s).count());
-    assert_eq!(count, [4, 3, 3, 3, 2, 3]);
+    assert_eq!(count, [4, 3, 2, 3, 3, 2, 3]);
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn unknown_or_misplaced_items_are_reported_and_skipped() {
 #[test]
 fn errors_name_the_file_and_field() {
     let cases: [(String, &str); 14] = [
-        (broken(|v| v["slot"] = json!("tail")), "slot 应为以下之一：head、eyes、neck、body、back、feet"),
+        (broken(|v| v["slot"] = json!("tail")), "slot 应为以下之一：head、eyes、ears、neck、body、back、feet"),
         (broken(|v| v["colors"] = json!([])), "colors 应为 1 到 2 个颜色"),
         (broken(|v| v["colors"][1] = json!("red")), "colors[1] 应为六位颜色"),
         (broken(|v| v["colors"] = json!(["D8392F"])), "shapes[0].color 用了辅色"),
@@ -204,7 +204,7 @@ fn errors_name_the_file_and_field() {
         (broken(|v| v["shapes"][1]["from"] = json!([1, 2])), "shapes[1].from 应为 3 个数字"),
         (broken(|v| v["shapes"][1]["from"][2] = json!("up")), "shapes[1].from[2] 应为 -60 到 60"),
         (broken(|v| v["shapes"][0]["type"] = json!("cube")), "shapes[0].type 应为以下之一：capsule、ring、paint"),
-        (broken(|v| v["shapes"][0]["mirror"] = json!(true)), "最多 16 个"),
+        (broken(|v| v["shapes"][0]["mirror"] = json!(true)), "最多 15 个"),
         (broken(|v| v["shapes"][0]["colour"] = json!(1)), "shapes[0].colour 是不认识的字段"),
         (
             broken(|v| v["shapes"][0] = json!({"type": "paint", "on": "torso", "from": 0, "to": 1, "color": 1})),
@@ -258,4 +258,64 @@ fn a_new_garment_only_needs_a_file() {
     let mut o = Outfit::default();
     o.set(Slot::Head, Some(Worn::new("party-hat")));
     assert!(Puppet::new(&animals()[0]).wear(&o, &w).is_empty());
+}
+
+#[test]
+fn old_outfit_without_ears_loads_as_unworn() {
+    let legacy = json!({
+        "schema_version": 1,
+        "head": { "item": "cap", "colors": ["3E8EDE", "2F4B8F"] },
+        "eyes": { "item": "sunglasses" },
+        "neck": { "item": "collar" },
+        "body": { "item": "sweater" },
+        "back": { "item": "cape" },
+        "feet": { "item": "sneakers" }
+    });
+    let o = Outfit::parse("legacy.json", legacy.to_string().as_bytes()).unwrap();
+    assert_eq!(o.get(Slot::Ears), None);
+    assert_eq!(o.get(Slot::Head).map(|w| w.item.as_str()), Some("cap"));
+    assert_eq!(o.get(Slot::Feet).map(|w| w.item.as_str()), Some("sneakers"));
+    assert!(Puppet::new(&animals()[0]).wear(&o, Wardrobe::builtin()).is_empty());
+}
+
+#[test]
+fn earphones_support_independent_primary_and_secondary_colors() {
+    let c = &animals()[0];
+    let s = State::still(Act::Idle, 0.6, -1.9, 1.6);
+    for id in ["headphones", "earbuds"] {
+        let g = Wardrobe::builtin().get(id).unwrap();
+        assert_eq!(g.slot, Slot::Ears);
+        assert_eq!(g.colors.len(), 2, "{id} 应同时具备主色和辅色");
+
+        let mut base = Outfit::default();
+        base.set(Slot::Ears, Some(Worn::new(id)));
+        let f_base = frame(c, &base, &s);
+
+        let mut p_only = Outfit::default();
+        p_only.set(Slot::Ears, Some(Worn { item: id.into(), colors: vec![[0.8, 0.2, 0.4], g.colors[1]] }));
+        let f_p = frame(c, &p_only, &s);
+
+        let mut s_only = Outfit::default();
+        s_only.set(Slot::Ears, Some(Worn { item: id.into(), colors: vec![g.colors[0], [0.2, 0.8, 0.4]] }));
+        let f_s = frame(c, &s_only, &s);
+
+        let changed_p = f_base.prims.iter().zip(&f_p.prims).filter(|(a, b)| a.color != b.color).count();
+        let changed_s = f_base.prims.iter().zip(&f_s.prims).filter(|(a, b)| a.color != b.color).count();
+        assert!(changed_p > 0, "{id} 修改主色没有生效");
+        assert!(changed_s > 0, "{id} 修改辅色没有生效");
+
+        // 存档往返
+        let back = Outfit::parse("x", p_only.to_json().to_string().as_bytes()).unwrap();
+        assert_eq!(back, p_only);
+    }
+}
+
+#[test]
+fn random_ears_rate_is_modest() {
+    let w = Wardrobe::builtin();
+    let total = 400u64;
+    let all: Vec<_> = (0..total).map(|s| Outfit::random(w, s)).collect();
+    let ears_count = all.iter().filter(|o| o.get(Slot::Ears).is_some()).count();
+    let head_count = all.iter().filter(|o| o.get(Slot::Head).is_some()).count();
+    assert!(ears_count > 0 && ears_count < head_count, "耳机出现 {ears_count}/{total}，头部出现 {head_count}/{total}");
 }

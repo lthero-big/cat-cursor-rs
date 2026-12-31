@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "earbuds",
+  "name": "入耳式耳机",
+  "slot": "ears",
+  "colors": ["DDE5F0", "3584D6"],
+  "shapes": [
+    { "type": "capsule", "from": [6, 15.4, -0.3], "to": [6, 17.8, -0.3], "radii": [2.7, 2.8], "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [6.1, 18, -0.1], "to": [6.4, 19.9, -0.7], "radii": [3, 2.7], "blend": 0.6, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [6.4, 19.5, -1.2], "to": [7.9, 20.1, -7.4], "radii": [1.7, 1.4], "blend": 0.5, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [7.9, 20.1, -7.4], "to": [8.1, 20.2, -8.6], "radii": [1.45, 1.4], "mirror": true, "color": 2 }
+  ]
+}

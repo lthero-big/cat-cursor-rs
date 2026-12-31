@@ -183,7 +183,7 @@ fn colours_do_not_leak_between_slots() {
     let s = State::still(Act::Walk, 0.3, -2.3, 1.6);
     let picture = |paint: Option<Slot>| {
         let mut o = Outfit::default();
-        for (slot, item) in Slot::ALL.into_iter().zip(["cap", "sunglasses", "scarf", "sweater", "cape", "sneakers"]) {
+        for (slot, item) in Slot::ALL.into_iter().zip(["cap", "sunglasses", "headphones", "scarf", "sweater", "cape", "sneakers"]) {
             let c = if paint == Some(slot) { [1.0, 0.0, 1.0] } else { [0.5; 3] };
             o.set(slot, Some(Worn { item: item.into(), colors: vec![c, c] }));
         }
