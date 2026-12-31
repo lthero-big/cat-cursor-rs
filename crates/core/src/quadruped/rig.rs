@@ -364,12 +364,12 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     let line = coat.fur.map(|x| if lum < 0.25 { x + (1.0 - x) * 0.26 } else { x * 0.72 });
     let nose = spec.nose.as_ref();
     let spinner = if state.act == Act::Loading { frac(time * 1.1) } else { -1.0 };
-    // 屁股上的小「x」：跟躯干一起走；坐下时限制向下俯仰避免埋进地面，短圆尾角色按尾球相对臀部的比例略微下移。
-    let puff_drop = match spec.tail {
-        Tail::Long { .. } => 0.0,
-        Tail::Puff { size, .. } => 0.70 * (7.0 * size / hip_r).min(0.55),
+    // 屁股上的小「x」：跟躯干一起走；长尾角色放在尾根与下腹花纹之间（蓬尾按蓬松度略下移），坐姿温和下移避免埋地，短圆尾按尾球相对臀部比例下移。
+    let tail_drop = match spec.tail {
+        Tail::Long { fluff, .. } => 0.08 * (fluff - 1.0).max(0.0),
+        Tail::Puff { size, .. } => 0.90 * (7.0 * size / hip_r).min(0.55),
     };
-    let butt_z = ((-axis.z * 0.25).clamp(-0.08, 0.08) - 0.18 - puff_drop).clamp(-0.60, 0.10);
+    let butt_z = ((-axis.z * 0.25).clamp(-0.15, 0.0) - 0.06 - tail_drop).clamp(-0.56, 0.0);
     let butt_x = -(1.0 - butt_z * butt_z).max(0.01).sqrt();
     let butt_local = v3(butt_x, 0.0, butt_z).unit();
     let butt_arm = (3.1 / hip_r).clamp(0.15, 0.24);

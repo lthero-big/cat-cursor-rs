@@ -177,8 +177,11 @@ impl Quadruped {
     pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
         self.worn = Dressed::new(on);
     }
+    fn extra_outline(&self) -> f32 {
+        (self.spec.outline_width - self.base_outline_width).max(0.0)
+    }
     pub(crate) fn snap(&mut self, s: &State) {
-        self.pose = target(s);
+        self.pose = target(s, self.extra_outline());
         bat(&mut self.pose, s);
         self.motion = Pose::default();
         self.starts = s.starts;
@@ -220,7 +223,7 @@ impl Body for Quadruped {
             Act::Fall if s.t >= 0.8 => 14.0,
             _ => 19.0,
         };
-        let mut goal = target(s);
+        let mut goal = target(s, self.extra_outline());
         bat(&mut goal, s);
         spring(&mut self.pose, &mut self.motion, &goal, rate, dt.min(0.05));
         let p = &mut self.pose;
@@ -262,7 +265,7 @@ fn foot(p: f32, amp: f32, lift: f32) -> V3 {
 }
 
 /// 这一刻想要的姿势。
-fn target(s: &State) -> Pose {
+fn target(s: &State, extra_outline: f32) -> Pose {
     let mut p = REST;
     let (t, time) = (s.t, s.time);
     let view_side = if cos(s.heading) <= 0.0 { 1.0 } else { -1.0 };
@@ -297,7 +300,7 @@ fn target(s: &State) -> Pose {
             p.head_pitch -= 0.68 * lean;
             p.mouth = bite * lean;
         }
-        Act::Play => super::play::pose(&mut p, s.toy, t),
+        Act::Play => super::play::pose(&mut p, s.toy, t, extra_outline),
         Act::Type => typing(&mut p, s),
         Act::Pounce => super::play::pounce(&mut p, t),
         Act::Swat => super::play::swat(&mut p, t),

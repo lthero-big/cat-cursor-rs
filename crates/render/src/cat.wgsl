@@ -247,12 +247,13 @@ fn shade(at: vec2f) -> vec4f {
                     let bl = normalize(cross(body.up.xyz, bf));
                     let bu = cross(bf, bl);
                     let q = abs(vec2f(dot(bv, bl) + dot(bv, bu), dot(bv, bl) - dot(bv, bu))) * 0.70710678;
-                    let arm = u.butt.w;
-                    let thick = max(arm * 0.21, 0.55 / (s * body.a.w));
+                    let arm = max(u.butt.w, 3.6 / (s * body.a.w));
+                    let thick = max(arm * 0.17, 0.48 / (s * body.a.w));
                     let dx = min(length(vec2f(max(q.x - arm, 0.0), q.y)), length(vec2f(q.x, max(q.y - arm, 0.0)))) - thick;
                     let lum = dot(col, vec3f(0.3, 0.59, 0.11));
-                    let mark = select(col * 0.58, col + (vec3f(1.0) - col) * 0.34, lum < 0.25);
-                    col = mix(col, mark, cover(dx, aa / body.a.w) * ramp(0.45, 0.65, bz));
+                    let dark = mix(0.55, 0.36, ramp(0.65, 0.92, lum));
+                    let mark = select(col * dark, col + (vec3f(1.0) - col) * 0.34, lum < 0.25);
+                    col = mix(col, mark, cover(dx, 0.8 / (s * body.a.w)) * ramp(0.45, 0.65, bz));
                 }
             }
         }
