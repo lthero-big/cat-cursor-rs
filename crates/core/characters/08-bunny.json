@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "bunny",
+  "name": "Bunny",
+  "word": "SQUEAK!",
+  "accent": "F08CA0",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1, "head": 1 },
+  "coat": { "pattern": "solid", "fur": "FFF9F3", "fur2": "F3DCD3" },
+  "eyes": { "color": "3A2B2B", "pupil": "241919", "pupil_size": 0.9, "size": 1 },
+  "ears": { "shape": "long", "size": 1, "inner": "F6B8BE" },
+  "nose": { "reach": 0.97, "drop": 0.26, "width": 0.085, "height": 0.06, "color": "ED808C" },
+  "tail": { "shape": "puff", "size": 1, "white": true },
+  "outline": { "color": "D9C6BF", "width": 1 }
+}

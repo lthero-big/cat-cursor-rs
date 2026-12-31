@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "marmalade",
+  "name": "Marmalade",
+  "word": "MEOW!",
+  "accent": "E5B437",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1, "head": 1 },
+  "coat": { "pattern": "tabby", "fur": "F08C2E", "fur2": "B9531A" },
+  "eyes": { "color": "FFFFFF", "pupil": "1A1210", "pupil_size": 0.84, "size": 1 },
+  "ears": { "shape": "pointed", "size": 1, "inner": "F6B07A" },
+  "tail": { "shape": "long", "length": 1, "fluff": 1 },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "siamese",
+  "name": "Siamese",
+  "word": "MEOW!",
+  "accent": "E5B437",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1, "head": 1 },
+  "coat": { "pattern": "points", "fur": "EFE2CC", "fur2": "4A382F" },
+  "eyes": { "color": "6FB6E8", "pupil": "14202B", "pupil_size": 0.62, "size": 1 },
+  "ears": { "shape": "pointed", "size": 1, "inner": "6B5145" },
+  "tail": { "shape": "long", "length": 1, "fluff": 1 },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

@@ -1,0 +1,512 @@
+use super::{rig, Eyes, QuadrupedSpec, RigFrame};
+use crate::{math::*, Act, Body, State};
+use bytemuck::{Pod, Zeroable};
+
+/// 各关节的位置：x 向前，y 向左，z 向上。全是 f32，弹簧可以逐个数处理。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Pose {
+    pub hip: V3,
+    pub chest: V3,
+    pub head: V3,
+    pub fl: V3,
+    pub fr: V3,
+    pub hl: V3,
+    pub hr: V3,
+    pub tail_base: V3,
+    pub head_yaw: f32,
+    pub head_pitch: f32,
+    pub head_roll: f32,
+    pub ear_back: f32,
+    pub tail_up: f32,
+    pub tail_curl: f32,
+    pub tail_side: f32,
+    pub tail_side_curl: f32,
+    pub roll_x: f32,
+    pub roll_y: f32,
+    pub lift: f32,
+    pub hip_r: f32,
+    pub chest_r: f32,
+    pub eye_open: f32,
+    pub mouth: f32,
+    pub tuck: f32,
+    pub squash: f32,
+    pub tail_wave: f32,
+}
+const JOINTS: usize = size_of::<Pose>() / 4;
+
+const fn all(x: f32) -> V3 {
+    v3(x, x, x)
+}
+
+const REST: Pose = Pose {
+    hip: v3(-17.0, 0.0, 33.0),
+    chest: v3(11.0, 0.0, 34.0),
+    head: v3(23.0, 0.0, 58.0),
+    fl: v3(13.0, 7.0, 5.0),
+    fr: v3(13.0, -7.0, 5.0),
+    hl: v3(-20.0, 7.5, 5.0),
+    hr: v3(-20.0, -7.5, 5.0),
+    tail_base: v3(-11.0, 0.0, 7.0),
+    head_yaw: 0.0,
+    head_pitch: 0.24,
+    head_roll: 0.0,
+    ear_back: 0.0,
+    tail_up: 0.98,
+    tail_curl: 0.135,
+    tail_side: 0.0,
+    tail_side_curl: 0.0,
+    roll_x: 0.0,
+    roll_y: 0.0,
+    lift: 0.0,
+    hip_r: 14.5,
+    chest_r: 13.5,
+    eye_open: 1.0,
+    mouth: 0.0,
+    tuck: 0.0,
+    squash: 0.0,
+    tail_wave: 0.1,
+};
+/// 每个关节追上目标有多快。
+const SPEED: Pose = Pose {
+    hip: all(1.0),
+    chest: all(1.0),
+    head: all(0.82),
+    fl: all(1.5),
+    fr: all(1.5),
+    hl: all(1.5),
+    hr: all(1.5),
+    tail_base: all(1.0),
+    head_yaw: 0.8,
+    head_pitch: 0.8,
+    head_roll: 0.7,
+    ear_back: 0.95,
+    tail_up: 0.55,
+    tail_curl: 0.42,
+    tail_side: 0.5,
+    tail_side_curl: 0.4,
+    roll_x: 0.8,
+    roll_y: 0.8,
+    lift: 1.0,
+    hip_r: 1.0,
+    chest_r: 1.0,
+    eye_open: 2.0,
+    mouth: 1.4,
+    tuck: 1.2,
+    squash: 0.9,
+    tail_wave: 0.6,
+};
+/// 会不会冲过头：1 完全不会，越小晃得越多。
+const CALM: Pose = Pose {
+    hip: all(0.68),
+    chest: all(0.68),
+    head: all(0.55),
+    fl: all(1.0),
+    fr: all(1.0),
+    hl: all(1.0),
+    hr: all(1.0),
+    tail_base: all(1.0),
+    head_yaw: 0.6,
+    head_pitch: 0.5,
+    head_roll: 0.5,
+    ear_back: 0.35,
+    tail_up: 0.75,
+    tail_curl: 0.7,
+    tail_side: 0.5,
+    tail_side_curl: 0.55,
+    roll_x: 0.8,
+    roll_y: 1.0,
+    lift: 0.8,
+    hip_r: 0.6,
+    chest_r: 0.6,
+    eye_open: 1.0,
+    mouth: 0.7,
+    tuck: 1.0,
+    squash: 0.34,
+    tail_wave: 1.0,
+};
+
+/// 让 `a` 像挂在弹簧上一样靠近 `goal`。
+fn spring(a: &mut Pose, v: &mut Pose, goal: &Pose, rate: f32, dt: f32) {
+    let steps = ((dt * 240.0).ceil() as i32).max(1);
+    let h = dt / steps as f32;
+    let x: &mut [f32; JOINTS] = bytemuck::cast_mut(a);
+    let u: &mut [f32; JOINTS] = bytemuck::cast_mut(v);
+    let g: &[f32; JOINTS] = bytemuck::cast_ref(goal);
+    let s: [f32; JOINTS] = bytemuck::cast(SPEED);
+    let c: [f32; JOINTS] = bytemuck::cast(CALM);
+    for i in 0..JOINTS {
+        let w = rate * s[i];
+        for _ in 0..steps {
+            u[i] = (u[i] + w * w * h * (g[i] - x[i])) / (1.0 + 2.0 * c[i] * w * h);
+            x[i] += u[i] * h;
+        }
+    }
+}
+
+/// 把动作变成姿势，并在动作之间平滑过渡。
+#[derive(Clone, Debug)]
+pub struct Quadruped {
+    pub spec: QuadrupedSpec,
+    pub pose: Pose,
+    motion: Pose,
+    starts: u32,
+}
+
+impl Quadruped {
+    pub fn new(spec: QuadrupedSpec) -> Self {
+        Quadruped { spec, pose: REST, motion: Pose::default(), starts: 0 }
+    }
+    pub(crate) fn snap(&mut self, s: &State) {
+        self.pose = target(s);
+        self.motion = Pose::default();
+        self.starts = s.starts;
+    }
+    pub(crate) fn draw(&self, s: &State) -> RigFrame {
+        rig::build(&self.pose, &self.spec, s, eyes(s))
+    }
+
+    /// 换动作时给一下压扁或拉长，看起来才有力。
+    fn kick(&mut self, from: Act, to: Act) {
+        self.motion.squash += match (from, to) {
+            (Act::Run, Act::Idle | Act::Walk) | (Act::Roll, _) => -2.6,
+            (_, Act::Run) => -1.6,
+            (_, Act::Sit | Act::Sleep) => -1.4,
+            (_, Act::Meow | Act::Purr) => 1.8,
+            (_, Act::BothPaws) => 2.4,
+            (_, Act::Stretch | Act::Wake) => 1.0,
+            _ => 0.0,
+        };
+    }
+}
+
+impl Body for Quadruped {
+    fn tick(&mut self, s: &State, dt: f32) {
+        if self.starts != s.starts {
+            self.starts = s.starts;
+            self.kick(s.from, s.act);
+        }
+        let rate = match s.act {
+            Act::LeftPaw | Act::RightPaw | Act::BothPaws => 46.0,
+            Act::Walk | Act::Run | Act::Drag | Act::Roll => 34.0,
+            Act::Sleep | Act::Sit | Act::Loading => 11.0,
+            _ => 19.0,
+        };
+        // 整个身体转过的圈数先收回来，再过渡到别的动作。
+        if s.act != Act::Roll && self.pose.roll_y.abs() > PI {
+            self.pose.roll_y = wrap_angle(self.pose.roll_y);
+            self.motion.roll_y = 0.0;
+        }
+        let goal = target(s);
+        spring(&mut self.pose, &mut self.motion, &goal, rate, dt.min(0.05));
+        let p = &mut self.pose;
+        if s.act == Act::Roll {
+            p.roll_y = goal.roll_y;
+            self.motion.roll_y = 0.0;
+        } else {
+            p.tail_up = p.tail_up.max(-0.35);
+            p.tail_curl = p.tail_curl.max(-0.12);
+        }
+        p.squash = p.squash.clamp(-0.22, 0.2);
+        p.eye_open = p.eye_open.clamp(0.0, 1.0);
+        p.mouth = p.mouth.max(0.0);
+        p.tuck = p.tuck.clamp(0.0, 1.0);
+        p.ear_back = p.ear_back.clamp(-0.15, 1.0);
+    }
+}
+
+fn eyes(s: &State) -> Eyes {
+    match s.act {
+        Act::Sleep if s.t > 0.8 => Eyes::Closed,
+        Act::Purr | Act::Meow => Eyes::Happy,
+        Act::Fall => Eyes::Dizzy,
+        Act::Wake if s.t < 0.55 => Eyes::Closed,
+        Act::Stretch if s.t > 0.35 && s.t < 0.95 => Eyes::Closed,
+        _ => Eyes::Open,
+    }
+}
+
+/// 一只脚在步态循环里的位移。
+fn foot(p: f32, amp: f32, lift: f32) -> V3 {
+    let p = frac(p);
+    if p < 0.55 {
+        return v3(amp * (1.0 - 2.0 * p / 0.55), 0.0, 0.0);
+    }
+    let q = (p - 0.55) / 0.45;
+    v3(amp * (-1.0 + 2.0 * smooth(q)), 0.0, lift * sin(PI * q))
+}
+
+/// 这一刻想要的姿势。
+fn target(s: &State) -> Pose {
+    let mut p = REST;
+    let (t, time) = (s.t, s.time);
+    let view_side = if cos(s.heading) <= 0.0 { 1.0 } else { -1.0 };
+    match s.act {
+        Act::Idle | Act::Purr | Act::Meow | Act::LeftPaw | Act::RightPaw | Act::BothPaws => {
+            let breathe = sin(time * 2.4);
+            p.head.z += breathe * 0.7;
+            p.chest.z += breathe * 0.4;
+            p.tail_up += sin(time * 1.7) * 0.14;
+            p.tail_curl += sin(time * 1.7 - 0.9) * 0.1;
+            p.tail_side = sin(time * 1.1) * 0.3;
+        }
+        Act::Walk => walk(&mut p, s.phase),
+        Act::Run => run(&mut p, s.phase),
+        Act::Sit => sit(&mut p, time),
+        Act::Loading => {
+            sit(&mut p, time);
+            p.head_roll = sin(time * 2.6) * 0.2;
+            p.head.y = -sin(time * 2.6) * 2.5;
+        }
+        Act::Sleep if t < 0.45 => sit(&mut p, time),
+        Act::Sleep => loaf(&mut p, time),
+        Act::Wake if t < 0.12 => loaf(&mut p, time),
+        Act::Wake if t < 0.65 => bow(&mut p),
+        Act::Wake => {}
+        Act::Stretch => {
+            if t < 1.1 {
+                bow(&mut p);
+                p.tail_up += sin(time * 6.0) * 0.1;
+            }
+        }
+        Act::Drag => {
+            walk(&mut p, s.phase);
+            let (hl, hr) = (p.hl, p.hr);
+            bow(&mut p);
+            p.hl = hl;
+            p.hr = hr;
+            p.hip = v3(-13.0, 0.0, 35.0);
+            p.chest = v3(15.0, 0.0, 24.0);
+            p.head = v3(25.0, 0.0, 41.0);
+            p.fl = v3(32.0, 5.0, 7.0);
+            p.fr = v3(32.0, -5.0, 7.0);
+        }
+        Act::Roll => {
+            p.hip = v3(-6.0, 0.0, 21.0);
+            p.chest = v3(6.0, 0.0, 23.0);
+            p.head = v3(9.0, 0.0, 27.0);
+            p.hip_r = 18.5;
+            p.chest_r = 18.0;
+            p.fl = v3(12.0, 5.0, 11.0);
+            p.fr = v3(12.0, -5.0, 11.0);
+            p.hl = v3(3.0, 7.0, 7.0);
+            p.hr = v3(3.0, -7.0, 7.0);
+            p.head_pitch = -0.7;
+            p.ear_back = 0.8;
+            p.tuck = 1.0;
+            p.tail_base = v3(-13.0, 0.0, -4.0);
+            p.tail_up = -1.2;
+            p.tail_curl = 0.62;
+            p.tail_wave = 0.0;
+            p.roll_y = s.roll_angle;
+        }
+        Act::Fall => {
+            p.tail_up = 0.5;
+            if t < 0.8 {
+                run(&mut p, s.phase);
+                p.head.z += 4.0;
+            } else if t < 2.15 {
+                let k = sin(time * 9.0) * 1.5;
+                p.roll_x = PI * 0.9;
+                p.lift = 2.0;
+                p.hip = v3(-16.0, 0.0, 33.0);
+                p.chest = v3(12.0, 0.0, 34.0);
+                p.head = v3(34.0, 0.0, 37.0);
+                p.head_pitch = -0.85;
+                p.head_yaw = 0.35 * view_side;
+                p.fl = v3(14.0 + k, 8.0, 1.0);
+                p.fr = v3(10.0 - k, -8.0, 1.0);
+                p.hl = v3(-20.0 - k, 8.0, 1.0);
+                p.hr = v3(-16.0 + k, -8.0, 1.0);
+                p.tail_up = 0.0;
+                p.tail_curl = 0.02;
+            } else {
+                loaf(&mut p, time);
+                p.head.z += 8.0;
+            }
+        }
+    }
+
+    match s.act {
+        Act::LeftPaw | Act::RightPaw | Act::BothPaws => {
+            let both = s.act == Act::BothPaws;
+            if t < 0.07 {
+                // 抬起爪子
+                let up = v3(25.0, 0.0, 32.0);
+                p.squash = 0.07;
+                if both {
+                    p.lift = 9.0;
+                    p.fl = up + v3(4.0, 6.0, -6.0);
+                    p.fr = up + v3(4.0, -6.0, -6.0);
+                    p.chest.z += 6.0;
+                    p.head.z += 5.0;
+                } else {
+                    p.chest.z += 4.0;
+                    p.head += v3(-2.0, 0.0, 4.0);
+                    if s.act == Act::LeftPaw {
+                        p.fl = up + v3(0.0, 7.0, 0.0);
+                    } else {
+                        p.fr = up + v3(0.0, -7.0, 0.0);
+                    }
+                }
+            } else if t < 0.3 {
+                // 拍在指针上
+                p.chest = v3(16.0, 0.0, 26.0);
+                p.head = v3(28.0, 0.0, 45.0);
+                p.head_pitch = 0.05;
+                if both || s.act == Act::LeftPaw {
+                    p.fl = v3(32.0, 4.0, 5.0);
+                }
+                if both || s.act == Act::RightPaw {
+                    p.fr = v3(32.0, -4.0, 5.0);
+                }
+                p.tail_up = 1.5;
+                p.squash = if both { -0.12 } else { -0.07 };
+            }
+        }
+        Act::Meow => {
+            let k = smooth(t / 0.12) * (1.0 - smooth((t - 0.8) / 0.25));
+            p.squash = 0.07 * k;
+            p.head_pitch = 0.24 + 0.3 * k;
+            p.head.z += 3.0 * k;
+            p.mouth = k;
+            p.ear_back = 0.35 * k;
+        }
+        Act::Purr => {
+            p.head.y = sin(time * 40.0) * 0.5;
+            p.hip.y = -sin(time * 40.0) * 0.5;
+            p.head_pitch = 0.22;
+            let (a, b) = (foot(s.phase, 3.0, 4.0), foot(s.phase + 0.5, 3.0, 4.0));
+            p.fl += a;
+            p.hr += a;
+            p.fr += b;
+            p.hl += b;
+        }
+        _ => {}
+    }
+
+    // 休息时看向屏幕前的人，尾巴放在看得见的一侧。
+    let look = wrap_angle(-PI / 2.0 - s.heading);
+    match s.act {
+        Act::Sit | Act::Loading | Act::Sleep => {
+            p.head_yaw = look.clamp(-0.5, 0.5);
+            p.tail_side *= view_side;
+            p.tail_side_curl *= view_side;
+        }
+        Act::Idle => p.head_yaw = look.clamp(-0.25, 0.25),
+        _ => {}
+    }
+    if matches!(s.act, Act::Idle | Act::Walk | Act::Run) {
+        let lean = s.push * 6.0;
+        let bend = (s.turn_rate * 0.09).clamp(-1.0, 1.0);
+        p.chest.x -= lean * 0.4;
+        p.head.x -= lean;
+        p.head.z -= lean.abs() * 0.3;
+        p.hip.z -= (-lean).max(0.0) * 0.6;
+        p.ear_back += s.push.max(0.0) * 0.5;
+        p.tail_up -= s.push * 0.12;
+        p.tail_side -= bend * 0.8;
+        p.tail_side_curl -= bend * 0.05;
+        p.head_yaw += bend * 0.35;
+        p.head_roll -= bend * 0.16;
+        p.head.y += bend * 3.0;
+        p.hip.y -= bend * 2.0;
+    }
+    if matches!(s.act, Act::Idle | Act::Sit | Act::Walk | Act::Loading) {
+        if s.blinking() {
+            p.eye_open = 0.0;
+        }
+        if s.twitching() {
+            p.ear_back += 0.3;
+        }
+    }
+    p
+}
+
+fn walk(p: &mut Pose, phase: f32) {
+    let (a, w) = (11.0, phase * 2.0 * PI);
+    p.fl += foot(phase, a, 8.0);
+    p.hr += foot(phase + 0.08, a, 7.0);
+    p.fr += foot(phase + 0.5, a, 8.0);
+    p.hl += foot(phase + 0.58, a, 7.0);
+    let bob = sin(w * 2.0) * 1.6;
+    p.hip.z += bob;
+    p.chest.z -= bob * 0.6;
+    p.head.z -= bob * 0.5;
+    p.head.x += sin(w * 2.0 + 0.6) * 0.9;
+    p.hip.y = sin(w) * 1.2;
+    p.chest.y = -sin(w);
+    p.tail_up = 0.95 + sin(w * 2.0) * 0.07;
+    p.tail_side = sin(w) * 0.32;
+    p.tail_curl = 0.15;
+    p.tail_wave = 0.14;
+    p.squash = sin(w * 2.0 + 0.5) * 0.022;
+    p.head_roll = sin(w) * 0.045;
+}
+fn run(p: &mut Pose, phase: f32) {
+    let w = phase * 2.0 * PI;
+    let (s, c) = (sin(w), cos(w));
+    p.hip = v3(-18.0 - s * 4.0, 0.0, 29.0 + c * 4.0);
+    p.chest = v3(12.0 + s * 4.0, 0.0, 30.0 - c * 3.0);
+    p.head = v3(27.0 + s * 3.0, 0.0, 50.0 - c * 2.5);
+    p.lift = s.max(0.0) * 7.0;
+    p.fl = v3(14.0 + s * 20.0, 6.0, 5.0 + c.max(0.0) * 9.0);
+    p.fr = v3(14.0 + sin(w - 0.5) * 20.0, -6.0, 5.0 + cos(w - 0.5).max(0.0) * 9.0);
+    p.hl = v3(-17.0 - s * 19.0, 6.5, 5.0 + (-c).max(0.0) * 7.0);
+    p.hr = v3(-17.0 - sin(w - 0.4) * 19.0, -6.5, 5.0 + (-cos(w - 0.4)).max(0.0) * 7.0);
+    p.squash = s * 0.05;
+    p.tail_up = 0.6 + c * 0.2;
+    p.tail_curl = 0.07 + s * 0.05;
+    p.tail_wave = 0.16;
+    p.ear_back = 0.35;
+    p.hip_r = 13.5;
+    p.chest_r = 12.5;
+}
+fn sit(p: &mut Pose, time: f32) {
+    let b = sin(time * 2.1);
+    p.hip = v3(-8.0, 0.0, 17.0);
+    p.chest = v3(4.0, 0.0, 38.0 + b * 0.5);
+    p.head = v3(9.0, 0.0, 63.0 + b * 0.8);
+    p.hip_r = 18.5 + b * 0.2;
+    p.chest_r = 14.5;
+    p.fl = v3(12.0, 5.0, 5.0);
+    p.fr = v3(12.0, -5.0, 5.0);
+    p.hl = v3(5.0, 11.0, 5.0);
+    p.hr = v3(5.0, -11.0, 5.0);
+    p.tail_base = v3(-13.0, 0.0, -10.0);
+    p.tail_up = -0.1;
+    p.tail_curl = 0.07 + sin(time * 1.3).max(0.0) * 0.09;
+    p.tail_side = 0.85 + sin(time * 0.9) * 0.12;
+    p.tail_side_curl = 0.25 + sin(time * 0.9 - 0.8) * 0.07;
+    p.tail_wave = 0.0;
+}
+fn loaf(p: &mut Pose, time: f32) {
+    let b = sin(time * 1.6);
+    p.hip = v3(-12.0, 0.0, 15.0 + b * 0.5);
+    p.chest = v3(6.0, 0.0, 14.0);
+    p.head = v3(17.0, 3.0, 20.0 + b * 0.5);
+    p.hip_r = 16.0 + b * 0.5;
+    p.chest_r = 14.0;
+    p.fl = v3(14.0, 7.0, 5.0);
+    p.fr = v3(14.0, -7.0, 5.0);
+    p.hl = v3(-6.0, 11.0, 5.0);
+    p.hr = v3(-6.0, -11.0, 5.0);
+    p.head_pitch = 0.1;
+    p.head_roll = 0.13;
+    p.tail_base = v3(-13.0, 0.0, -9.0);
+    p.tail_up = 0.0;
+    p.tail_curl = 0.0;
+    p.tail_side = 1.0;
+    p.tail_side_curl = 0.42;
+    p.tail_wave = 0.0;
+}
+fn bow(p: &mut Pose) {
+    p.hip = v3(-14.0, 0.0, 37.0);
+    p.chest = v3(15.0, 0.0, 19.0);
+    p.head = v3(24.0, 0.0, 34.0);
+    p.head_pitch = 0.2;
+    p.fl = v3(35.0, 6.0, 5.0);
+    p.fr = v3(35.0, -6.0, 5.0);
+    p.tail_up = 1.2;
+    p.tail_curl = 0.1;
+}

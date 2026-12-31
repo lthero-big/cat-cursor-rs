@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "smoke",
+  "name": "Smoke",
+  "word": "MEOW!",
+  "accent": "E5B437",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.1, "head": 1 },
+  "coat": { "pattern": "tabby", "fur": "8E97A3", "fur2": "59626F" },
+  "eyes": { "color": "F2D24B", "pupil": "15181C", "pupil_size": 0.66, "size": 1 },
+  "ears": { "shape": "pointed", "size": 1, "inner": "C8A3A6" },
+  "nose": { "reach": 0.97, "drop": 0.26, "width": 0.085, "height": 0.06, "color": "ED808C" },
+  "tail": { "shape": "long", "length": 1, "fluff": 1 },
+  "outline": { "color": "FAFAF7", "width": 1 },
+  "accessory": { "kind": "collar", "color": "D8392F" }
+}

@@ -1,0 +1,312 @@
+use crate::{math::*, Act, Anchor, Body, Rng, State};
+
+/// 一帧的鼠标状态。y 向上。真实程序从系统读取，测试里用脚本给出。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MouseSample {
+    pub p: P2,
+    /// 此刻按着的键。
+    pub left: bool,
+    pub right: bool,
+    pub other: bool,
+    /// 上一帧以来新按下的次数。
+    pub left_clicks: u32,
+    pub right_clicks: u32,
+    pub other_clicks: u32,
+    pub scroll: f64,
+    /// 音量刚变化时为新音量。
+    pub volume: Option<f32>,
+    /// 电脑忙碌。
+    pub busy: bool,
+    /// 角色应缩小，例如指针在文字上。
+    pub small: bool,
+}
+
+/// 决定角色做什么、站在哪里。
+#[derive(Clone, Debug)]
+pub struct Follower {
+    pub state: State,
+    /// 角色脚下的位置。
+    pub pos: P2,
+    /// 每个骨骼单位占多少点，不含角色自己的比例。
+    pub size: f64,
+    pub anchor: Anchor,
+    pub allow_sleep: bool,
+    /// 当前缩小到几成。
+    pub shrink: f64,
+    /// 鼠标多久没动，秒。
+    pub idle: f64,
+    /// 脚与指针的距离。
+    pub gap: f64,
+    /// 需要配声音的动作开始的那一帧才有值。
+    pub cue: Option<Act>,
+    rng: Rng,
+    last: Option<P2>,
+    /// 像牵绳一样拖在指针后面，让角色面朝前进方向。
+    trail: Option<P2>,
+    down_at: Option<P2>,
+    dragging: bool,
+    velocity: f64,
+    scroll_idle: f64,
+    dir_x: f64,
+    run_x: f64,
+    run_start: f64,
+    clock: f64,
+    cooldown: f64,
+    next_stretch: f64,
+    wanted: f32,
+    /// 最近的左右折返：时刻与速度。
+    reversals: Vec<(f64, f64)>,
+}
+
+/// 闲置多少秒后睡觉。
+const SLEEP_AFTER: f64 = 40.0;
+
+impl Follower {
+    pub fn new(anchor: Anchor, seed: u64) -> Self {
+        Follower {
+            state: State::default(),
+            pos: p2(400.0, 400.0),
+            size: 1.0,
+            anchor,
+            allow_sleep: true,
+            shrink: 1.0,
+            idle: 0.0,
+            gap: 0.0,
+            cue: None,
+            rng: Rng::new(seed),
+            last: None,
+            trail: None,
+            down_at: None,
+            dragging: false,
+            velocity: 0.0,
+            scroll_idle: 9.0,
+            dir_x: 0.0,
+            run_x: 0.0,
+            run_start: 0.0,
+            clock: 0.0,
+            cooldown: 0.0,
+            next_stretch: 14.0,
+            wanted: -2.3,
+            reversals: Vec::new(),
+        }
+    }
+
+    pub fn jump(&mut self, p: P2) {
+        self.pos = p;
+        self.last = Some(p);
+        self.trail = None;
+    }
+
+    /// 画角色时每个骨骼单位占多少点。
+    pub fn scale(&self) -> f64 {
+        self.size * self.shrink * self.anchor.scale as f64
+    }
+
+    fn hit(&mut self, act: Act) {
+        self.state.play(act, true);
+        self.cue = Some(act);
+    }
+
+    /// 前进一帧，并让 `body` 跟着动。不需要画时，`body` 可以传 `&mut ()`。
+    pub fn step(&mut self, dt: f64, m: &MouseSample, body: &mut impl Body) {
+        let dt = dt.max(1e-4);
+        self.clock += dt;
+        self.cooldown -= dt;
+        self.cue = None;
+        let from = self.last.unwrap_or(m.p);
+        self.last = Some(m.p);
+        let dx = m.p.x - from.x;
+        let moved = hypot(dx, m.p.y - from.y);
+        let was_idle = self.idle;
+        if moved > 0.5 || m.left_clicks + m.right_clicks + m.other_clicks > 0 || m.scroll != 0.0 {
+            self.idle = 0.0;
+        } else {
+            self.idle += dt;
+        }
+        if self.idle < was_idle {
+            self.next_stretch = self.rng.range(12.0, 17.0);
+        }
+        self.shrink += (if m.small { 0.62 } else { 1.0 } - self.shrink) * ease(12.0, dt);
+        let k = self.scale();
+        let act = self.state.act;
+
+        let shake = self.shake(dt, dx, m.left);
+
+        // 朝哪里看、站在哪里：爪子刚好在指针后面。
+        let dist = hypot(m.p.x - self.pos.x, m.p.y - self.pos.y);
+        let tail = self.trail.unwrap_or(m.p);
+        let (px, py) = (m.p.x - tail.x, m.p.y - tail.y);
+        let (leash, reach) = (hypot(px, py), 12.0 * k);
+        self.trail = Some(tail);
+        if leash > reach {
+            self.trail = Some(p2(m.p.x - px / leash * reach, m.p.y - py / leash * reach));
+            self.wanted = libm::atan2(py / 0.62, px) as f32;
+        } else if self.idle > 0.35 && !m.left && act != Act::Fall && act != Act::Purr {
+            // 停下后转回来面向人，身体不会一直挡住指针下的东西。
+            self.wanted = if cos(self.wanted) <= 0.0 { -2.35 } else { -0.8 };
+        }
+        let locked = (act == Act::Fall || act == Act::Purr) && !self.state.finished();
+        let st = &mut self.state;
+        if locked {
+            st.turn_rate = 0.0;
+        } else {
+            let mut turn = wrap_angle(self.wanted - st.heading);
+            // 从正面转身，让脸一直看得见。
+            if turn.abs() > 2.2 && sin(self.wanted) < 0.4 && sin(st.heading + turn / 2.0) > 0.1 {
+                turn -= if turn > 0.0 { 2.0 * PI } else { -2.0 * PI };
+            }
+            let max = dt as f32 * 15.0;
+            let now = (turn * ease(18.0, dt) as f32).clamp(-max, max);
+            st.heading = wrap_angle(st.heading + now);
+            st.turn_rate += (now / dt as f32 - st.turn_rate) * ease(20.0, dt) as f32;
+        }
+        let r = self.anchor.reach;
+        let g = project_ground(cos(st.heading) * r, sin(st.heading) * r);
+        let ex = m.p.x - g.x as f64 * k - self.pos.x;
+        let ey = m.p.y - (g.y as f64 * k - 1.0) - self.pos.y;
+        let err = hypot(ex, ey);
+        self.gap = dist;
+        // 转圈或打呼噜时留在原地，指针走远了才滑过去。
+        let pull = if locked { (1.0 - 90.0 / err.max(1.0)).max(0.0) } else { 1.0 };
+        let mut speed = 0.0;
+        if pull > 0.0 {
+            let f = ease(if m.left { 22.0 } else { 11.0 }, dt) * pull;
+            self.pos.x += ex * f;
+            self.pos.y += ey * f;
+            speed = err * f / dt;
+        }
+        let unit = speed / k;
+        let push = (unit - self.velocity) * ease(9.0, dt);
+        self.velocity += push;
+        st.push = ((push / dt) as f32 / 2200.0).clamp(-1.0, 1.0);
+
+        st.held = m.left || m.right || m.other;
+        if m.left_clicks > 0 {
+            self.down_at = Some(m.p);
+        }
+        if !m.left {
+            self.down_at = None;
+            self.dragging = false;
+        } else if self.down_at.is_some_and(|d| hypot(m.p.x - d.x, m.p.y - d.y) > 6.0) {
+            self.dragging = true;
+        }
+        self.scroll_idle = if m.scroll != 0.0 { 0.0 } else { self.scroll_idle + dt };
+        let moving = unit > 26.0 || err > 9.0 * k;
+
+        self.choose(m, act, shake, moving, unit, dist, k, body);
+
+        let st = &mut self.state;
+        st.gait = if st.act == Act::Run {
+            (unit / 120.0).clamp(2.0, 3.4) as f32
+        } else {
+            (unit / 55.0).clamp(1.1, 2.6) as f32
+        };
+        if m.scroll != 0.0 {
+            let dir = if m.scroll > 0.0 { -1.0 } else { 1.0 };
+            st.roll_speed = (m.scroll.abs() as f32 * 1.1 + 4.0).clamp(4.0, 16.0) * dir;
+        }
+        self.advance(dt as f32, body);
+    }
+
+    fn advance(&mut self, dt: f32, body: &mut impl Body) {
+        self.state.step(dt, &mut self.rng);
+        body.tick(&self.state, dt);
+    }
+
+    /// 短时间内多次左右折返就是摇晃；速度区分抚摸和猛晃。
+    fn shake(&mut self, dt: f64, dx: f64, pressed: bool) -> Option<Act> {
+        if dx != 0.0 {
+            if dx * self.dir_x < 0.0 {
+                let secs = self.clock - self.run_start;
+                if self.run_x.abs() > 14.0 && secs < 0.6 {
+                    self.reversals.push((self.clock, self.run_x.abs() / secs.max(0.01)));
+                }
+                self.run_x = 0.0;
+                self.run_start = self.clock;
+            }
+            if self.run_x == 0.0 {
+                self.run_start = self.clock - dt;
+            }
+            self.run_x += dx;
+            self.dir_x = dx;
+        }
+        let clock = self.clock;
+        self.reversals.retain(|r| clock - r.0 <= 1.3);
+        if self.reversals.len() < 5 || self.cooldown > 0.0 || pressed {
+            return None;
+        }
+        let average = self.reversals.iter().map(|r| r.1).sum::<f64>() / self.reversals.len() as f64;
+        self.reversals.clear();
+        self.cooldown = 3.0;
+        Some(if average > 1100.0 { Act::Fall } else { Act::Purr })
+    }
+
+    /// 选动作，越紧急越靠前。`act` 是这一帧开始时的动作。
+    #[allow(clippy::too_many_arguments)]
+    fn choose(
+        &mut self,
+        m: &MouseSample,
+        act: Act,
+        shake: Option<Act>,
+        moving: bool,
+        unit: f64,
+        dist: f64,
+        k: f64,
+        body: &mut impl Body,
+    ) {
+        let interruptible = matches!(act, Act::Stretch | Act::Wake) && moving && dist > 70.0 * k;
+        if let Some(s) = shake {
+            if s == Act::Fall {
+                self.state.heading = if cos(self.state.heading) <= 0.0 { -2.75 } else { -0.4 };
+                self.wanted = self.state.heading;
+            }
+            self.hit(s);
+        } else if m.left_clicks > 0 {
+            self.hit(Act::LeftPaw);
+        } else if m.right_clicks > 0 {
+            self.hit(Act::RightPaw);
+        } else if m.other_clicks > 0 {
+            self.hit(Act::BothPaws);
+        } else if self.dragging {
+            self.state.play(Act::Drag, false);
+        } else if let Some(v) = m.volume {
+            self.state.loudness = v;
+            self.hit(Act::Meow);
+            if act == Act::Meow {
+                self.advance(0.13, body); // 本来就在说话：跳过开头
+            }
+        } else if act.duration().is_some() && !self.state.finished() && !interruptible {
+            // 让一次性动作做完
+        } else if self.scroll_idle < 0.32 && (m.scroll != 0.0 || act == Act::Roll) {
+            if act != Act::Roll {
+                self.cue = Some(Act::Roll);
+            }
+            self.state.play(Act::Roll, false);
+        } else if moving {
+            let fast = if act == Act::Run { 190.0 } else { 260.0 };
+            let next = if act == Act::Sleep && self.state.t > 3.0 && dist < 90.0 * k {
+                Act::Wake
+            } else if unit > fast {
+                Act::Run
+            } else {
+                Act::Walk
+            };
+            self.state.play(next, false);
+        } else if m.busy {
+            self.state.play(Act::Loading, false);
+        } else if act == Act::Sleep && self.idle < 0.1 {
+            self.state.play(Act::Wake, false);
+        } else if self.idle > SLEEP_AFTER && self.allow_sleep {
+            self.state.play(Act::Sleep, false);
+        } else if self.idle > 6.0 {
+            if self.idle > self.next_stretch {
+                self.next_stretch = self.idle + self.rng.range(14.0, 24.0);
+                self.state.play(Act::Stretch, true);
+            } else {
+                self.state.play(Act::Sit, false);
+            }
+        } else {
+            self.state.play(Act::Idle, false);
+        }
+    }
+}
