@@ -450,7 +450,8 @@ mod tests {
     }
     /// 没有中文字体的电脑（例如 CI）画不了界面，跳过。
     fn studio(z: i32, selected: &str) -> Option<Studio> {
-        let s = Settings { selected: selected.into(), ..Settings::default() };
+        let mut s = Settings::default();
+        s.selected = selected.into();
         match Studio::new(s, z as f32 / 100.) {
             Ok(mut ui) => {
                 ui.seed = 1011;
