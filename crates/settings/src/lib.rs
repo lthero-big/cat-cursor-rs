@@ -72,6 +72,10 @@ pub struct Settings {
     pub follow_cursor: bool,
     /// Desktop ground point in core coordinates (y up).
     pub pet_position: Option<[f64; 2]>,
+    /// Physical pixels per logical point when pet_position was saved.
+    pub pet_dpi: f64,
+    /// Versioned Outfit documents keyed by character id.
+    pub outfits: Map<String, Value>,
     pub selected: String,
     pub enabled: bool,
     pub size: f64,
@@ -93,6 +97,8 @@ impl Default for Settings {
         Self {
             follow_cursor: true,
             pet_position: None,
+            pet_dpi: 1.,
+            outfits: Map::new(),
             selected: "midnight".into(),
             enabled: true,
             size: 72.,

@@ -23,6 +23,7 @@ pub struct Inbox {
     pub clicks: [u32; 3],
     pub scroll: f64,
     pub toggles: u32,
+    pub display_changed: bool,
     pub settings_changed: bool,
     pub quit: bool,
     pub menu: bool,
@@ -47,14 +48,30 @@ pub struct Overlay {
 impl Overlay {
     /// 创建窗口，但不显示。
     pub fn new(display: Display, (width, height): (u32, u32)) -> Result<Self> {
-        Self::create(display, width, height, false)
+        Self::create(display, width, height, CLASS, false)
     }
     pub fn ball() -> Result<Self> {
-        Self::create(Display::Layered, 64, 64, true)
+        Self::create(Display::Layered, 64, 64, w!("CatCursorRsYarn"), true)
     }
-    fn create(display: Display, width: u32, height: u32, ball: bool) -> Result<Self> {
+    pub fn food() -> Result<Self> {
+        Self::create(Display::Layered, 64, 64, w!("CatCursorRsFood"), false)
+    }
+
+    pub fn interactive(&self, on: bool) -> Result<()> {
+        unsafe {
+            let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
+            let flag = WS_EX_TRANSPARENT.0 as i32;
+            let next = if on { style & !flag } else { style | flag };
+            if next != style && SetWindowLongW(self.hwnd, GWL_EXSTYLE, next) == 0 {
+                return Err(windows::core::Error::from_thread().into());
+            }
+        }
+        Ok(())
+    }
+
+    fn create(display: Display, width: u32, height: u32, name: PCWSTR, interactive: bool) -> Result<Self> {
         let mut style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        if !ball {
+        if !interactive {
             style |= WS_EX_TRANSPARENT;
         }
         if display == Display::Wgpu {
@@ -63,7 +80,7 @@ impl Overlay {
         }
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
-            let name = if ball { w!("CatCursorRsYarn") } else { CLASS };
+
             let class = WNDCLASSW {
                 lpfnWndProc: Some(on_message),
                 hInstance: instance,
@@ -134,13 +151,17 @@ extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         m if m >= 0xc000 && m == RESTART.get() => note(|i| i.restart = true),
         WM_INPUT => read_mouse(lparam),
         WM_HOTKEY => note(|i| i.toggles += 1),
+        WM_DISPLAYCHANGE => note(|i| i.display_changed = true),
         WM_SETTINGCHANGE | WM_THEMECHANGED => note(|i| i.settings_changed = true),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST if unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0 != 0 => {
             return LRESULT(HTTRANSPARENT as isize)
         }
         // 大小由主循环按猫所在的屏幕计算，不用系统建议的大小。
-        WM_DPICHANGED => return LRESULT(0),
+        WM_DPICHANGED => {
+            note(|i| i.display_changed = true);
+            return LRESULT(0);
+        }
         WM_CLOSE => {
             note(|i| i.quit = true);
             return LRESULT(0);
