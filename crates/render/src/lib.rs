@@ -2,16 +2,20 @@
 //!
 //! 输出是预乘透明度，目标贴图要用非 sRGB 格式（例如 `Bgra8Unorm`），颜色才与上游一致。
 
+mod clip;
+mod layer;
 mod offscreen;
 mod sticker;
 mod timer;
 
+pub use layer::{Layer, Layers};
 pub use offscreen::Offscreen;
 
 use cat_core::{
     quadruped::{Prim, RigFrame, Uniforms, MAX_PRIMS},
     Character, Drawing, Look, PictureFrame,
 };
+use std::cell::Cell;
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
 /// 画布的哪一部分画到贴图上。
@@ -28,6 +32,19 @@ pub struct View {
 /// 某个角色画之前要准备好的东西。换角色时重新 [`Renderer::load`]。
 pub struct Skin(Option<wgpu::BindGroup>);
 
+/// 从上次读取以来做了多少事。与电脑快慢无关，用来防止以后变慢。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub submits: u32,
+    pub draws: u32,
+    /// 为小图新建贴图的次数。
+    pub textures: u32,
+    /// 上传的小图像素，字节。
+    pub uploaded: u64,
+    /// 逐像素计算角色的面积，像素。
+    pub shaded: u64,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -40,17 +57,27 @@ pub struct Renderer {
     picture_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     timer: Option<timer::Timer>,
+    layer: wgpu::RenderPipeline,
+    layer_behind: wgpu::RenderPipeline,
+    layer_group: wgpu::BindGroupLayout,
+    cull: bool,
+    counts: Cell<Counts>,
 }
 
 const PICTURE_UNIFORMS: u64 = 64;
 
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let pipeline = |label, source| {
+        Self::with_culling(device, queue, format, true)
+    }
+
+    /// `cull` 为 `false` 时每个像素都计算全部骨头，慢得多，只用来核对画面。
+    pub fn with_culling(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, cull: bool) -> Self {
+        let pipeline_with = |label, source, blend, constants: &[(&str, f64)], layout: Option<&wgpu::PipelineLayout>| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: None,
+                layout,
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some("vs"),
@@ -63,13 +90,14 @@ impl Renderer {
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
+                    compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: Default::default() })],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
+        let pipeline = |label, source, blend, constants| pipeline_with(label, source, blend, constants, None);
         let buffer = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -89,8 +117,27 @@ impl Renderer {
                 entries: &entries,
             })
         };
-        let rig = pipeline("cat", wgpu::ShaderSource::Wgsl(include_str!("cat.wgsl").into()));
-        let picture = pipeline("picture", wgpu::ShaderSource::Wgsl(include_str!("picture.wgsl").into()));
+        let wgsl = |text: &'static str| wgpu::ShaderSource::Wgsl(text.into());
+        let constants = [("CULL", f64::from(u8::from(cull)))];
+        let rig = pipeline("cat", wgsl(include_str!("cat.wgsl")), None, &constants);
+        let picture = pipeline("picture", wgsl(include_str!("picture.wgsl")), None, &[]);
+        let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        // 垫在已经画好的角色下面，与先画小图再画角色的效果相同。
+        let under = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let under = Some(wgpu::BlendState { color: under, alpha: under });
+        // 上下两种小图共用贴图，所以要共用同一个布局。
+        let layer_group = layer::group_layout(device);
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("layer"),
+            bind_group_layouts: &[Some(&layer_group)],
+            immediate_size: 0,
+        });
+        let layer = pipeline_with("layer", wgsl(include_str!("layer.wgsl")), over, &[], Some(&layout));
+        let layer_behind = pipeline_with("layer behind", wgsl(include_str!("layer.wgsl")), under, &[], Some(&layout));
         let rig_uniforms = buffer("cat uniforms", size_of::<Uniforms>() as u64);
         let rig_prims = buffer("cat bones", (size_of::<Prim>() * MAX_PRIMS) as u64);
         let picture_uniforms = buffer("picture uniforms", PICTURE_UNIFORMS);
@@ -111,6 +158,11 @@ impl Renderer {
             picture,
             picture_uniforms,
             timer: None,
+            layer,
+            layer_behind,
+            layer_group,
+            cull,
+            counts: Cell::default(),
         }
     }
 
@@ -162,22 +214,48 @@ impl Renderer {
         }))))
     }
 
+    /// 取走从上次以来的计数。
+    pub fn counts(&self) -> Counts {
+        self.counts.take()
+    }
+
+    fn count(&self, add: impl FnOnce(&mut Counts)) {
+        let mut counts = self.counts.get();
+        add(&mut counts);
+        self.counts.set(counts);
+    }
+
     /// 清空 `target` 并画上一帧。`skin` 要来自同一个角色。
     pub fn draw(&self, drawing: &Drawing, skin: &Skin, target: &wgpu::TextureView, view: View) {
+        self.draw_with(drawing, skin, target, view, &Layers::default());
+    }
+
+    /// 与 [`Renderer::draw`] 相同，并在同一次提交里画上 `layers`。
+    pub fn draw_with(&self, drawing: &Drawing, skin: &Skin, target: &wgpu::TextureView, view: View, layers: &Layers) {
+        let size = target.texture().size();
         match drawing {
             Drawing::Rig(f) => {
                 self.write_rig(f, view);
-                self.pass(target, &self.rig, &[&self.rig_group]);
+                let area = if self.cull { clip::bounds(f, view, size) } else { [0, 0, size.width, size.height] };
+                self.pass(target, &self.rig, &[&self.rig_group], area, layers);
             }
             Drawing::Picture(f) => {
                 self.write_picture(f, view);
                 let art = skin.0.as_ref().expect("图片角色要用自己的 Skin");
-                self.pass(target, &self.picture, &[&self.picture_group, art]);
+                self.pass(target, &self.picture, &[&self.picture_group, art], [0, 0, size.width, size.height], layers);
             }
         }
     }
 
-    fn pass(&self, target: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, groups: &[&wgpu::BindGroup]) {
+    /// `area` 是角色所在的范围：左、上、宽、高。范围外保持透明。
+    fn pass(
+        &self,
+        target: &wgpu::TextureView,
+        pipeline: &wgpu::RenderPipeline,
+        groups: &[&wgpu::BindGroup],
+        area: [u32; 4],
+        layers: &Layers,
+    ) {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -197,8 +275,18 @@ impl Renderer {
             for (i, g) in (0..).zip(groups) {
                 pass.set_bind_group(i, *g, &[]);
             }
-            pass.draw(0..3, 0..1);
+            let [x, y, w, h] = area;
+            if w > 0 && h > 0 {
+                pass.set_scissor_rect(x, y, w, h);
+                pass.draw(0..3, 0..1);
+            }
+            layers.draw(self, &mut pass, target.texture().size());
         }
+        self.count(|c| {
+            c.submits += 1;
+            c.draws += 1;
+            c.shaded += u64::from(area[2]) * u64::from(area[3]);
+        });
         match &self.timer {
             Some(timer) => timer.submit(&self.queue, encoder),
             None => drop(self.queue.submit([encoder.finish()])),
@@ -219,6 +307,7 @@ impl Renderer {
                 for i in 0..4 {
                     p.sh[i] -= v.origin[i % 2];
                 }
+                p.color[3] = clip::reach(&p);
                 p
             })
             .collect();

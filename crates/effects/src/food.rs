@@ -9,7 +9,13 @@ use tiny_skia::Pixmap;
 pub fn render_food(age: f32, eating: Option<f32>, target: RenderTarget) -> RgbaImage {
     let (w, h) = target.resolved_dimensions();
     let Some(mut pic) = Pixmap::new(w, h) else { return RgbaImage::transparent(w, h) };
-    let tx = canvas_transform(h, target.scale, target.offset.x, target.offset.y).pre_translate(ORIGIN.0, ORIGIN.1);
+    paint_food(&mut pic, age, eating, target);
+    pixmap_to_rgba(pic)
+}
+
+/// 画到已有的透明画布上。
+pub(crate) fn paint_food(pic: &mut Pixmap, age: f32, eating: Option<f32>, target: RenderTarget) {
+    let tx = canvas_transform(pic.height(), target.scale, target.offset.x, target.offset.y).pre_translate(ORIGIN.0, ORIGIN.1);
     let t = eating.unwrap_or(0.0);
     let show = if eating.is_some() {
         (1.0 - t / 0.95).clamp(0.0, 1.0)
@@ -20,7 +26,7 @@ pub fn render_food(age: f32, eating: Option<f32>, target: RenderTarget) -> RgbaI
         let bounce = libm::sinf(show * std::f32::consts::PI);
         let size = show + 0.14 * bounce;
         paint_fish(
-            &mut pic,
+            pic,
             0.0,
             tx.pre_translate(0.0, 8.0 + 9.0 * bounce).pre_scale(size, size),
             Rgb::from_hex(0xDA9134),
@@ -31,7 +37,7 @@ pub fn render_food(age: f32, eating: Option<f32>, target: RenderTarget) -> RgbaI
         if (0.0..1.0).contains(&u) {
             let a = (u * 5.0).min(1.0 - u * u);
             draw_heart(
-                &mut pic,
+                pic,
                 x,
                 90.0 + 36.0 * u,
                 9.0,
@@ -41,7 +47,6 @@ pub fn render_food(age: f32, eating: Option<f32>, target: RenderTarget) -> RgbaI
             );
         }
     }
-    pixmap_to_rgba(pic)
 }
 
 #[test]

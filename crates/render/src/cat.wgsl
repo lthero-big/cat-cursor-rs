@@ -14,6 +14,9 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<uniform> pr: array<Prim, 128>;
 
+// 跳过离得远、不影响这个像素的骨头。测试里关掉它来核对画面。
+override CULL: bool = true;
+
 const BODY = 0; const NECK = 1; const HEAD = 2; const FORELOW = 4; const HINDLEG = 5; const HINDLOW = 6;
 const PAW = 7; const EAR = 8; const TAIL = 9; const CLOTH = 10; const TRIM = 11; const MUZZLE = 12;
 const TABBY = 1; const TUXEDO = 2; const PATCHES = 3; const POINTS = 4; const SPOTS = 5;
@@ -182,22 +185,28 @@ fn shade(at: vec2f) -> vec4f {
     var nrm = vec3f(0, 0, 1);
     for (var i = 0; i < i32(u.view.z); i++) {
         let q = pr[i];
-        let d = cone(p, q.a.xy, q.b.xy, q.a.w, q.b.w);
-        D = smin(D, d, q.up.w);
-        let ba = q.b.xy - q.a.xy;
-        let t = clamp(dot(p - q.a.xy, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
-        let r = mix(q.a.w, q.b.w, t); let z = mix(q.a.z, q.b.z, t);
         let part = i32(q.info.x);
-        if d < nearest { nearest = d; near_i = i; near_t = t; }
-        if d < 0 {
-            let off = p - mix(q.a.xy, q.b.xy, t); let h = sqrt(max(r * r - dot(off, off), 0.0));
-            if z + h > best { best = z + h; win = i; win_t = t; nrm = vec3f(off, h) / r; }
+        // 先用包住骨头的圆估计：离得比最近的骨头加融合范围还远，也远到不会画细线，就不影响结果。
+        if !CULL || length(p - (q.a.xy + q.b.xy) * 0.5) - q.color.w <= max(nearest + q.up.w, 2.0 + aa) + 0.01 {
+            let d = cone(p, q.a.xy, q.b.xy, q.a.w, q.b.w);
+            D = smin(D, d, q.up.w);
+            let ba = q.b.xy - q.a.xy;
+            let t = clamp(dot(p - q.a.xy, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
+            let r = mix(q.a.w, q.b.w, t); let z = mix(q.a.z, q.b.z, t);
+            if d < nearest { nearest = d; near_i = i; near_t = t; }
+            if d < 0 {
+                let off = p - mix(q.a.xy, q.b.xy, t); let h = sqrt(max(r * r - dot(off, off), 0.0));
+                if z + h > best { best = z + h; win = i; win_t = t; nrm = vec3f(off, h) / r; }
+            }
+            if part == HEAD && d < head_d { head_d = d; head_z = z; }
+            if (part == FORELOW || part == HINDLOW) && d > 0 && d < leg_d { leg_d = d; leg_z = z; }
+            if part == EAR { if q.info.w > 0 { ear_a = min(ear_a, d); } else { ear_b = min(ear_b, d); } }
         }
-        if part == HEAD && d < head_d { head_d = d; head_z = z; }
-        if (part == FORELOW || part == HINDLOW) && d > 0 && d < leg_d { leg_d = d; leg_z = z; }
-        if part == EAR { if q.info.w > 0 { ear_a = min(ear_a, d); } else { ear_b = min(ear_b, d); } }
         // 影子贴在地面上，和地面一样被压扁
         let g = vec2f(1, 2.1);
+        let away = length((p - (q.sh.xy + q.sh.zw) * 0.5) * g) - length((q.sh.zw - q.sh.xy) * g) * 0.5
+            - max(q.a.w, q.b.w) * 0.85;
+        if CULL && away > max(S + 6.0, select(0.0, 8.0, part == PAW)) + 0.01 { continue; }
         let ds = cone(p * g, q.sh.xy * g, q.sh.zw * g, q.a.w * 0.85, q.b.w * 0.85);
         S = smin(S, ds, 6.0);
         if part == PAW { contact = min(contact, ds); }

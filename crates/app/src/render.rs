@@ -1,8 +1,9 @@
 //! 用 wgpu 把图形画到任意目标上，不涉及窗口。
+use crate::fonts::Fonts;
 use crate::perf::{self, Phase};
 use crate::scene::Scene;
-use cat_effects::{FontData, FontSet};
-use cat_render::{Renderer, Skin, View};
+use cat_effects::{Canvas, Painted};
+use cat_render::{Layer, Layers, Renderer, Skin, View};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -14,10 +15,12 @@ pub struct Gpu {
     queue: wgpu::Queue,
     renderer: Renderer,
     skin: Option<(String, Skin)>,
-    blend: wgpu::util::TextureBlitter,
-    blend_behind: wgpu::util::TextureBlitter,
-    effect: Option<wgpu::Texture>,
-    fonts: FontSet,
+    /// 和角色一起显示的小图，以及画它们的画布。
+    layers: Layers,
+    keyboard: Canvas,
+    toy: Canvas,
+    effect: Canvas,
+    fonts: Fonts,
     failed: Arc<AtomicBool>,
     /// 显卡名称，写日志用。
     pub name: String,
@@ -65,29 +68,22 @@ impl Gpu {
         if perf::on() {
             renderer.measure();
         }
-        let blend = wgpu::util::TextureBlitterBuilder::new(&device, FORMAT)
-            .blend_state(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
-            .build();
-        const DST_OVER: wgpu::BlendComponent = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let blend_behind = wgpu::util::TextureBlitterBuilder::new(&device, FORMAT)
-            .blend_state(wgpu::BlendState { color: DST_OVER, alpha: DST_OVER })
-            .build();
-        let mut fonts = FontSet::new();
-        if let Some(dir) = std::env::var_os("WINDIR") {
-            for name in ["arialbd.ttf", "msyhbd.ttc"] {
-                if let Ok(font) = FontData::from_file(std::path::Path::new(&dir).join("Fonts").join(name), 0) {
-                    fonts.push(font);
-                }
-            }
-        }
         let info = adapter.get_info();
         let name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
         Ok((
-            Self { device, queue, renderer, blend, blend_behind, skin: None, effect: None, fonts, failed, name },
+            Self {
+                device,
+                queue,
+                renderer,
+                layers: Layers::default(),
+                keyboard: Canvas::default(),
+                toy: Canvas::default(),
+                effect: Canvas::default(),
+                fonts: Fonts::system(),
+                skin: None,
+                failed,
+                name,
+            },
             adapter,
         ))
     }
@@ -108,52 +104,39 @@ impl Gpu {
             self.skin = Some((c.id.clone(), self.renderer.load(c)?));
         }
         let drawing = scene.draw();
-        let view = target.create_view(&Default::default());
         let scale = scale as f32;
-        self.renderer.draw(
-            &drawing,
-            &self.skin.as_ref().unwrap().1,
-            &view,
-            View { scale, origin: [0., 0.], height: target.height() },
-        );
         let input = scene.effect(&drawing);
         let size = target.size();
         let viewport = cat_effects::RenderTarget::new(scale).with_size(size.width, size.height);
+        let fonts = self.fonts.get(match input.kind {
+            cat_effects::EffectKind::Meow => input.text,
+            // 睡着一会儿才冒出 Z，提前开始读字体
+            cat_effects::EffectKind::Sleep => "Z",
+            _ => "",
+        });
+        // 中断玩耍时玩具仍在淡出，落爪等特效应能同时显示。
         let (keyboard, toy, effect) = perf::time(Phase::Effects, || {
+            let visible = cat_effects::is_effect_visible(&input);
             (
-                scene.keyboard().map(|kb| (true, cat_effects::render_keyboard(&kb, viewport))),
-                scene.toy().map(|toy| (false, cat_effects::render_toy(&toy, viewport))),
-                cat_effects::is_effect_visible(&input)
-                    .then(|| (false, cat_effects::render_effect(&input, &self.fonts, viewport))),
+                scene.keyboard().and_then(|keyboard| self.keyboard.keyboard(&keyboard, viewport)),
+                scene.toy().and_then(|toy| self.toy.toy(&toy, viewport)),
+                fonts.filter(|_| visible).and_then(|fonts| self.effect.effect(&input, fonts, viewport)),
             )
         });
-        // 小键盘用 DST_OVER 画在角色下层（前爪压在键帽上）；玩具与特效画在上层。
-        for (behind, image) in keyboard.into_iter().chain(toy).chain(effect) {
-            if self.effect.as_ref().is_none_or(|tex| tex.size() != size) {
-                self.effect = Some(self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("effects"),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                }));
+        self.layers.clear();
+        // 小键盘在角色下面（前爪压在键帽上），玩具与特效在上面。
+        for (image, behind) in [(keyboard, true), (toy, false), (effect, false)] {
+            if let Some(Painted { data, width, rect }) = image {
+                self.layers.add(&self.renderer, Layer { data, width, rect, at: [0, 0], behind });
             }
-            let tex = self.effect.as_ref().unwrap();
-            self.queue.write_texture(
-                tex.as_image_copy(),
-                &image.data,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size.width), rows_per_image: None },
-                size,
-            );
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            let blitter = if behind { &self.blend_behind } else { &self.blend };
-            blitter.copy(&self.device, &mut encoder, &tex.create_view(&Default::default()), &view);
-            self.queue.submit([encoder.finish()]);
         }
+        self.renderer.draw_with(
+            &drawing,
+            &self.skin.as_ref().unwrap().1,
+            &target.create_view(&Default::default()),
+            View { scale, origin: [0., 0.], height: size.height },
+            &self.layers,
+        );
         Ok(())
     }
 

@@ -1,4 +1,5 @@
 use super::{present::Picture, scale_at, Overlay, Result};
+use crate::redraw::{yarn_look, LastDrawn};
 use cat_effects::{WorkArea, Yarn, YarnInput};
 use windows::Win32::Foundation::POINT;
 
@@ -6,13 +7,15 @@ pub struct Ball {
     pub yarn: Yarn,
     window: Overlay,
     image: Option<Picture>,
+    drawn: LastDrawn<(i32, i32, u32, u64)>,
 }
 impl Ball {
     pub fn new() -> Result<Self> {
-        Ok(Self { yarn: Yarn::new(), window: Overlay::ball()?, image: None })
+        Ok(Self { yarn: Yarn::new(), window: Overlay::ball()?, image: None, drawn: LastDrawn::new() })
     }
     pub fn hide(&mut self) {
         self.yarn.remove();
+        self.drawn.forget();
         self.window.show(false);
     }
     /// 放在 `at` 旁边不动，或收起。
@@ -41,6 +44,10 @@ impl Ball {
             scale,
             work_area,
         });
+        // 停住后画面和位置都不变，窗口会一直保留上次的内容。
+        if !self.drawn.changed(yarn_look(&self.yarn, scale)) {
+            return Ok(());
+        }
         let mut image = self.yarn.render(scale as f32, Default::default());
         for pixel in image.data.chunks_exact_mut(4) {
             pixel.swap(0, 2);
