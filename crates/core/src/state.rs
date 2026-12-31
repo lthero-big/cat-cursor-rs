@@ -6,6 +6,8 @@ use crate::{math::*, Act, Plaything, Rng, Toy, ToySpot};
 #[derive(Clone, Debug)]
 pub struct State {
     pub act: Act,
+    /// 闲置姿势，沿用当前动作的 t。
+    pub idle_move: Option<crate::IdleMove>,
     /// 轻碰光标的画布相对坐标、是否左爪、伸出比例。独立于点击动作。
     pub bat: Option<(V2, bool, f32)>,
     /// 正在玩或看着的毛线球，球心相对脚下的画布坐标。
@@ -62,6 +64,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             act: Act::Idle,
+            idle_move: None,
             bat: None,
             ball: None,
             t: 0.0,
@@ -141,6 +144,7 @@ impl State {
             return;
         }
         self.spin_offset = wrap_angle(self.spin());
+        self.idle_move = None;
         if !matches!(act, Act::Idle | Act::Sit | Act::Swat) {
             self.bat = None;
         }
@@ -260,10 +264,11 @@ impl State {
     pub fn twitching(&self) -> bool {
         self.time > self.twitch_at
     }
-    /// 在朝向之外额外转过的角度：打呼噜时转一圈，晕倒前转两圈。
+    /// 在朝向之外额外转过的角度：闲置转圈或打呼噜时转一圈，晕倒前转两圈。
     pub fn spin(&self) -> f32 {
         self.spin_offset
             + match self.act {
+                Act::Idle => self.idle_move.map_or(0.0, |m| m.turn(self.t)),
                 Act::Purr => smooth(self.t / 2.0) * 2.0 * PI,
                 Act::Fall => smooth(self.t / 0.8) * 4.0 * PI,
                 _ => 0.0,

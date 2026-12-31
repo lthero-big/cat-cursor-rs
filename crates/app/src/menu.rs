@@ -22,8 +22,9 @@ pub const MOTION_END: usize = SPEED + LIMITS.len();
 pub const STUDIO: usize = MOTION_END;
 pub const UPDATE: usize = STUDIO + 1;
 pub const AUTO_UPDATE: usize = STUDIO + 2;
+pub const IDLE_MOVES: usize = STUDIO + 3;
 /// 从这里开始是各个角色。
-pub const FIRST: usize = STUDIO + 3;
+pub const FIRST: usize = STUDIO + 4;
 
 /// 扒拉光标、醒后等待和追光标速度。其他编号什么也不改，返回 `false`。
 pub fn motion(s: &mut Settings, id: usize) -> bool {
@@ -83,7 +84,7 @@ mod tests {
         ids.extend(SLEEP..SLEEP + WAITS.len());
         ids.extend(FALL..FALL + WAITS.len());
         ids.extend(SPEED..SPEED + LIMITS.len());
-        ids.extend([STUDIO, UPDATE, AUTO_UPDATE, FIRST]);
+        ids.extend([STUDIO, UPDATE, AUTO_UPDATE, IDLE_MOVES, FIRST]);
         assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
     }
 }

@@ -10,6 +10,7 @@ pub(super) enum Kind {
     Daze,
     Toy,
     Nap,
+    Move(IdleMove),
 }
 
 /// 醒来后先在原地活动，时间到了再追光标。
@@ -56,6 +57,10 @@ impl Pause {
             Kind::Nap => {
                 let nap = (d - WAKE - 0.7).min(2.);
                 [(Act::Sleep, nap), (Act::Wake, WAKE), (Act::Walk, d - WAKE - nap)]
+            }
+            Kind::Move(m) => {
+                let run = f64::from(m.duration()).min(d);
+                [(Act::Idle, run), (Act::Walk, (d - run).max(0.)), none]
             }
         }
     }
@@ -114,9 +119,19 @@ impl Follower {
                 let length = if fall { self.fall_wait } else { self.sleep_wait };
                 let last = &mut self.last_kind[fall as usize];
                 let mut kinds = pool(fall, length, self.toy != Plaything::None && self.ball.is_none()).to_vec();
+                if self.idle_moves {
+                    for spec in IdleMove::SPECS {
+                        if (!fall || spec.after_fall) && f64::from(spec.duration) <= length + 1e-6 {
+                            kinds.push(Kind::Move(spec.kind));
+                        }
+                    }
+                }
                 kinds.retain(|k| Some(*k) != *last);
                 let kind = kinds[self.recovery_rng.range(0., kinds.len() as f64) as usize];
                 *last = Some(kind);
+                if let Kind::Move(m) = kind {
+                    self.last_idle_move = Some(m);
+                }
                 self.pause = Some(Pause { origin: self.pos, fall, elapsed: 0., length, kind });
             }
         }
@@ -133,25 +148,43 @@ impl Follower {
         // 走得久就多来回几趟，步子不会慢得像在滑。
         let trips = (len / 1.8).round().max(1.);
         let phase = t / len * trips * TAU;
-        // 走路时朝向前进方向，其他动作只轻轻左右看。
-        let swing = match action {
-            Act::Walk => 1.,
-            Act::Idle => 0.5,
-            _ => 0.2,
-        };
-        self.face((-FRAC_PI_2 + side * swing * libm::sin(phase)) as f32, dt);
-        if action == Act::Walk {
-            let stride = side * (len * 30.).min(32.) * self.scale();
-            self.pos.x = p.origin.x + stride * 0.5 * (1. - libm::cos(phase));
-            self.state.gait = 1.8;
-        }
-        if action == Act::Play {
-            if act != Act::Play {
-                self.state.toys = self.toy;
-                self.state.play_toy(self.toy.pick(&mut self.recovery_rng), false);
+        // 走路时朝向前进方向，做闲置小动作时稳住朝向，其他动作轻轻左右看。
+        if let Kind::Move(m) = p.kind {
+            if action == Act::Idle {
+                let front = if cos(self.state.heading) <= 0.0 { -2.35 } else { -0.8 };
+                self.face(front, dt);
+                if self.state.act != Act::Idle || self.state.idle_move != Some(m) {
+                    self.state.play(Act::Idle, true);
+                    self.state.idle_move = Some(m);
+                }
+            } else {
+                let swing = 1.;
+                self.face((-FRAC_PI_2 + side * swing * libm::sin(phase)) as f32, dt);
+                let stride = side * (len * 30.).min(32.) * self.scale();
+                self.pos.x = p.origin.x + stride * 0.5 * (1. - libm::cos(phase));
+                self.state.gait = 1.8;
+                self.state.play(action, false);
             }
         } else {
-            self.state.play(action, false);
+            let swing = match action {
+                Act::Walk => 1.,
+                Act::Idle => 0.5,
+                _ => 0.2,
+            };
+            self.face((-FRAC_PI_2 + side * swing * libm::sin(phase)) as f32, dt);
+            if action == Act::Walk {
+                let stride = side * (len * 30.).min(32.) * self.scale();
+                self.pos.x = p.origin.x + stride * 0.5 * (1. - libm::cos(phase));
+                self.state.gait = 1.8;
+            }
+            if action == Act::Play {
+                if act != Act::Play {
+                    self.state.toys = self.toy;
+                    self.state.play_toy(self.toy.pick(&mut self.recovery_rng), false);
+                }
+            } else {
+                self.state.play(action, false);
+            }
         }
         p.elapsed += dt;
         self.pause = Some(p);

@@ -10,6 +10,7 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
             (Toy, "闲置玩具"),
             (Keys, "键盘互动"),
             (Bat, "闲时扒拉光标"),
+            (IdleMoves, "闲置小动作"),
             (SleepWait, "睡醒后多久追光标"),
             (FallWait, "晕倒醒来后多久追光标"),
             (Chase, "醒后追光标速度"),
@@ -279,6 +280,7 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32) {
                         Dot => s.show_dot,
                         Keys => s.keyboard_interact,
                         Bat => s.bat_cursor,
+                        IdleMoves => s.idle_moves,
                         _ => s.sounds,
                     };
                     p.rect(
