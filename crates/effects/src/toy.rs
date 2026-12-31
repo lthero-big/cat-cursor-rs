@@ -182,7 +182,7 @@ fn paint_toy(pixmap: &mut Pixmap, toy: ToyKind, t: f32, accent: Rgb, tx: Transfo
     match toy {
         ToyKind::Mouse => paint_mouse(pixmap, t, tx),
         ToyKind::Feather => paint_feather(pixmap, t, tx),
-        ToyKind::Fish => paint_fish(pixmap, t, tx),
+        ToyKind::Fish => paint_fish(pixmap, t, tx, Rgb::from_hex(0x4FA9D8)),
         ToyKind::Yarn => paint_yarn(pixmap, accent, tx),
     }
 }
@@ -287,7 +287,7 @@ fn paint_feather(pixmap: &mut Pixmap, t: f32, tx: Transform) {
     }
 }
 
-fn paint_fish(pixmap: &mut Pixmap, t: f32, tx: Transform) {
+pub(crate) fn paint_fish(pixmap: &mut Pixmap, t: f32, tx: Transform, color: Rgb) {
     let w = libm::sinf(t * 13.0) * 2.0;
 
     let fin = {
@@ -317,7 +317,7 @@ fn paint_fish(pixmap: &mut Pixmap, t: f32, tx: Transform) {
         fill_outlined(pixmap, p, Rgb::from_hex(0xF08A4B), tx);
     }
     if let Some(p) = &body {
-        fill_outlined(pixmap, p, Rgb::from_hex(0x4FA9D8), tx);
+        fill_outlined(pixmap, p, color, tx);
     }
 
     // 鱼身三条白色弧纹

@@ -7,6 +7,8 @@
 
 mod effects;
 mod font;
+mod food;
+pub use food::render_food;
 mod toy;
 mod types;
 mod yarn;

@@ -97,6 +97,12 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
             rot = sin(time * 3.0) * 0.15;
             (1.0, 1.0)
         }
+        Act::Lift => {
+            y = 16.0;
+            rot = sin(t * 5.0) * 0.13;
+            tall(1.08)
+        }
+        Act::Eat => tall(1.0 - (0.16 + 0.07 * sin(t * 16.0)) * ((1.2 - t) * 4.0).clamp(0.0, 1.0)),
         Act::Play => {
             rot = left * 0.08 + sin(time * 8.0) * 0.1;
             y = sin(time * 4.0).abs() * 7.0;
