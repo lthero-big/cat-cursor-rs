@@ -362,6 +362,17 @@ impl Canvas {
         }
         pixmap(image::imageops::crop_imm(&img, l, u, r - l + 1, b - u + 1).to_image())
     }
+    pub fn toy(&mut self, index: usize, x: i32, y: i32) {
+        use cat_effects::{render_toy_icon, ToyKind};
+        static TOYS: [std::sync::OnceLock<Pixmap>; 4] = [const { std::sync::OnceLock::new() }; 4];
+        let image = TOYS[index].get_or_init(|| {
+            let img = render_toy_icon(ToyKind::ALL[index]);
+            let size = tiny_skia::IntSize::from_wh(img.width, img.height).unwrap();
+            Pixmap::from_vec(img.data, size).unwrap()
+        });
+        let k = self.scale;
+        blit(&mut self.base, image, [x as f32 * k, y as f32 * k], [49. * k, 39. * k])
+    }
     pub fn icon(&mut self, c: &Character, o: &Outfit, x: i32, y: i32, w: i32, h: i32) {
         let key = format!("{}-{}-{:?}", c.id, w > 70, o);
         if !self.icons.contains_key(&key) {

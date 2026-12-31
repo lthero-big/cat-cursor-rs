@@ -94,7 +94,7 @@ pub enum Status {
 }
 
 impl Status {
-    /// 托盘菜单的文字，以及能不能点。
+    /// 设置页更新按钮的文字，以及能不能点。
     pub fn menu(&self) -> (String, bool) {
         match self {
             Self::Off => ("检查更新（此版本不支持）".into(), false),
@@ -102,6 +102,10 @@ impl Status {
             Self::Downloading(v) => (format!("正在下载 {v}…"), false),
             Self::Ready(v) => (format!("新版本 {v} 已就绪，点此重启"), true),
             Self::Manual(v) => (format!("新版本 {v} 需手动下载…"), true),
+            Self::UpToDate => ("已是最新 · 再次检查".into(), true),
+            Self::Failed(_) => ("检查更新失败 · 重试".into(), true),
+            Self::Skipped(v) => (format!("已跳过 {v} · 检查更新"), true),
+            Self::Updated(v) => (format!("已更新到 {v} · 检查更新"), true),
             _ => ("检查更新".into(), true),
         }
     }

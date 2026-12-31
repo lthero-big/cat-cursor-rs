@@ -83,6 +83,8 @@ pub enum Field {
     Keys,
     Speed,
     Toy,
+    AutoUpdate,
+    Version,
     Bat,
     IdleMoves,
     /// 睡醒后、晕倒醒来后多久追光标。
@@ -105,7 +107,8 @@ pub enum Action {
     /// 加减按钮，每次一档。
     Step(Field, i32),
     Limit(usize),
-    ToyMenu,
+    CheckUpdate,
+    InstallUpdate,
     ToyPick(usize),
     /// 换装页切换部位。
     Tab(usize),
@@ -145,6 +148,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Slide(Size) => s.size = (36. + 114. * value).round(),
         Slide(Opacity) => s.opacity = (30. + 70. * value).round() / 100.,
         Slide(Volume) if s.sounds => s.sound_volume = (5. + 95. * value).round() / 100.,
+        Toggle(AutoUpdate) => s.auto_update = !s.auto_update,
         Toggle(Startup) => s.open_settings_on_start = !s.open_settings_on_start,
         Toggle(Bat) => s.bat_cursor = !s.bat_cursor,
         Toggle(IdleMoves) => s.idle_moves = !s.idle_moves,
@@ -195,6 +199,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
 
 pub struct Studio {
     pub settings: Settings,
+    status: crate::update::Status,
     all: Vec<Character>,
     page: usize,
     scroll: i32,
@@ -218,6 +223,7 @@ impl Studio {
     pub fn new(settings: Settings, scale: f32, gpu: cat_render::Offscreen) -> Result<Self, String> {
         Ok(Self {
             settings,
+            status: crate::update::Status::Off,
             all: cat_core::builtins(),
             page: 0,
             scroll: 0,
@@ -244,6 +250,10 @@ impl Studio {
     }
     pub fn resize(&mut self, scale: f32) {
         self.dirty |= self.canvas.resize(scale);
+    }
+    pub fn update_status(&mut self, status: crate::update::Status) {
+        self.status = status;
+        self.dirty = true;
     }
     pub fn sync(&mut self, s: Settings) {
         self.settings = s;
@@ -300,7 +310,7 @@ impl Studio {
                     self.popup = Some(a);
                     return None;
                 }
-                ToyMenu | Delete(_) => {
+                Delete(_) => {
                     self.popup = Some(a);
                     return None;
                 }
@@ -419,6 +429,7 @@ mod tests {
             Toggle(Bat),
             Toggle(IdleMoves),
             Toggle(Startup),
+            Toggle(AutoUpdate),
             Step(SleepWait, 1),
             Step(FallWait, -1),
             Limit(2),
@@ -445,7 +456,7 @@ mod tests {
             (s.sleep_wait, s.fall_wait, s.chase_limit, s.bat_cursor, s.idle_moves),
             (3., 1., 2400., false, false)
         );
-        assert!(!s.open_settings_on_start);
+        assert!(!s.open_settings_on_start && !s.auto_update);
         assert_eq!(s.toy, Plaything::Mouse);
         assert_eq!(s.selected, "marmalade");
         assert_eq!(s.presets.len(), 1);
@@ -619,30 +630,35 @@ mod tests {
         press(&mut ui, Page(1));
         assert!(ui.canvas.hits.iter().all(|(_, a)| matches!(a, Page(_) | Close)));
     }
-    /// 新选项点得到；托盘改动会同步过来；玩具菜单无论滚到哪里都在按钮旁边，不出窗口。
+    /// 玩具单击生效，更新状态决定按钮能否点击。
     #[test]
     fn settings_page() {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
         press(&mut ui, Page(2));
-        let mut menus = 0;
-        for _ in 0..=pages::overflow() {
-            if let Some(&(r, _)) = ui.canvas.hits.iter().find(|(_, a)| *a == ToyMenu) {
-                press(&mut ui, ToyMenu);
-                let rows: Vec<_> =
-                    ui.canvas.hits.iter().filter(|(_, a)| matches!(a, ToyPick(_))).map(|(r, _)| *r).collect();
-                let (top, bottom) = (rows[0].y, rows[5].y + rows[5].h);
-                assert!(top > 68 && bottom < 640, "{top}..{bottom}");
-                assert!(bottom <= r.y || top >= r.y + r.h, "菜单盖住了按钮：{top}..{bottom}，{}", r.y);
-                press(&mut ui, ToyPick(3));
-                assert_eq!((ui.settings.toy, ui.popup), (Plaything::Mouse, None));
-                menus += 1;
-            }
-            ui.wheel(1);
-            ui.frame(0.6);
+        use crate::update::Status;
+        for (i, toy) in Plaything::ALL.into_iter().enumerate() {
+            press(&mut ui, ToyPick(i));
+            assert_eq!((ui.settings.toy, ui.popup), (toy, None));
         }
-        assert!(menus > 5);
-        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Startup)), "滚到底能看到最后一项");
+        ui.wheel(100);
+        for (status, enabled) in [
+            (Status::Off, false),
+            (Status::Checking, false),
+            (Status::UpToDate, true),
+            (Status::Failed("offline".into()), true),
+            (Status::Ready("0.2.0".parse().unwrap()), true),
+        ] {
+            let action = if matches!(status, Status::Ready(_)) { InstallUpdate } else { CheckUpdate };
+            ui.update_status(status);
+            ui.frame(0.6);
+            assert_eq!(ui.canvas.hits.iter().any(|(_, a)| *a == action), enabled);
+        }
+        let auto = ui.settings.auto_update;
+        press(&mut ui, Toggle(AutoUpdate));
+        assert_ne!(auto, ui.settings.auto_update);
+        ui.wheel(-5);
+        ui.frame(0.6);
         press(&mut ui, Toggle(Bat));
         press(&mut ui, Toggle(IdleMoves));
         press(&mut ui, Step(SleepWait, 1));
@@ -742,15 +758,12 @@ mod tests {
             press(&mut ui, ConfirmDelete(3));
             press(&mut ui, Page(2));
             shot(&mut ui, "10-settings");
-            press(&mut ui, ToyMenu);
+            press(&mut ui, ToyPick(3));
             shot(&mut ui, "13-toys");
-            press(&mut ui, Cancel);
-            ui.wheel(5);
-            ui.frame(0.6);
-            press(&mut ui, ToyMenu);
-            shot(&mut ui, "14-toys-scrolled");
-            press(&mut ui, Cancel);
-            ui.wheel(-5);
+            ui.update_status(crate::update::Status::UpToDate);
+            ui.wheel(100);
+            shot(&mut ui, "14-update");
+            ui.wheel(-100);
             ui.frame(0.6);
             let click = |ui: &mut Studio, x, y| {
                 ui.input(x, y, true);
@@ -761,7 +774,7 @@ mod tests {
             assert!(!ui.settings.hide_pointer);
             click(&mut ui, 890, 356);
             assert!(ui.settings.show_dot);
-            ui.wheel(10);
+            ui.wheel(11);
             shot(&mut ui, "11-sound");
             click(&mut ui, 890, 448);
             assert!(!ui.settings.sounds);
