@@ -67,6 +67,9 @@ impl<'de> Deserialize<'de> for Plaything {
     }
 }
 
+/// “大小”最大能调到多少，100 是角色的标准大小。
+pub const MAX_SIZE: f64 = 150.;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -152,7 +155,7 @@ impl Settings {
             x if x < 2000. => 1600.,
             _ => 2400.,
         };
-        self.size = bounded(self.size, 36., 150., 72.);
+        self.size = bounded(self.size, 36., MAX_SIZE, 72.);
         self.opacity = bounded(self.opacity, 0.3, 1., 1.);
         self.sound_volume = bounded(self.sound_volume, 0.05, 1., 0.5);
         if self.follow_speed <= 0. || !self.drag_speed().is_finite() {

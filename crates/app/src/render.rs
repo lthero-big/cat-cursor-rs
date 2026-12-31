@@ -25,9 +25,29 @@ pub struct Gpu {
     pub name: String,
 }
 
-/// 给定缩放比例下画布的像素大小。
-pub fn canvas_size(scale: f64) -> (u32, u32) {
-    ((cat_core::CANVAS.0 as f64 * scale).ceil() as u32, (cat_core::CANVAS.1 as f64 * scale).ceil() as u32)
+/// 一块能放下整张画布的画面。脚底总在同一个像素上，所以换大小时画面不用移动，也不用重建。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// 宽和高，像素。
+    pub size: (u32, u32),
+    /// 脚底离左边和上边多远，像素。
+    pub feet: (u32, u32),
+}
+
+impl Frame {
+    /// 角色不大于 `scale` 时都放得下。
+    pub fn new(scale: f64) -> Self {
+        let up = |v: f32| (f64::from(v) * scale).ceil() as u32;
+        let ((w, h), (x, y)) = (cat_core::CANVAS, cat_core::ORIGIN);
+        let feet = (up(x), up(h - y));
+        Self { size: (feet.0 + up(w - x), feet.1 + up(y)), feet }
+    }
+
+    /// 画布左下角离画面左边和下边多远，像素。
+    fn margin(&self, scale: f64) -> (f64, f64) {
+        let (x, y) = cat_core::ORIGIN;
+        (f64::from(self.feet.0) - f64::from(x) * scale, f64::from(self.size.1 - self.feet.1) - f64::from(y) * scale)
+    }
 }
 
 impl Gpu {
@@ -72,16 +92,25 @@ impl Gpu {
         self.renderer.timings()
     }
 
-    fn draw(&mut self, target: &wgpu::Texture, scene: &Scene, scale: f64) -> Result<(), Box<dyn Error>> {
+    /// `target` 的大小要与 `frame` 相同，角色不能超出 `frame` 放得下的大小。
+    fn draw(&mut self, target: &wgpu::Texture, frame: &Frame, scene: &Scene, scale: f64) -> Result<(), Box<dyn Error>> {
         let c = scene.character;
         if self.skin.as_ref().is_none_or(|(id, _)| id != &c.id) {
             self.skin = Some((c.id.clone(), self.renderer.load(c)?));
         }
         let drawing = scene.draw();
-        let scale = scale as f32;
+        let (left, below) = frame.margin(scale);
         let input = scene.effect(&drawing);
-        let size = target.size();
-        let viewport = cat_effects::RenderTarget::new(scale).with_size(size.width, size.height);
+        // 小图只画画布那么大，与画面多大无关；从整像素开始，不足一个像素的部分算进画布的偏移。
+        let (width, height) = {
+            let ((w, h), pixels) =
+                (cat_core::CANVAS, |from: f64, v: f32| (from.fract() + f64::from(v) * scale).ceil() as u32);
+            (pixels(left, w), pixels(below, h))
+        };
+        let at = [left as i32, frame.size.1 as i32 - below as i32 - height as i32];
+        let viewport = cat_effects::RenderTarget::new(scale as f32)
+            .with_offset((-left.fract() / scale) as f32, (-below.fract() / scale) as f32)
+            .with_size(width, height);
         let fonts = self.fonts.get(match input.kind {
             cat_effects::EffectKind::Meow => input.text,
             // 睡着一会儿才冒出 Z，提前开始读字体
@@ -101,22 +130,32 @@ impl Gpu {
         // 小键盘在角色下面（前爪压在键帽上），玩具与特效在上面。
         for (image, behind) in [(keyboard, true), (toy, false), (effect, false)] {
             if let Some(Painted { data, width, rect }) = image {
-                self.layers.add(&self.renderer, Layer { data, width, rect, at: [0, 0], behind });
+                self.layers.add(&self.renderer, Layer { data, width, rect, at, behind });
             }
         }
         self.renderer.draw_with(
             &drawing,
             &self.skin.as_ref().unwrap().1,
             &target.create_view(&Default::default()),
-            View { scale, origin: [0., 0.], height: size.height },
+            View {
+                scale: scale as f32,
+                origin: [(-left / scale) as f32, (-below / scale) as f32],
+                height: frame.size.1,
+            },
             &self.layers,
         );
         Ok(())
     }
 
-    pub fn present(&mut self, frame: wgpu::SurfaceTexture, scene: &Scene, scale: f64) -> Result<(), Box<dyn Error>> {
-        perf::time(Phase::Draw, || self.draw(&frame.texture, scene, scale))?;
-        perf::time(Phase::Present, || self.queue.present(frame));
+    pub fn present(
+        &mut self,
+        texture: wgpu::SurfaceTexture,
+        frame: &Frame,
+        scene: &Scene,
+        scale: f64,
+    ) -> Result<(), Box<dyn Error>> {
+        perf::time(Phase::Draw, || self.draw(&texture.texture, frame, scene, scale))?;
+        perf::time(Phase::Present, || self.queue.present(texture));
         Ok(())
     }
 
@@ -128,7 +167,7 @@ impl Gpu {
         scale: f64,
         take: impl FnOnce(&mut dyn Iterator<Item = &[u8]>),
     ) -> Result<(), Box<dyn Error>> {
-        perf::time(Phase::Draw, || self.draw(&off.texture, scene, scale))?;
+        perf::time(Phase::Draw, || self.draw(&off.texture, &off.frame, scene, scale))?;
         perf::time(Phase::Present, || self.read_back(off, take))
     }
 
@@ -164,10 +203,12 @@ pub struct Offscreen {
     texture: wgpu::Texture,
     buffer: wgpu::Buffer,
     row: u32,
+    pub frame: Frame,
 }
 
 impl Offscreen {
-    pub fn new(gpu: &Gpu, (width, height): (u32, u32)) -> Self {
+    pub fn new(gpu: &Gpu, frame: Frame) -> Self {
+        let (width, height) = frame.size;
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -186,7 +227,7 @@ impl Offscreen {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Self { texture, buffer, row }
+        Self { texture, buffer, row, frame }
     }
 }
 
@@ -201,8 +242,9 @@ mod tests {
         let instance = device::instance();
         let (mut gpu, _) = Gpu::new(&instance, None).unwrap();
         for scale in [0.72, 1.08] {
-            let size = canvas_size(scale);
-            let off = Offscreen::new(&gpu, size);
+            let frame = Frame::new(scale);
+            let size = frame.size;
+            let off = Offscreen::new(&gpu, frame);
             for c in cat_core::builtins() {
                 let mut scene = Scene::new(&c, 1, &Default::default());
                 scene.cat.state.play(Act::LeftPaw, true);
@@ -220,6 +262,59 @@ mod tests {
                 assert!(pixels != with_toy, "{}", c.id);
                 assert_eq!(gpu.fault(), None);
             }
+        }
+    }
+
+    #[test]
+    fn every_size_fits_around_the_same_feet() {
+        for largest in [1.5, 1.875, 2.25, 3.0] {
+            let room = Frame::new(largest);
+            for n in 0..=100 {
+                let scale = 0.3 + (largest - 0.3) * f64::from(n) / 100.;
+                let (left, below) = room.margin(scale);
+                let (w, h) = (f64::from(cat_core::CANVAS.0) * scale, f64::from(cat_core::CANVAS.1) * scale);
+                assert!(left > -1e-6 && below > -1e-6, "{scale} / {largest}");
+                assert!(left + w < f64::from(room.size.0) + 1e-6 && below + h < f64::from(room.size.1) + 1e-6);
+            }
+        }
+    }
+
+    /// 在大画面里画小角色，与画面刚好够大时相同：小键盘、玩具、特效和角色对得上，也没有画到外面。
+    #[test]
+    #[ignore = "需要可用的显卡或软件渲染驱动"]
+    fn a_larger_frame_shows_the_same_picture() {
+        let instance = device::instance();
+        let (mut gpu, _) = Gpu::new(&instance, None).unwrap();
+        let all = cat_core::builtins();
+        for (id, scale) in [("midnight", 0.36), ("midnight", 0.72), ("fox", 1.13), ("frog", 0.72), ("bear", 1.5)] {
+            let c = all.iter().find(|c| c.id == id).unwrap();
+            let mut scene = Scene::new(c, 1, &Default::default());
+            scene.cat.state.play(Act::LeftPaw, true);
+            scene.cat.state.t = 0.18;
+            (scene.cat.state.toy_show, scene.cat.state.key_show) = (0.8, 1.);
+            let part = Frame::new(scale);
+            let tight = Offscreen::new(&gpu, part);
+            // 边缘抗锯齿按 2 × 2 像素一组计算，错开偶数个像素才能逐像素比较；只容许个别像素有舍入误差
+            let ((w, h), (x, y)) = (part.size, part.feet);
+            let room = Offscreen::new(&gpu, Frame { size: (w + 200, h + 120), feet: (x + 94, y + 70) });
+            let mut read = |off: &Offscreen| {
+                let mut out = Vec::new();
+                gpu.read(off, &scene, scale, |rows| rows.for_each(|r| out.extend_from_slice(r))).unwrap();
+                out
+            };
+            let (a, whole) = (read(&tight), read(&room));
+            let row = (w + 200) as usize * 4;
+            let b: Vec<u8> = whole
+                .chunks_exact(row)
+                .skip(70)
+                .take(h as usize)
+                .flat_map(|r| &r[94 * 4..(94 + w as usize) * 4])
+                .copied()
+                .collect();
+            let far = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 3).count();
+            assert!(a.len() == b.len() && far <= 8, "{id} {scale}：{far} / {}", a.len());
+            let seen = |p: &[u8]| p.chunks_exact(4).filter(|p| p[3] > 0).count();
+            assert!(seen(&b) > 500 && seen(&b) == seen(&whole), "{id} {scale}：画到了外面");
         }
     }
 }

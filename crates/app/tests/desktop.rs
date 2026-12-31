@@ -153,12 +153,15 @@ impl Shot {
             ReleaseDC(None, screen);
         });
         let shot = Self { width: width as usize, height: height as usize, data };
+        shot.save(name);
+        shot
+    }
+    fn save(&self, name: &str) {
         if let Some(dir) = std::env::var_os("DESKPAW_SHOTS") {
-            let mut file = format!("P6\n{width} {height}\n255\n").into_bytes();
-            shot.data.iter().for_each(|p| file.extend([p[2], p[1], p[0]]));
+            let mut file = format!("P6\n{} {}\n255\n", self.width, self.height).into_bytes();
+            self.data.iter().for_each(|p| file.extend([p[2], p[1], p[0]]));
             std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), file).unwrap();
         }
-        shot
     }
     fn count(&self, test: impl Fn(&[u8; 4]) -> bool) -> usize {
         self.data.iter().filter(|p| test(p)).count()
@@ -517,6 +520,143 @@ fn settings_window(own: &[[u8; 4]]) {
     let gpus = log.lines().filter(|l| l.contains("设置窗口：使用 ")).collect::<Vec<_>>();
     assert!(gpus.len() == 2 && gpus.iter().all(|l| l.contains("Dx12")), "设置窗口没有使用 DX12：{gpus:?}");
     quit(child, own, "打开设置后退出");
+}
+
+/// 屏幕上的一帧里，小猫的深色像素：多少个、最高和最低在哪一行。
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    dark: usize,
+    top: i32,
+    bottom: i32,
+}
+
+impl Seen {
+    fn height(&self) -> i32 {
+        self.bottom - self.top + 1
+    }
+}
+
+/// 拖动设置窗口里的“大小”，同时不停截屏：每一帧都有完整的小猫，大小连续变化，脚底不动。
+fn resizes_smoothly(display: &str, own: &[[u8; 4]]) {
+    const FEET: POINT = POINT { x: 250, y: 262 };
+    // 最大时整张画布占的范围
+    const AREA: RECT = RECT { left: 66, top: 15, right: 434, bottom: 353 };
+    let root = std::env::temp_dir().join(format!("deskpaw-resize-{}-{display}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = cat_settings::Store::open(root.join("DeskPaw")).unwrap();
+    store
+        .update(|s| {
+            s.auto_update = false;
+            // 坐着不动，画面里只有大小在变
+            s.follow_cursor = false;
+            s.pet_position = Some([FEET.x.into(), (-FEET.y).into()]);
+            s.toy = cat_settings::Plaything::None;
+            s.naps = false;
+            s.bat_cursor = false;
+            s.size = 36.;
+        })
+        .unwrap();
+    store.flush().unwrap();
+    drop(store);
+
+    let mut child = exe_in(&root, &["--display", display]);
+    let look = || {
+        let (width, height) = (AREA.right - AREA.left, AREA.bottom - AREA.top);
+        let data = pixels(width, height, |dc| unsafe {
+            let screen = GetDC(None);
+            BitBlt(dc, 0, 0, width, height, Some(screen), AREA.left, AREA.top, SRCCOPY | CAPTUREBLT).unwrap();
+            ReleaseDC(None, screen);
+        });
+        let shot = Shot { width: width as usize, height: height as usize, data };
+        let dark = |p: &[u8; 4]| p[..3].iter().all(|c| *c < 60);
+        let mut rows = shot.data.chunks(shot.width).enumerate().filter(|(_, row)| row.iter().any(dark)).map(|r| r.0);
+        let top = rows.next().unwrap_or(0) as i32;
+        let bottom = rows.next_back().map_or(top, |y| y as i32);
+        (Seen { dark: shot.dark(), top: AREA.top + top, bottom: AREA.top + bottom }, shot)
+    };
+    wait_for("小猫出现", 60, || {
+        assert_eq!(child.try_wait().unwrap(), None, "程序提前退出：{}", log_of(&child));
+        overlay().is_some() && look().0.dark > 200
+    });
+    open_studio();
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    // 设置窗口放在小猫下方，不挡住它
+    let settings = studio().unwrap();
+    unsafe { SetWindowPos(settings, Some(HWND_TOPMOST), 0, 400, 0, 0, SWP_NOSIZE) }.unwrap();
+    let page = studio_page(&format!("{display}-resize-studio"));
+    click_studio(592, 34);
+    wait_for("换到设置页", 60, || {
+        assert_running(&mut child);
+        differs(&studio_page(&format!("{display}-resize-studio")), &page) > 10
+    });
+
+    // 滑块从最左拖到最右再拖回来，每步约一格
+    let r = rect(settings);
+    let unit = |v: i32| v * (r.right - r.left) / 960;
+    let slide = |x: i32| unsafe { SetCursorPos(r.left + unit(x), r.top + unit(218)) }.unwrap();
+    let steps = 121;
+    let place = |step: i32| 565 + 2 * if step <= steps { step } else { 2 * steps - step };
+    slide(place(0));
+    pump(Duration::from_millis(300));
+    send(&[button(MOUSEEVENTF_LEFTDOWN)]);
+    pump(Duration::from_millis(300));
+    let mut seen: Vec<(Seen, Shot)> = Vec::new();
+    let start = Instant::now();
+    let end = Duration::from_millis(500);
+    let pace = Duration::from_millis(30);
+    while start.elapsed() < pace * (2 * steps as u32) + end {
+        let step = ((start.elapsed().as_millis() / pace.as_millis()) as i32).min(2 * steps);
+        slide(place(step));
+        seen.push(look());
+        unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.unwrap();
+    }
+    send(&[button(MOUSEEVENTF_LEFTUP)]);
+
+    let sizes: Vec<Seen> = seen.iter().map(|s| s.0).collect();
+    let heights = sizes.iter().filter(|s| s.dark > 0).map(Seen::height);
+    let (small, large) = (heights.clone().min().unwrap_or(0), heights.max().unwrap_or(0));
+    println!("{display}：截了 {} 帧，小猫高 {small} 到 {large}", sizes.len());
+    let mut bad = Vec::new();
+    for (i, now) in sizes.iter().enumerate() {
+        let last = sizes[i.max(1) - 1];
+        // 深色像素约占高度平方的三成，随姿势变化
+        let (height, dark) = (now.height(), now.dark as f64 / f64::from(now.height().pow(2)));
+        let what = if now.dark < 200 || dark < 0.18 {
+            "小猫不完整"
+        } else if dark > 0.6 {
+            "有黑框或残影"
+        } else if last.dark > 0 && (now.bottom - last.bottom).abs() > 5 {
+            "脚底跳动"
+        } else if last.dark > 0 && !(0.8..1.25).contains(&(f64::from(height) / f64::from(last.height()))) {
+            "大小突变"
+        } else {
+            continue;
+        };
+        bad.push(format!("第 {i} 帧{what}：{last:?} → {now:?}"));
+        if bad.len() <= 3 {
+            seen[i].1.save(&format!("{display}-resize-bad-{}", bad.len()));
+        }
+    }
+    assert!(sizes.len() > 100, "截到的帧太少：{}", sizes.len());
+    assert!(large > 3 * small, "大小没有跟着滑块变化");
+    assert!(bad.is_empty(), "{display}：{} 帧有问题：\n{}", bad.len(), bad.join("\n"));
+
+    // 窗口比小猫大得多时，仍然只有身体点得中，旁边的点击落到下面的窗口
+    let under = |x: i32, y: i32| {
+        unsafe { SetCursorPos(x, y) }.unwrap();
+        pump(Duration::from_millis(300));
+        unsafe { WindowFromPoint(POINT { x, y }) }
+    };
+    wait_for("身体点得中", 10, || Some(under(FEET.x, FEET.y - 16)) == overlay());
+    for (x, y) in [(FEET.x + 60, FEET.y - 16), (FEET.x, FEET.y - 90), (FEET.x - 100, FEET.y - 100)] {
+        assert_ne!(Some(under(x, y)), overlay(), "小猫旁边的空白挡住了 ({x}, {y})");
+        let before = CLICKS.get();
+        send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+        pump(Duration::from_millis(150));
+        assert_eq!(CLICKS.get(), before + 1, "空白处的点击没有穿透 ({x}, {y})");
+    }
+    quit(child, own, "调整大小后退出");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 人为制造故障，见 `platform/windows/fault.rs`。
@@ -892,6 +1032,9 @@ fn works_on_a_real_desktop() {
     check("wgpu", &own);
     check("layered", &own);
     settings_window(&own);
+    for display in ["wgpu", "layered"] {
+        resizes_smoothly(display, &own);
+    }
     survives_faults(&own);
 
     // 新启动的程序接替旧的，且旧程序的守护进程不会撤掉新的圆点

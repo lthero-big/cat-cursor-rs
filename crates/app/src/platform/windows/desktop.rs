@@ -1,9 +1,12 @@
 use super::{present::Picture, scale_at, Overlay, Result, Scene};
 use cat_core::{math::P2, Act, Screen};
 use cat_settings::Store;
+use windows::core::BOOL;
 use windows::Win32::{
-    Foundation::{POINT, RECT},
-    Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+    Foundation::{LPARAM, POINT, RECT},
+    Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    },
 };
 
 pub fn point(p: P2) -> POINT {
@@ -14,6 +17,21 @@ pub fn work_area(at: POINT) -> Result<RECT> {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe { GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut info).ok()? };
     Ok(info.rcWork)
+}
+
+/// “大小”调到最大、放在缩放比例最高的屏幕上时，角色画多大。
+pub fn largest_scale() -> f64 {
+    extern "system" fn visit(_: HMONITOR, _: HDC, area: *mut RECT, most: LPARAM) -> BOOL {
+        // 安全性：`most` 指向下面的局部变量，枚举期间一直有效；`area` 由系统提供。
+        unsafe {
+            let (most, area) = (&mut *(most.0 as *mut f64), &*area);
+            *most = most.max(scale_at(POINT { x: area.left, y: area.top }));
+        }
+        true.into()
+    }
+    let mut most = 1f64;
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(visit), LPARAM(&raw mut most as isize)) };
+    most * cat_settings::MAX_SIZE / 100.
 }
 
 /// 球、角色和跟随的光标都在同一块屏幕上，角色才过得去。
