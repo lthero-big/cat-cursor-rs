@@ -10,18 +10,23 @@ mod fault;
 mod studio;
 mod system;
 mod tray;
+mod update;
 mod usage;
 use crate::backoff::Backoff;
 use crate::options::{Command, Options, Perf};
 use crate::perf::{self, Phase};
 use crate::render::canvas_size;
 use crate::scene::Scene;
+use crate::update::{Status, Updates};
 use cat_core::{math::p2, MouseSample};
 use cat_settings::Store;
 
 use present::Presenter;
 use std::error::Error;
 use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use usage::{Meter, Play};
 use window::{Overlay, INBOX};
@@ -53,10 +58,34 @@ const LEGACY_QUIT: PCWSTR = w!("Local\\CatCursorRs.Quit");
 /// 等旧程序退出的最长时间（毫秒）。
 const TAKEOVER_MS: u32 = 5000;
 
+/// 刚换上的新版本还没有确认。这时出错要直接退出，由旧版本换回，不能停在弹窗上。
+static UNCONFIRMED: AtomicBool = AtomicBool::new(false);
+
+/// 程序文件的路径，启动时取一次。更新会给运行中的程序改名，之后再取可能得到改名后的路径。
+fn exe() -> Result<PathBuf> {
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    if EXE.get().is_none() {
+        let _ = EXE.set(std::env::current_exe()?);
+    }
+    Ok(EXE.get().cloned().unwrap_or_default())
+}
+
+/// 主循环为什么结束。
+#[derive(PartialEq)]
+enum Exit {
+    Quit,
+    /// 换上下载好的新版本并重启。
+    Update,
+}
+
 pub fn run(command: Command) -> Result<()> {
+    exe()?;
     match command {
-        Command::Run(options) => start(options, None),
-        Command::Measure(options, perf) => start(options, Some(perf)),
+        Command::Run(options) => update::launch(options, update::Entry::Usual),
+        Command::Updated(options) => update::launch(options, update::Entry::Updated),
+        Command::RolledBack(options, version) => update::launch(options, update::Entry::RolledBack(version)),
+        // 测量时不检查更新，结果才可比
+        Command::Measure(options, perf) => start(options, Some(perf), &update::Entry::Usual).map(drop),
         Command::Quit => quit_running(),
         Command::Restore => {
             let quit = quit_running();
@@ -71,7 +100,7 @@ pub fn run(command: Command) -> Result<()> {
 /// 写日志并弹窗。设置 `DESKPAW_QUIET` 时不弹窗，供自动测试使用。
 pub fn report(message: &str) {
     log(message);
-    if std::env::var_os("DESKPAW_QUIET").is_none() {
+    if std::env::var_os("DESKPAW_QUIET").is_none() && !UNCONFIRMED.load(Ordering::SeqCst) {
         unsafe {
             MessageBoxW(
                 None,
@@ -157,7 +186,7 @@ fn quit_running() -> Result<()> {
     Ok(())
 }
 
-fn start(options: Options, perf: Option<Perf>) -> Result<()> {
+fn start(options: Options, perf: Option<Perf>, entry: &update::Entry) -> Result<Exit> {
     let quit = Handle(unsafe { CreateEventW(None, false, false, QUIT) }?);
     // 已有一个在运行：请它退出，由新的接替，这样切换显示方式时不用先手动关闭。
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
@@ -190,10 +219,17 @@ fn start(options: Options, perf: Option<Perf>) -> Result<()> {
     if let Err(e) = &guarded {
         log(&format!("守护进程没有启动，本次不替换系统箭头：{e}"));
     }
-    follow_mouse(options, &quit, guarded.is_ok(), perf)
+    follow_mouse(options, &quit, guarded.is_ok(), perf, entry)
 }
 
-fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf: Option<Perf>) -> Result<()> {
+fn follow_mouse(
+    mut options: Options,
+    quit: &Handle,
+    replace_pointer: bool,
+    perf: Option<Perf>,
+    entry: &update::Entry,
+) -> Result<Exit> {
+    let measuring = perf.is_some();
     let meter = perf.map(Meter::new);
     let origin = meter.as_ref().and_then(Meter::origin);
     let mut at = origin.or_else(cursor).unwrap_or_default();
@@ -269,6 +305,11 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
     let mut raised = Instant::now();
     let mut before = Instant::now();
     let mut last_alpha = 255;
+    let mut updates = if measuring { Updates::off() } else { update::watch(store.settings().auto_update) };
+    if let update::Entry::RolledBack(version) = entry {
+        tray.notify(&format!("新版本 {version} 启动失败，已换回 {}", crate::update::VERSION));
+    }
+    let mut unconfirmed = (*entry == update::Entry::Updated).then(Instant::now);
     let short_nap = std::env::var_os("DESKPAW_TRIAL_NAP").is_some();
     loop {
         // 必须用 MsgWaitForMultipleObjectsEx 查看队列。只调用 PeekMessage 时，鼠标静止约 5 秒后
@@ -283,12 +324,12 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
         if unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
             == WAIT_OBJECT_0
         {
-            return Ok(());
+            return Ok(Exit::Quit);
         }
         let mut msg = MSG::default();
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == WM_QUIT {
-                return Ok(());
+                return Ok(Exit::Quit);
             }
             unsafe {
                 let _ = TranslateMessage(&msg);
@@ -297,7 +338,19 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
         }
         let news = INBOX.take();
         if news.quit {
-            return Ok(());
+            return Ok(Exit::Quit);
+        }
+        if unconfirmed.is_some_and(|since| since.elapsed() > crate::update::HEALTHY_AFTER) {
+            updates.confirm();
+            unconfirmed = None;
+        }
+        if let Some(text) = updates.poll() {
+            tray.notify(&text);
+        }
+        match updates.status() {
+            Status::Updated(_) => UNCONFIRMED.store(false, Ordering::SeqCst),
+            Status::Broken(why) => return Err(format!("更新无效：{why}").into()),
+            _ => {}
         }
         // 权限提示等安全界面上读不到位置，保持原处。
         let real = cursor().unwrap_or(at);
@@ -305,7 +358,7 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
         match meter.as_mut().map_or(Ok(Play::Off), |m| m.play(&mut scene))? {
             Play::Off => at = real,
             Play::Step(to, step) => (at, script) = (to, Some(step)),
-            Play::Over => return Ok(()),
+            Play::Over => return Ok(Exit::Quit),
         }
         if let Some(meter) = &mut meter {
             meter.frame(presenter.as_ref().map_or(Vec::new(), Presenter::timings))?;
@@ -315,7 +368,8 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
             tray.add()?;
         }
         let cmd = if news.menu {
-            let cmd = tray.menu(at, store.settings(), &all, ball.yarn.is_present(), scene.cat.food().is_some())?;
+            let (toy, feeding) = (ball.yarn.is_present(), scene.cat.food().is_some());
+            let cmd = tray.menu(at, store.settings(), &all, toy, feeding, updates.status())?;
             // 菜单运行自己的消息循环，关闭后重新采样位置，不重放菜单内的点击。
             at = cursor().unwrap_or(at);
             let mut pending = INBOX.get();
@@ -360,10 +414,26 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
                 desktop::fit(&mut scene, &mut store)?;
             }
         }
+        if cmd == tray::UPDATE || news.balloon {
+            match updates.status() {
+                Status::Ready(_) => {
+                    store.flush()?;
+                    return Ok(Exit::Update);
+                }
+                Status::Manual(_) => update::open_page(),
+                // 点“已是最新”之类的提示不用做什么
+                _ if cmd == tray::UPDATE => updates.check(),
+                _ => {}
+            }
+        }
         match cmd {
             tray::EXIT => {
                 store.flush()?;
-                return Ok(());
+                return Ok(Exit::Quit);
+            }
+            tray::AUTO_UPDATE => {
+                store.update(|s| s.auto_update = !s.auto_update)?;
+                updates.set_auto(store.settings().auto_update);
             }
             tray::FOLLOW => {
                 let follow = !store.settings().follow_cursor;
@@ -380,7 +450,7 @@ fn follow_mouse(mut options: Options, quit: &Handle, replace_pointer: bool, perf
                 store.update(|s| scene.dress(s, choice))?;
             }
             tray::AUDIO => store.update(|s| s.sounds = !s.sounds)?,
-            i if (tray::BAT..tray::FIRST).contains(&i) => {
+            i if (tray::BAT..tray::STUDIO).contains(&i) => {
                 store.update(|s| match i {
                     tray::BAT => s.bat_cursor = !s.bat_cursor,
                     i if i < tray::FALL => s.sleep_wait = tray::WAITS[i - tray::SLEEP],

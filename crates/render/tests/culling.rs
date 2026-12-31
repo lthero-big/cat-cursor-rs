@@ -85,7 +85,8 @@ fn characters_stay_within_budget() {
     let (mean, most) = (areas.iter().sum::<f64>() / areas.len() as f64, areas.iter().cloned().fold(0.0, f64::max));
     println!("骨头 {bones} / 穿满 {dressed_bones}；面积平均 {mean:.3}，最大 {most:.3}");
     assert!(bones <= 44, "没穿衣服最多用了 {bones} 段骨头");
-    assert!(dressed_bones <= 120, "穿满最多用了 {dressed_bones} 段骨头");
+    // 七个部位各穿最复杂的一件，正好用满 `MAX_PRIMS`；其中耳机占 12 段，不戴时没有这部分开销。
+    assert!(dressed_bones <= 128, "穿满最多用了 {dressed_bones} 段骨头");
     assert!(mean <= 0.38 && most <= 0.52, "画的面积变大了：平均 {mean:.3}，最大 {most:.3}");
 }
 

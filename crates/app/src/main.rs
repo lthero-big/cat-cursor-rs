@@ -12,6 +12,7 @@ mod redraw;
 mod render;
 mod scene;
 mod studio;
+mod update;
 
 fn main() -> std::process::ExitCode {
     let done =

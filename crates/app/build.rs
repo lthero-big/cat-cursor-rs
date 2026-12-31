@@ -9,13 +9,16 @@ const BRAND: [u8; 3] = [0xd9, 0x51, 0x2c];
 fn main() {
     println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=DESKPAW_VERSION");
     let env = |name| std::env::var(name).unwrap_or_default();
+    // 程序报告的版本号。打试玩包时可用同名环境变量改写，不必改动 Cargo.toml。
+    let version = std::env::var("DESKPAW_VERSION").unwrap_or_else(|_| env("CARGO_PKG_VERSION"));
+    println!("cargo:rustc-env=DESKPAW_VERSION={version}");
     if env("CARGO_CFG_TARGET_OS") == "windows" && env("CARGO_CFG_TARGET_ENV") == "msvc" {
         let manifest = Path::new(&env("CARGO_MANIFEST_DIR")).join("app.manifest");
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
 
-        let version = env("CARGO_PKG_VERSION");
         let res = build_resources(&version);
         let res_path = PathBuf::from(env("OUT_DIR")).join("deskpaw.res");
         std::fs::write(&res_path, res).expect("写入 Windows 资源文件失败");

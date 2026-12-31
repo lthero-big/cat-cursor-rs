@@ -4,12 +4,17 @@
 //! 设置 `DESKPAW_SHOTS` 时另存截图。
 #![cfg(windows)]
 
+/// 只监听本机的更新服务器。
+#[path = "../../update/src/bin/update-test-server/server.rs"]
+mod server;
+
+use cat_update::{Check, Config, Updater, Version, WinHttp};
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc,
+    mpsc, Arc, Mutex, MutexGuard,
 };
 use std::time::{Duration, Instant};
 use windows::core::w;
@@ -204,7 +209,11 @@ fn copies() -> usize {
 }
 
 fn exe_in(local_appdata: &Path, args: &[&str]) -> Child {
-    Command::new(EXE).env("LOCALAPPDATA", local_appdata).args(args).env("DESKPAW_QUIET", "1").spawn().unwrap()
+    run_file(Path::new(EXE), local_appdata, args)
+}
+
+fn run_file(file: &Path, local_appdata: &Path, args: &[&str]) -> Child {
+    Command::new(file).env("LOCALAPPDATA", local_appdata).args(args).env("DESKPAW_QUIET", "1").spawn().unwrap()
 }
 
 fn exe(args: &[&str]) -> Child {
@@ -632,10 +641,208 @@ fn takes_over_from_legacy_instance(own: &[[u8; 4]]) {
     assert_all_gone(own, "接替旧版后退出");
 }
 
-/// 桌面只有一个，所以各项检查放在同一个测试里依次进行。
+/// 桌面只有一个，测试要轮流使用。
+fn desktop() -> MutexGuard<'static, ()> {
+    static DESKTOP: Mutex<()> = Mutex::new(());
+    DESKTOP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 现在显示着几只桌宠。
+fn overlays() -> usize {
+    let (mut count, mut last) = (0, None);
+    while let Ok(next) = unsafe { FindWindowExW(None, last, w!("DeskPawOverlay"), None) } {
+        count += usize::from(unsafe { IsWindowVisible(next) }.as_bool());
+        last = Some(next);
+    }
+    count
+}
+
+/// 一次升级试验：旧版 0.1.0 放在单独的目录里，设置也单独存放。
+struct Upgrade {
+    root: PathBuf,
+    /// CI 编译好的各个版本，见 `.github/workflows/ci.yml`。
+    trial: PathBuf,
+    site: PathBuf,
+}
+
+impl Upgrade {
+    fn new(trial: &Path, site: &Path, name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("deskpaw-update-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::copy(trial.join("old/deskpaw.exe"), root.join("app/deskpaw.exe")).unwrap();
+        Self { root, trial: trial.into(), site: site.into() }
+    }
+    fn exe(&self) -> PathBuf {
+        self.root.join("app").join("deskpaw.exe")
+    }
+    fn state(&self, file: &str) -> PathBuf {
+        self.root.join("app").join("deskpaw.update").join(file)
+    }
+    fn is_old(&self) -> bool {
+        std::fs::read(self.exe()).unwrap() == std::fs::read(self.trial.join("old/deskpaw.exe")).unwrap()
+    }
+    /// 在服务器上放出一个版本。
+    fn publish(&self, name: &str) {
+        for file in std::fs::read_dir(self.trial.join(name)).unwrap().flatten() {
+            std::fs::copy(file.path(), self.site.join(file.file_name())).unwrap();
+        }
+    }
+    /// 直接下载好，省去等程序自己检查的时间。
+    fn stage(&self, base_url: &str) {
+        let key = std::env::var("DESKPAW_UPDATE_KEY").unwrap();
+        let updater = Updater::new(Config {
+            app: "deskpaw".into(),
+            exe: self.exe(),
+            current: Version(0, 1, 0),
+            base_url: base_url.into(),
+            public_key: cat_update::parse_public_key(&key).unwrap(),
+            download_timeout: Duration::from_secs(60),
+        })
+        .unwrap();
+        let http = WinHttp::new(Duration::from_secs(10));
+        let Check::Available(update) = updater.check(&http).unwrap() else { panic!("服务器上没有新版本") };
+        updater.download(&http, &update).unwrap();
+    }
+    fn start(&self) -> Child {
+        run_file(&self.exe(), &self.root, &["--display", "layered"])
+    }
+    fn quit(self, own: &[[u8; 4]]) {
+        assert!(run_file(&self.exe(), &self.root, &["--quit"]).wait().unwrap().success());
+        assert_all_gone(own, "更新后退出");
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn app_log() -> String {
+    std::fs::read_to_string(std::env::temp_dir().join("deskpaw.log")).unwrap_or_default()
+}
+
+/// 自动检查、下载，点提示重启；设置保留，箭头中途恢复，从不同时出现两只。
+fn upgrades_when_the_balloon_is_clicked(trial: &Path, site: &Path, own: &[[u8; 4]]) {
+    let run = Upgrade::new(trial, site, "good");
+    run.publish("good");
+    let settings = run.root.join("DeskPaw");
+    let image = {
+        let mut store = cat_settings::Store::open(&settings).unwrap();
+        store
+            .update(|s| {
+                s.selected = "marmalade".into();
+                s.size = 96.;
+                s.outfits.insert(
+                    "marmalade".into(),
+                    serde_json::json!({"schema_version": 1, "head": {"item": "beanie", "colors": ["2F8F83"]}}),
+                );
+            })
+            .unwrap();
+        let source = run.root.join("pet.png");
+        std::fs::write(&source, b"\x89PNG\r\n\x1a\ndeskpaw-update").unwrap();
+        let image = store.import_image(&source).unwrap();
+        store.add("自定义角色", serde_json::json!({"kind": "picture", "image": image})).unwrap();
+        store.flush().unwrap();
+        image
+    };
+    let mut old = run.start();
+    wait_for("旧版启动", 30, || overlay().is_some() && arrow() != own);
+    wait_for("自动检查并下载", 60, || run.state("new.manifest").exists());
+    assert!(run.is_old(), "重启之前不应替换");
+    assert!(old.try_wait().unwrap().is_none(), "不应自己重启");
+
+    // 相当于点了托盘弹出的提示。旧版确认新版本正常后才退出
+    let (mut most, mut restored) = (0, false);
+    wait_for("升级并确认", 90, || {
+        let shown = overlays();
+        most = most.max(shown);
+        restored |= shown == 0 && arrow() == own;
+        if run.is_old() {
+            if let Some(cat) = overlay() {
+                let click = LPARAM(windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK as isize);
+                let _ = unsafe { PostMessageW(Some(cat), WM_APP + 1, WPARAM(0), click) };
+            }
+        }
+        old.try_wait().unwrap().is_some_and(|status| {
+            assert!(status.success(), "{status}\n{}", app_log());
+            true
+        })
+    });
+    assert_eq!(std::fs::read(run.exe()).unwrap(), std::fs::read(trial.join("good/deskpaw-0.2.0.exe")).unwrap());
+    assert_eq!(most, 1, "同时出现了两只");
+    assert!(restored, "重启期间没有恢复系统箭头");
+    assert!(arrow() != own && overlays() == 1, "升级后没有正常显示");
+    wait_for("只剩新程序和它的守护进程", 5, || copies() == 2);
+
+    let store = cat_settings::Store::open(&settings).unwrap();
+    assert_eq!((store.settings().selected.as_str(), store.settings().size), ("marmalade", 96.));
+    assert!(store.settings().outfits.contains_key("marmalade"));
+    assert_eq!(store.characters()[0].name, "自定义角色");
+    assert_eq!(store.image(&image).unwrap(), b"\x89PNG\r\n\x1a\ndeskpaw-update");
+    drop(store);
+    run.quit(own);
+}
+
+/// 新版本有问题时，下次启动会先装上再自动换回旧版，并且不再安装。
+fn returns_to_the_old_version(trial: &Path, site: &Path, base_url: &str, kind: &str, own: &[[u8; 4]]) {
+    let run = Upgrade::new(trial, site, kind);
+    run.publish(kind);
+    run.stage(base_url);
+    let mut first = run.start();
+    wait_for(&format!("{kind}：换回旧版"), 90, || first.try_wait().unwrap().is_some());
+    wait_for(&format!("{kind}：旧版重新启动"), 30, || overlays() == 1 && arrow() != own);
+    assert!(run.is_old(), "{kind}：没有换回旧版\n{}", app_log());
+    let state = std::fs::read_to_string(run.state("state.json")).unwrap();
+    assert!(state.contains("0.9.0") && state.contains("\"pending\":null"), "{kind}：{state}");
+    wait_for("只剩旧程序和它的守护进程", 5, || copies() == 2);
+    run.quit(own);
+}
+
+/// 关闭自动更新后，过了检查时间也没有任何请求。
+fn stays_offline_when_turned_off(trial: &Path, server: &server::Server, site: &Path, own: &[[u8; 4]]) {
+    let run = Upgrade::new(trial, site, "off");
+    run.publish("good");
+    let mut store = cat_settings::Store::open(run.root.join("DeskPaw")).unwrap();
+    store.update(|s| s.auto_update = false).unwrap();
+    store.flush().unwrap();
+    drop(store);
+    let before = server.requests.lock().unwrap().len();
+    let mut child = run.start();
+    wait_for("启动", 30, || overlay().is_some() && arrow() != own);
+    pump(Duration::from_secs(35)); // 启动 30 秒后本该检查
+    assert_eq!(server.requests.lock().unwrap().len(), before, "关闭后仍然联网");
+    assert!(child.try_wait().unwrap().is_none());
+    run.quit(own);
+}
+
+/// 需要先编译几个版本，步骤见 CI 的 `update` 作业。
+#[test]
+#[ignore = "会控制鼠标并替换系统箭头，且需要 DESKPAW_UPDATE_TRIAL"]
+fn updates_on_a_real_desktop() {
+    let _desktop = desktop();
+    let trial = PathBuf::from(std::env::var_os("DESKPAW_UPDATE_TRIAL").expect("先设置 DESKPAW_UPDATE_TRIAL"));
+    assert_eq!(copies(), 0, "请先退出正在运行的 DeskPaw");
+    let own = arrow();
+    let _cleanup = Cleanup;
+    let site = std::env::temp_dir().join(format!("deskpaw-update-site-{}", std::process::id()));
+    std::fs::create_dir_all(&site).unwrap();
+    let server = server::Server::start(&site, 8765, server::Fault::None).unwrap();
+
+    upgrades_when_the_balloon_is_clicked(&trial, &site, &own);
+    returns_to_the_old_version(&trial, &site, &server.base_url, "crash", &own);
+    returns_to_the_old_version(&trial, &site, &server.base_url, "wrong", &own);
+    stays_offline_when_turned_off(&trial, &server, &site, &own);
+    // 程序发出的请求不含版本号和设备信息
+    for request in server.requests.lock().unwrap().iter() {
+        let line = |name: &str| request.lines().any(|l| l.to_ascii_lowercase().starts_with(name));
+        assert!(request.starts_with("GET ") && !line("cookie:") && !line("authorization:"), "{request}");
+        assert!(request.contains("updater"), "{request}");
+    }
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+/// 各项检查放在同一个测试里依次进行。
 #[test]
 #[ignore = "会控制鼠标并替换系统箭头"]
 fn works_on_a_real_desktop() {
+    let _desktop = desktop();
     assert_eq!(copies(), 0, "请先退出正在运行的 DeskPaw");
     let own = arrow();
     let _cleanup = Cleanup;

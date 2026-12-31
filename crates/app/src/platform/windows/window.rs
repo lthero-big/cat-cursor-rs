@@ -11,6 +11,7 @@ use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
     RID_INPUT, RIM_TYPEMOUSE,
 };
+use windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS: PCWSTR = w!("DeskPawOverlay");
@@ -28,6 +29,8 @@ pub struct Inbox {
     pub quit: bool,
     pub menu: bool,
     pub studio: bool,
+    /// 点了托盘弹出的提示。
+    pub balloon: bool,
     pub restart: bool,
 }
 
@@ -150,6 +153,7 @@ extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
     match message {
         super::tray::CALLBACK if lparam.0 as u32 == WM_LBUTTONDBLCLK => note(|i| i.studio = true),
         super::tray::CALLBACK if lparam.0 as u32 == WM_RBUTTONUP => note(|i| i.menu = true),
+        super::tray::CALLBACK if lparam.0 as u32 == NIN_BALLOONUSERCLICK => note(|i| i.balloon = true),
         m if m >= 0xc000 && m == RESTART.get() => note(|i| i.restart = true),
         WM_INPUT => read_mouse(lparam),
         WM_HOTKEY => note(|i| i.toggles += 1),
