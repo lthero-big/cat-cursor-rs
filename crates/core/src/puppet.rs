@@ -16,7 +16,7 @@ impl Body for () {
 /// 一个角色的身体。新增一类角色时，在这里加一种，状态机和跟随逻辑不用动。
 pub enum Puppet {
     Quadruped(Box<Quadruped>),
-    Picture(PictureSpec),
+    Picture(PictureSpec, Option<PictureFrame>),
 }
 
 /// 这一帧要画的东西，坐标是画布单位。
@@ -29,7 +29,7 @@ impl Puppet {
     pub fn new(c: &Character) -> Self {
         let mut p = match &c.look {
             Look::Quadruped(s) => Puppet::Quadruped(Box::new(Quadruped::new((**s).clone()))),
-            Look::Picture(s) => Puppet::Picture(s.clone()),
+            Look::Picture(s) => Puppet::Picture(s.clone(), None),
         };
         p.wear(&c.outfit, Wardrobe::builtin());
         p
@@ -42,27 +42,32 @@ impl Puppet {
                 q.wear(&on);
                 problems
             }
-            Puppet::Picture(_) => Vec::new(),
+            Puppet::Picture(..) => Vec::new(),
         }
     }
     /// 跳过过渡，直接摆成 `state` 的样子，用来出静态图。
     pub fn snap(&mut self, state: &State) {
-        if let Puppet::Quadruped(q) = self {
-            q.snap(state);
+        match self {
+            Puppet::Quadruped(q) => q.snap(state),
+            Puppet::Picture(spec, frame) => *frame = Some(picture::draw(spec, state)),
         }
     }
     pub fn draw(&self, state: &State) -> Drawing {
         match self {
             Puppet::Quadruped(q) => Drawing::Rig(Box::new(q.draw(state))),
-            Puppet::Picture(s) => Drawing::Picture(picture::draw(s, state)),
+            Puppet::Picture(s, frame) => Drawing::Picture(frame.unwrap_or_else(|| picture::draw(s, state))),
         }
     }
 }
 
 impl Body for Puppet {
     fn tick(&mut self, state: &State, dt: f32) {
-        if let Puppet::Quadruped(q) = self {
-            q.tick(state, dt);
+        match self {
+            Puppet::Quadruped(q) => q.tick(state, dt),
+            Puppet::Picture(spec, frame) => {
+                let target = picture::draw(spec, state);
+                *frame = Some(frame.map_or(target, |old| old.approach(target, dt)));
+            }
         }
     }
 }

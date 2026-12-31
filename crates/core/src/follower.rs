@@ -61,6 +61,9 @@ pub struct Follower {
     dragging: bool,
     velocity: f64,
     scroll_idle: f64,
+    roll_target: f32,
+    chase_speed: f64,
+    chase_until: f64,
     dir_x: f64,
     run_x: f64,
     run_start: f64,
@@ -106,6 +109,9 @@ impl Follower {
             dragging: false,
             velocity: 0.0,
             scroll_idle: 9.0,
+            roll_target: 0.0,
+            chase_speed: 0.0,
+            chase_until: 0.0,
             dir_x: 0.0,
             run_x: 0.0,
             run_start: 0.0,
@@ -126,6 +132,11 @@ impl Follower {
     /// 画角色时每个骨骼单位占多少点。
     pub fn scale(&self) -> f64 {
         self.size * self.shrink * self.anchor.scale as f64
+    }
+
+    /// 醒来后按距离限速，平台层不要再乘跟随倍率。
+    pub fn catching_up(&self) -> bool {
+        self.chase_speed > 0.0
     }
 
     fn hit(&mut self, act: Act) {
@@ -171,11 +182,33 @@ impl Follower {
         } else {
             self.calm += dt;
         }
+        let act = self.state.act;
+        let falling = act == Act::Fall && !self.state.finished();
+        let shake = if falling { None } else { self.shake(dt, dx, m.left) };
+        if falling || shake == Some(Act::Fall) {
+            if !falling {
+                self.hit(Act::Fall);
+                self.run_x = 0.0;
+                self.down_at = None;
+                self.dragging = false;
+                self.scroll_idle = 9.0;
+                self.velocity = 0.0;
+                self.chase_speed = 0.0;
+                self.state.turn_rate = 0.0;
+                self.state.push = 0.0;
+                self.state.held = false;
+            }
+            self.gap = hypot(m.p.x - self.pos.x, m.p.y - self.pos.y);
+            self.advance(dt as f32, body);
+            return;
+        }
+        if act == Act::Fall {
+            self.trail = Some(self.pos);
+            self.chase_until = self.clock + 1.0;
+            self.chase_speed = (hypot(m.p.x - self.pos.x, m.p.y - self.pos.y) / 0.65).max(600.0);
+        }
         self.shrink += (if m.small { 0.62 } else { 1.0 } - self.shrink) * ease(12.0, dt);
         let k = self.scale();
-        let act = self.state.act;
-
-        let shake = self.shake(dt, dx, m.left);
 
         // 朝哪里看、站在哪里：爪子刚好在指针后面。
         let dist = hypot(m.p.x - self.pos.x, m.p.y - self.pos.y);
@@ -190,7 +223,7 @@ impl Follower {
             // 停下后转回来面向人，身体不会一直挡住指针下的东西。
             self.wanted = if cos(self.wanted) <= 0.0 { -2.35 } else { -0.8 };
         }
-        let locked = (act == Act::Fall || act == Act::Purr) && !self.state.finished();
+        let locked = act == Act::Purr && !self.state.finished();
         let st = &mut self.state;
         if locked {
             st.turn_rate = 0.0;
@@ -200,7 +233,7 @@ impl Follower {
             if turn.abs() > 2.2 && sin(self.wanted) < 0.4 && sin(st.heading + turn / 2.0) > 0.1 {
                 turn -= if turn > 0.0 { 2.0 * PI } else { -2.0 * PI };
             }
-            let max = dt as f32 * 15.0;
+            let max = st.turn_limit(dt as f32);
             let now = (turn * ease(18.0, dt) as f32).clamp(-max, max);
             st.heading = wrap_angle(st.heading + now);
             st.turn_rate += (now / dt as f32 - st.turn_rate) * ease(20.0, dt) as f32;
@@ -211,11 +244,19 @@ impl Follower {
         let ey = m.p.y - (g.y as f64 * k - 1.0) - self.pos.y;
         let err = hypot(ex, ey);
         self.gap = dist;
-        // 转圈或打呼噜时留在原地，指针走远了才滑过去。
+        // 打呼噜时留在原地，指针走远了才滑过去。
         let pull = if locked { (1.0 - 90.0 / err.max(1.0)).max(0.0) } else { 1.0 };
         let mut speed = 0.0;
         if pull > 0.0 {
-            let f = ease(if m.left { 22.0 } else { 11.0 }, dt) * pull;
+            let mut f = ease(if m.left { 22.0 } else { 11.0 }, dt) * pull;
+            if self.chase_speed > 0.0 {
+                if err < 2.0 || self.clock >= self.chase_until {
+                    self.chase_speed = 0.0;
+                } else {
+                    self.chase_speed = self.chase_speed.max(err / 0.65);
+                    f = ease(22.0, dt).min(self.chase_speed * dt / err);
+                }
+            }
             self.pos.x += ex * f;
             self.pos.y += ey * f;
             speed = err * f / dt;
@@ -238,7 +279,7 @@ impl Follower {
         self.scroll_idle = if m.scroll != 0.0 { 0.0 } else { self.scroll_idle + dt };
         let moving = unit > 26.0 || err > 9.0 * k;
 
-        if !self.try_bite() {
+        if !self.try_bite(dt) {
             self.choose(m, act, shake, moving, unit, dist, k, body);
         }
 
@@ -250,7 +291,13 @@ impl Follower {
         };
         if m.scroll != 0.0 {
             let dir = if m.scroll > 0.0 { -1.0 } else { 1.0 };
-            st.roll_speed = (m.scroll.abs() as f32 * 1.1 + 4.0).clamp(4.0, 16.0) * dir;
+            self.roll_target = (m.scroll.abs() as f32 * 1.1 + 4.0).clamp(4.0, 16.0) * dir;
+        }
+        if st.act == Act::Roll {
+            if act != Act::Roll {
+                st.roll_speed = 0.0;
+            }
+            st.roll_speed += (self.roll_target - st.roll_speed) * ease(24.0, dt) as f32;
         }
         self.advance(dt as f32, body);
     }
@@ -304,10 +351,6 @@ impl Follower {
         let sleep_after = if self.toy == Plaything::None { SLEEP_AFTER } else { SLEEP_AFTER_WITH_TOY };
         let interruptible = matches!(act, Act::Stretch | Act::Wake) && moving && dist > 70.0 * k;
         if let Some(s) = shake {
-            if s == Act::Fall {
-                self.state.heading = if cos(self.state.heading) <= 0.0 { -2.75 } else { -0.4 };
-                self.wanted = self.state.heading;
-            }
             self.hit(s);
         } else if m.left_clicks > 0 {
             self.hit(Act::LeftPaw);

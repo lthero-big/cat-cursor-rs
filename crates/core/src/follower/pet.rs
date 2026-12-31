@@ -26,6 +26,7 @@ impl Follower {
         }
         self.cue = None;
         self.home = home;
+        self.chase_speed = 0.0;
         if let Some(p) = home {
             self.pos = p;
             self.shrink = 1.0;
@@ -108,7 +109,7 @@ impl Follower {
         false
     }
 
-    pub(super) fn try_bite(&mut self) -> bool {
+    pub(super) fn try_bite(&mut self, dt: f64) -> bool {
         let Some(f) = self.food else { return false };
         if hypot(f.pos.x - self.pos.x, f.pos.y - self.pos.y) > 40.0 * self.scale() {
             return false;
@@ -117,10 +118,16 @@ impl Follower {
         self.calm = 0.0;
         let (dx, dy) = (f.pos.x - self.pos.x, f.pos.y - self.pos.y);
         if hypot(dx, dy) > self.scale() {
-            self.state.heading = libm::atan2(dy / 0.62, dx) as f32;
+            self.face(libm::atan2(dy / 0.62, dx) as f32, dt);
         }
         self.hit(Act::Eat);
         true
+    }
+
+    fn face(&mut self, target: f32, dt: f64) {
+        let max = self.state.turn_limit(dt as f32);
+        let delta = wrap_angle(target - self.state.heading) * ease(10.0, dt) as f32;
+        self.state.heading = wrap_angle(self.state.heading + delta.clamp(-max, max));
     }
 
     fn walk_to(&mut self, p: P2, dt: f64) {
@@ -134,7 +141,7 @@ impl Follower {
             self.pos.x += dx * step / distance;
             self.pos.y += dy * step / distance;
         }
-        self.state.heading = libm::atan2(dy / 0.62, dx) as f32;
+        self.face(libm::atan2(dy / 0.62, dx) as f32, dt);
         self.state.gait = 2.4;
         self.state.play(Act::Walk, false);
     }
@@ -171,7 +178,7 @@ impl Follower {
             return;
         }
         if let Some(f) = self.food {
-            if !self.try_bite() {
+            if !self.try_bite(dt) {
                 self.walk_to(f.pos, dt);
             }
             return;
@@ -182,7 +189,7 @@ impl Follower {
         }
         if self.gap < 160.0 * k {
             let target = libm::atan2(m.p.y - home.y - 35.0 * k, m.p.x - home.x) as f32;
-            self.state.heading += wrap_angle(target - self.state.heading) * ease(10.0, dt) as f32;
+            self.face(target, dt);
         }
         let shake = if over && self.hit_test(last) {
             self.shake(dt, m.p.x - last.x, false).map(|_| Act::Purr)

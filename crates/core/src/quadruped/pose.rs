@@ -191,24 +191,21 @@ impl Body for Quadruped {
             self.kick(s.from, s.act);
         }
         let rate = match s.act {
+            _ if matches!(s.from, Act::Roll | Act::Fall) && s.t <= dt && s.act.is_tap() => 34.0,
             Act::LeftPaw | Act::RightPaw | Act::BothPaws => 46.0,
             Act::Walk | Act::Run | Act::Drag | Act::Roll => 34.0,
             Act::Sleep | Act::Sit | Act::Loading => 11.0,
             Act::Play => 24.0,
+            Act::Fall if s.t >= 0.8 => 14.0,
             _ => 19.0,
         };
-        // 整个身体转过的圈数先收回来，再过渡到别的动作。
-        if s.act != Act::Roll && self.pose.roll_y.abs() > PI {
-            self.pose.roll_y = wrap_angle(self.pose.roll_y);
-            self.motion.roll_y = 0.0;
-        }
         let goal = target(s);
         spring(&mut self.pose, &mut self.motion, &goal, rate, dt.min(0.05));
         let p = &mut self.pose;
-        if s.act == Act::Roll {
-            p.roll_y = goal.roll_y;
-            self.motion.roll_y = 0.0;
-        } else {
+        // 状态机已按最短路径收回翻滚角，避免弹簧跨过 ±π。
+        p.roll_y = s.roll_angle;
+        self.motion.roll_y = 0.0;
+        if s.act != Act::Roll {
             p.tail_up = p.tail_up.max(-0.35);
             p.tail_curl = p.tail_curl.max(-0.12);
         }
