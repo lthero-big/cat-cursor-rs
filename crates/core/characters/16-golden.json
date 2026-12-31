@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "golden",
+  "name": "Golden",
+  "word": "WOOF!",
+  "accent": "EAB85C",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.06, "head": 1.02, "body_length": 1.04, "leg_length": 1.03, "fluff": 0.35 },
+  "coat": { "pattern": "feather", "fur": "DF9F46", "fur2": "FBE8BC" },
+  "eyes": { "color": "2C1B10", "pupil": "180D07", "pupil_size": 0.88, "size": 0.95 },
+  "ears": { "shape": "floppy", "size": 0.98 },
+  "muzzle": { "base_radius": 10.5, "length": 20.5, "tip_radius": 7.4, "drop": 7, "blend": 5 },
+  "nose": { "reach": 1.32, "drop": 0.25, "width": 0.16, "height": 0.11, "color": "1B1410", "smile": true },
+  "tail": { "shape": "long", "length": 1.1, "fluff": 2.05 },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

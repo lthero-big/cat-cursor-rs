@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "corgi",
+  "name": "Corgi",
+  "word": "WOOF!",
+  "accent": "E8A14A",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.12, "head": 1.02, "body_length": 1.24, "leg_length": 0.52, "fluff": 0.2 },
+  "coat": { "pattern": "urajiro", "fur": "E0923A", "fur2": "FFF9F0", "blaze": true },
+  "eyes": { "color": "281810", "pupil": "170D08", "pupil_size": 0.88, "size": 0.95 },
+  "ears": { "shape": "bat", "size": 1.12, "inner": "F2B9A8" },
+  "muzzle": { "base_radius": 9.5, "length": 18.5, "tip_radius": 5.2, "drop": 6.5, "blend": 5 },
+  "nose": { "reach": 1.26, "drop": 0.23, "width": 0.14, "height": 0.1, "color": "1A1310", "smile": true },
+  "tail": { "shape": "puff", "size": 0.52 },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

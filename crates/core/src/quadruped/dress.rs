@@ -74,20 +74,47 @@ impl Rig<'_> {
         let pose = self.pose;
         let left = v3(0.0, 1.0, 0.0);
         match slot {
-            Slot::Head | Slot::Eyes | Slot::Ears => vec![Mount {
-                origin: pose.head,
-                center: pose.head,
-                axes: [self.f, self.l, self.u],
-                scale: self.hs,
-                thick: spec.head,
-                ring: self.hs,
-                from_left: true,
-            }],
+            Slot::Head => {
+                let shift = self.u * (1.4 * spec.fluff * self.hs);
+                vec![Mount {
+                    origin: pose.head + shift,
+                    center: pose.head + shift,
+                    axes: [self.f, self.l, self.u],
+                    scale: self.hs,
+                    thick: spec.head,
+                    ring: self.hs,
+                    from_left: true,
+                }]
+            }
+            Slot::Eyes => {
+                let shift = self.f * (1.2 * spec.fluff * self.hs);
+                vec![Mount {
+                    origin: pose.head + shift,
+                    center: pose.head + shift,
+                    axes: [self.f, self.l, self.u],
+                    scale: self.hs,
+                    thick: spec.head,
+                    ring: self.hs,
+                    from_left: true,
+                }]
+            }
+            Slot::Ears => {
+                let s = self.hs * (1.0 + 0.09 * spec.fluff);
+                vec![Mount {
+                    origin: pose.head,
+                    center: pose.head,
+                    axes: [self.f, self.l, self.u],
+                    scale: s,
+                    thick: spec.head,
+                    ring: s,
+                    from_left: true,
+                }]
+            }
             Slot::Neck => {
                 let center = V3::mix(pose.chest, pose.head, 0.42);
                 let up = (pose.head - pose.chest).unit();
                 let front = (v3(up.z, 0.0, -up.x) + v3(0.001, 0.0, 0.0)).unit();
-                let r = 12.6 * spec.chub.max(self.hs);
+                let r = 12.6 * spec.chub.max(self.hs * (1.0 + 0.12 * spec.fluff));
                 vec![Mount {
                     origin: center + front * r,
                     center,
@@ -105,7 +132,7 @@ impl Rig<'_> {
                 vec![Mount {
                     origin,
                     center: origin,
-                    axes: [front, left, up],
+                    axes: [front * spec.body_length, left, up],
                     scale: spec.chub,
                     thick: spec.chub,
                     ring: spec.chub,

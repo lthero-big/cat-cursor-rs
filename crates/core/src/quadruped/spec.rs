@@ -8,6 +8,12 @@ pub struct QuadrupedSpec {
     pub chub: f32,
     /// 头的大小，1 为标准。
     pub head: f32,
+    /// 身长比例，1 为标准。
+    pub body_length: f32,
+    /// 腿长比例，1 为标准。
+    pub leg_length: f32,
+    /// 毛发蓬松度，0 为标准平滑，1 为蓬松毛绒。
+    pub fluff: f32,
     pub coat: Coat,
     pub eyes: EyeSpec,
     pub ears: Ears,
@@ -27,6 +33,14 @@ pub enum Pattern {
     Patches = 3,
     Points = 4,
     Spots = 5,
+    /// 浅腹浅颊花纹（柴犬、柯基等）：`blaze` 为真时加额头白道和白领围，否则加柴犬眉点。
+    Urajiro = 6,
+    /// 脸罩与白领花纹：`blaze` 为假时为哈士奇 M 形额纹面罩，为真时为边牧对称白道与白脖围。
+    Husky = 7,
+    /// 深色面罩与深色外耳（法斗等）。
+    Mask = 8,
+    /// 柔和饰毛或卷毛纹理：`blaze` 为假时为羽状浅色饰毛（金毛、萨摩耶），为真时为蓬松卷毛（泰迪）。
+    Feather = 9,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +73,10 @@ pub enum EarShape {
     Round,
     /// 狗的垂耳。
     Floppy,
+    /// 宽圆大立耳（法斗、柯基等）。
+    Bat,
+    /// 半立折耳（边牧等）。
+    SemiFlop,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,12 +112,14 @@ pub struct Nose {
     pub width: f32,
     pub height: f32,
     pub color: Rgb,
+    /// 闭嘴时在鼻下画出微笑嘴角。
+    pub smile: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tail {
-    /// 会摆动的长尾。
-    Long { length: f32, fluff: f32 },
+    /// 会摆动的长尾。`curl` > 0 时向前卷在背上。
+    Long { length: f32, fluff: f32, curl: f32 },
     /// 短圆尾。`white` 为白色绒球。
     Puff { size: f32, white: bool },
 }

@@ -201,9 +201,10 @@ impl Rig<'_> {
             color: rgb(e.color, 1.0),
         });
     }
-    fn leg(&mut self, root: V3, paw: V3, front: bool) {
-        let knee = V3::mix(root, paw, 0.52) + v3(if front { -2.0 } else { 4.0 }, 0.0, 0.0);
-        let foot = paw + v3(3.2, 0.0, 0.0);
+    fn leg(&mut self, root: V3, paw: V3, front: bool, leg_length: f32) {
+        let bend = leg_length.clamp(0.5, 1.0);
+        let knee = V3::mix(root, paw, 0.52) + v3(if front { -2.0 * bend } else { 4.0 * bend }, 0.0, 0.0);
+        let foot = paw + v3(3.2 * (0.8 + 0.2 * bend), 0.0, 0.0);
         let (r, upper, lower) =
             if front { (8.0, Part::Foreleg, Part::Forelow) } else { (9.4, Part::Hindleg, Part::Hindlow) };
         self.add((root, r), (knee, 6.7), upper, 6.0, Extra { t1: 0.5, ..UP });
@@ -251,13 +252,33 @@ impl Rig<'_> {
                     self.add((base, 10.5), (mid, 6.9), Part::Ear, 6.0, low);
                     self.add((mid, 6.9), (tip, 1.5 + tuck * 3.0), Part::Ear, 5.0, high);
                 }
+                EarShape::Bat => {
+                    // 宽圆大立耳（法斗、柯基等）：耳尖圆润不尖锐，耳根略靠后避免挡住耳机头梁。
+                    let tuck = self.pose.tuck;
+                    let tall = (21.5 - 5.0 * back) * e * (1.0 - tuck * 0.5);
+                    let base = self.on_head(-3.0, side * 10.2, 8.2);
+                    let mid = self.on_head(-3.8 - 3.0 * back, side * (13.6 + 2.0 * back), 10.5 + tall * 0.48);
+                    let tip = self.on_head(-4.6 - 8.0 * back, side * (15.5 + 4.5 * back), 11.0 + tall);
+                    self.add((base, 8.8 * e.sqrt()), (mid, 8.8 * e), Part::Ear, 5.0, low);
+                    self.add((mid, 8.8 * e), (tip, 5.8 * e + tuck * 1.5), Part::Ear, 4.0, high);
+                }
+                EarShape::SemiFlop => {
+                    // 半立折耳（边牧等）：下半段立起，耳尖自然向外前微折，避开耳机头梁。
+                    let tuck = self.pose.tuck;
+                    let tall = (15.5 - 3.5 * back) * e * (1.0 - tuck * 0.5);
+                    let base = self.on_head(-3.0, side * 9.5, 8.0);
+                    let mid = self.on_head(-2.8 - 3.0 * back, side * (12.8 + 2.0 * back), 10.5 + tall);
+                    let tip = self.on_head(1.8 - 8.0 * back, side * (19.5 + 3.0 * back), 9.0 + tall * 0.52);
+                    self.add((base, 8.4), (mid, 6.6 * e.sqrt()), Part::Ear, 5.0, low);
+                    self.add((mid, 6.6 * e.sqrt()), (tip, 4.4 * e), Part::Ear, 3.5, high);
+                }
             }
         }
     }
 
     fn tail(&mut self, tail: &Tail, hip_r: f32, time: f32) {
         let pose = self.pose;
-        let (length, fluff) = match *tail {
+        let (length, fluff, curl) = match *tail {
             Tail::Puff { size, white } => {
                 let n = pose.hip + v3(-hip_r * 0.95, 0.0, 4.0);
                 let part = if white { Part::Trim } else { Part::Tail };
@@ -270,7 +291,7 @@ impl Rig<'_> {
                 );
                 return;
             }
-            Tail::Long { length, fluff } => (length, fluff),
+            Tail::Long { length, fluff, curl } => (length, fluff, curl),
         };
         const N: usize = 18;
         let n = N as f32;
@@ -280,8 +301,20 @@ impl Rig<'_> {
                 + (fluff - 1.0) * 4.2 * sin(PI * (0.12 + t * 0.86).min(1.0))
                 + if t == 0.0 { 0.8 } else { 0.0 }
         };
-        let mut p = pose.hip + pose.tail_base;
-        let (mut el, mut sd) = (pose.tail_up, pose.tail_side);
+        let upright = (1.0 - pose.tuck) * (1.0 - (pose.roll_x.abs() / (PI * 0.5)).min(1.0));
+        let awake = smooth((pose.chest.z - 16.0) / 10.0);
+        let c = curl * upright * awake;
+        let mut base = pose.tail_base;
+        if c > 0.0 && base.z < 0.0 {
+            base.z += 5.5 * c.min(1.0);
+        }
+        let mut p = pose.hip + base;
+        let mut el = pose.tail_up;
+        let mut sd = pose.tail_side;
+        if c > 0.0 {
+            el += 0.48 * c + (0.25 - pose.tail_up).max(0.0) * 0.55 * c.min(1.0);
+            sd /= 1.0 + 0.42 * c;
+        }
         for i in 0..N {
             let mut q = p + v3(-cos(el) * cos(sd), cos(el) * sin(sd), sin(el)) * seg;
             if !self.rolling {
@@ -294,7 +327,7 @@ impl Rig<'_> {
             // 越靠近尾尖卷得越多，并有一道慢波传过去。
             let w = i as f32 / (n - 1.0);
             let share = 7.0 / n * (0.55 + 0.9 * w);
-            el += pose.tail_curl * 1.16 * share;
+            el += (pose.tail_curl + 0.54 * c) * 1.16 * share;
             sd += (pose.tail_side_curl + pose.tail_wave * sin(time * 3.2 - w * 3.4)) * share;
         }
     }
@@ -314,8 +347,55 @@ fn flag(on: bool) -> f32 {
     }
 }
 
+/// 按角色的身长、腿长比例微调姿势。默认值 1.0 时原样返回，保证现有角色逐比特不变。
+fn scaled_pose(pose: &Pose, spec: &QuadrupedSpec, state: &State) -> Pose {
+    if (spec.body_length - 1.0).abs() < 1e-6 && (spec.leg_length - 1.0).abs() < 1e-6 {
+        return *pose;
+    }
+    let mut p = *pose;
+    if (spec.body_length - 1.0).abs() >= 1e-6 {
+        let dl = (spec.body_length - 1.0) * (1.0 - pose.tuck * 0.75);
+        let horiz = ((pose.chest.x - pose.hip.x).abs() / 28.0).clamp(0.45, 1.15);
+        let dx_hip = -22.0 * dl * horiz;
+        let dx_front = 6.0 * dl * horiz;
+        p.hip.x += dx_hip;
+        p.hl.x += dx_hip;
+        p.hr.x += dx_hip;
+        p.chest.x += dx_front;
+        p.head.x += dx_front;
+        // 打字或伸爪拨球/光标时前爪已对准目标，不因身长而偏离。
+        let paw_scale = if state.act == Act::Type {
+            0.0
+        } else if let Some((_, _, w)) = state.bat {
+            1.0 - w
+        } else {
+            1.0
+        };
+        p.fl.x += dx_front * paw_scale;
+        p.fr.x += dx_front * paw_scale;
+    }
+    if (spec.leg_length - 1.0).abs() >= 1e-6 {
+        let upright = (1.0 - pose.tuck) * (1.0 - (pose.roll_x.abs() / (PI * 0.5)).min(1.0));
+        let leg_d = (spec.leg_length - 1.0) * upright;
+        let clearance = (pose.hip.z.min(pose.chest.z) - 12.0).max(0.0);
+        let body_dz = clearance * leg_d;
+        let extra_hip_dz = (pose.hip.z - pose.chest.z).max(0.0) * 0.35 * leg_d;
+        p.hip.z += body_dz + extra_hip_dz;
+        p.chest.z += body_dz;
+        p.head.z += body_dz;
+        if pose.chest.z >= 13.0 {
+            p.chest.z = p.chest.z.max(13.0);
+        }
+        if pose.head.z >= 18.0 {
+            p.head.z = p.head.z.max(18.0);
+        }
+    }
+    p
+}
+
 pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &State, eyes: Eyes) -> RigFrame {
     let time = state.time;
+    let pose = &scaled_pose(pose, spec, state);
     // 头的三个方向
     let ((syaw, cyaw), (sp, cp), (sr, cr)) =
         (sin_cos(pose.head_yaw), sin_cos(pose.head_pitch), sin_cos(pose.head_roll));
@@ -337,25 +417,26 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     };
 
     // 躯干和头
+    let fl = spec.fluff;
     let axis = (pose.chest - pose.hip).unit();
     let back = Extra { up: (v3(-axis.z, 0.0, axis.x) + v3(0.0, 0.0, 0.001)).unit(), ..UP };
     let (hip_r, chest_r) = (pose.hip_r * spec.chub, pose.chest_r * spec.chub);
     r.add((pose.hip, hip_r), (pose.chest, chest_r), Part::Body, 0.0, back);
     let neck = V3::mix(pose.chest, pose.head, 0.6);
-    r.add((pose.chest, chest_r * 0.92), (neck, 13.0 * hs), Part::Neck, 9.0, back);
+    r.add((pose.chest, chest_r * 0.92), (neck, (13.0 + 2.8 * fl) * hs), Part::Neck, 9.0, back);
     let crown = Extra { up: r.u, ..UP };
-    let (a, b) = (r.on_head(-1.5, 0.0, 2.0), r.on_head(3.0, 0.0, -3.0));
-    r.add((a, 18.0 * hs), (b, 16.0 * hs), Part::Head, 8.0, crown);
+    let (a, b) = (r.on_head(-1.5, 0.0, 2.0 + 1.0 * fl), r.on_head(3.0, 0.0, -3.0));
+    r.add((a, (18.0 + 1.5 * fl) * hs), (b, (16.0 + 1.1 * fl) * hs), Part::Head, 8.0, crown);
     if let Some(m) = &spec.muzzle {
         let (a, b) = (r.on_head(8.0, 0.0, -6.0), r.on_head(m.length, 0.0, -m.drop));
         r.add((a, m.base_radius * hs), (b, m.tip_radius * hs), Part::Muzzle, m.blend, crown);
     }
     r.ears(spec.ears.shape, spec.ears.size);
 
-    r.leg(pose.chest + v3(0.0, 6.0, -3.0), pose.fl, true);
-    r.leg(pose.chest + v3(0.0, -6.0, -3.0), pose.fr, true);
-    r.leg(pose.hip + v3(-1.0, 7.0, -3.0), pose.hl, false);
-    r.leg(pose.hip + v3(-1.0, -7.0, -3.0), pose.hr, false);
+    r.leg(pose.chest + v3(0.0, 6.0, -3.0), pose.fl, true, spec.leg_length);
+    r.leg(pose.chest + v3(0.0, -6.0, -3.0), pose.fr, true, spec.leg_length);
+    r.leg(pose.hip + v3(-1.0, 7.0, -3.0), pose.hl, false, spec.leg_length);
+    r.leg(pose.hip + v3(-1.0, -7.0, -3.0), pose.hr, false, spec.leg_length);
     r.tail(&spec.tail, hip_r, time);
     let paint = r.dress(worn, spec, hip_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
@@ -385,7 +466,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     let butt_d2 = (butt_l - butt_u) * inv_s2;
     let uniforms = Uniforms {
         view: [0.0, 0.0, r.prims.len() as f32, time],
-        head_c: hc.with(19.0 * hs),
+        head_c: hc.with((19.0 + 1.4 * fl) * hs),
         head_f: r.view_dir(r.f).with(0.0),
         head_l: r.view_dir(r.l).with(0.0),
         head_u: r.view_dir(r.u).with(0.0),
@@ -402,7 +483,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
         p1: [coat.pattern as u8 as f32, 3.4 * spec.outline_width, eyes as u8 as f32, pose.eye_open],
         p2: [pose.mouth, spinner, spec.eyes.pupil_size, spec.eyes.size],
         p3: [0.17, flag(spec.ears.shape == EarShape::Round), flag(coat.blaze), flag(spec.ears.both_marked)],
-        p4: nose.map_or([0.0; 4], |n| [n.width, n.height, n.drop, 0.0]),
+        p4: nose.map_or([0.0; 4], |n| [n.width, n.height, n.drop, flag(n.smile)]),
         butt: butt_f.with(butt_arm),
         butt_d1: butt_d1.with(0.0),
         butt_d2: butt_d2.with(0.0),

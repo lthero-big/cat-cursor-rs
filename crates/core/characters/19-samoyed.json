@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "samoyed",
+  "name": "Samoyed",
+  "word": "WOOF!",
+  "accent": "8EC5EC",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.22, "head": 1.06, "body_length": 1.02, "fluff": 0.78 },
+  "coat": { "pattern": "feather", "fur": "F5EFE4", "fur2": "FFFDF9" },
+  "eyes": { "color": "241C18", "pupil": "140F0D", "pupil_size": 0.86, "size": 0.88 },
+  "ears": { "shape": "bat", "size": 0.7, "inner": "F2CFC4" },
+  "muzzle": { "base_radius": 10, "length": 16, "tip_radius": 6.8, "drop": 6.2, "blend": 5.5 },
+  "nose": { "reach": 1.16, "drop": 0.22, "width": 0.14, "height": 0.1, "color": "181618", "smile": true },
+  "tail": { "shape": "long", "length": 0.94, "fluff": 2.7, "curl": 0.8 },
+  "outline": { "color": "BFC6D0", "width": 1 }
+}

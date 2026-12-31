@@ -217,8 +217,9 @@ impl<'a> Scene<'a> {
                 "fox" => Sound::Fox,
                 "bunny" => Sound::Rabbit,
                 "bear" => Sound::Bear,
-                "puppy" => Sound::Dog,
-                "frog" => Sound::Picture,
+                "puppy" | "shiba" | "corgi" | "golden" | "husky" | "border-collie" | "samoyed" | "frenchie"
+                | "poodle" => Sound::Dog,
+                _ if matches!(self.character.look, cat_core::Look::Picture(_)) => Sound::Picture,
                 _ => Sound::Cat,
             },
             _ => return None,
@@ -311,7 +312,7 @@ mod tests {
     #[test]
     fn cues_are_edges_for_every_character() {
         let all = cat_core::builtins();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 20);
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
         for c in &all {
             for input in [
@@ -321,7 +322,24 @@ mod tests {
             ] {
                 let mut s = Scene::new(c, 1, &Default::default());
                 s.cat.jump(input.p);
-                assert!(s.step(0.016, &input, options).is_some());
+                let cue = s.step(0.016, &input, options);
+                assert!(cue.is_some());
+                if input.volume.is_some()
+                    && matches!(
+                        c.id.as_str(),
+                        "puppy"
+                            | "shiba"
+                            | "corgi"
+                            | "golden"
+                            | "husky"
+                            | "border-collie"
+                            | "samoyed"
+                            | "frenchie"
+                            | "poodle"
+                    )
+                {
+                    assert_eq!(cue, Some(Sound::Dog), "{} 应使用狗叫音效", c.id);
+                }
                 for _ in 0..10 {
                     assert_eq!(s.step(0.016, &MouseSample::default(), options), None);
                 }
@@ -577,8 +595,26 @@ mod tests {
     #[test]
     fn paws_meet_the_ball_at_every_scale() {
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
-        let all = cat_core::builtins();
-        for c in all.iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+        let mut cases: Vec<Character> = cat_core::builtins()
+            .into_iter()
+            .filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "corgi" | "frenchie"))
+            .collect();
+        cases.push(Character {
+            id: "custom-picture".into(),
+            name: "Sticker".into(),
+            word: "POP!".into(),
+            accent: [0.9, 0.7, 0.2],
+            anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
+            look: cat_core::Look::Picture(cat_core::PictureSpec {
+                file: "sticker.png".into(),
+                png: Vec::new(),
+                placement: cat_core::Placement::Centered,
+                outline: [1.0; 3],
+                outline_width: 1.0,
+            }),
+            outfit: Outfit::default(),
+        });
+        for c in &cases {
             for (dpi, pet, size) in
                 [(1., false, 72.), (1.25, true, 72.), (1.5, false, 72.), (2., true, 72.), (1.5, false, 110.)]
             {

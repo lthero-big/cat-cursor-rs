@@ -71,7 +71,27 @@ fn shortcuts_do_not_change_a_single_pixel() {
 fn picture_characters_skip_the_empty_part() {
     let _gpu = one_at_a_time();
     let (fast, slow) = (Offscreen::new().unwrap(), Offscreen::with_culling(false).unwrap());
-    for c in builtins().into_iter().filter(|c| matches!(c.look, Look::Picture(_))) {
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([90, 180, 95, 255]));
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let sticker = Character {
+        id: "custom-picture".into(),
+        name: "Sticker".into(),
+        word: "POP!".into(),
+        accent: [0.9, 0.7, 0.2],
+        anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
+        look: Look::Picture(cat_core::PictureSpec {
+            file: "sticker.png".into(),
+            png,
+            placement: cat_core::Placement::Centered,
+            outline: [0.98, 0.98, 0.97],
+            outline_width: 1.0,
+        }),
+        outfit: Outfit::default(),
+    };
+    for c in [sticker] {
         let (skin, slow_skin) = (fast.load(&c).unwrap(), slow.load(&c).unwrap());
         fast.renderer().counts();
         for (i, act) in Act::ALL.into_iter().enumerate() {
@@ -101,7 +121,7 @@ fn characters_stay_within_budget() {
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
                 // 只画一部分角色，其余的面积规律相同
-                if ["midnight", "bunny", "fox"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);
@@ -115,7 +135,7 @@ fn characters_stay_within_budget() {
                 let drawing = posed(&c, &outfit, &s);
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
-                if ["midnight", "bunny", "fox"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);

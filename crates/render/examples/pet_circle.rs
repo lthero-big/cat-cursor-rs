@@ -9,7 +9,7 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     let gpu = Offscreen::new().unwrap();
     let all = builtins();
-    let ids = ["midnight", "puppy", "frog"];
+    let ids = ["midnight", "puppy", "corgi"];
     let mut pets: Vec<_> = ids
         .iter()
         .map(|id| {

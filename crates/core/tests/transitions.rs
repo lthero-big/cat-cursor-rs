@@ -57,12 +57,35 @@ fn run(name: &str, c: &Character, secs: f64, f: &dyn Fn(f64, usize) -> MouseSamp
     }
 }
 
+fn sample_picture() -> Character {
+    Character {
+        id: "picture".into(),
+        name: "Picture".into(),
+        word: "POP!".into(),
+        accent: [0.9, 0.7, 0.2],
+        anchor: Anchor { reach: 33.0, scale: 1.0 },
+        look: Look::Picture(PictureSpec {
+            file: "sticker.png".into(),
+            png: Vec::new(),
+            placement: Placement::Centered,
+            outline: [0.98, 0.98, 0.97],
+            outline_width: 1.0,
+        }),
+        outfit: Outfit::default(),
+    }
+}
+
+fn with_picture(ids: &[&str]) -> Vec<Character> {
+    let mut out: Vec<_> = builtins().into_iter().filter(|c| ids.contains(&c.id.as_str())).collect();
+    out.push(sample_picture());
+    out
+}
+
 #[test]
 fn mouse_scripts() {
-    let all = builtins();
     let at = |x: f64, y: f64| MouseSample { p: p2(x, y), ..Default::default() };
-    for id in ["midnight", "frog"] {
-        let c = all.iter().find(|c| c.id == id).unwrap();
+    for c in with_picture(&["midnight", "corgi", "frenchie"]) {
+        let c = &c;
         run("swipe up/down", c, 6.0, &|t, _| at(500.0, 500.0 + if (t % 1.0) < 0.5 { 0.0 } else { 400.0 }));
         run("swipe up/down smooth", c, 6.0, &|t, _| at(500.0, 500.0 + 200.0 * libm::sin(t * 9.0)));
         run("swipe left/right", c, 6.0, &|t, _| at(500.0 + if (t % 1.0) < 0.5 { 0.0 } else { 400.0 }, 500.0));
@@ -118,7 +141,8 @@ fn mouse_scripts() {
 
 #[test]
 fn interruptions_chase_and_food() {
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "frog")) {
+    for c in with_picture(&["midnight", "corgi"]) {
+        let c = &c;
         for act in [Act::Purr, Act::Fall] {
             let mut cat = Follower::new(c.anchor, 7);
             let mut body = Puppet::new(c);
@@ -220,7 +244,8 @@ fn first_frame_between_all_actions() {
 #[test]
 fn typing_transitions_are_smooth() {
     let at = |x: f64, y: f64| MouseSample { p: p2(x, y), ..Default::default() };
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+    for c in with_picture(&["midnight", "bunny", "corgi"]) {
+        let c = &c;
         // 1. 跟随模式：闲置玩具 -> 打字 -> 变速连打 -> 停手收起 -> 再打字 -> 鼠标移动/点击/滚轮打断
         let mut cat = Follower::new(c.anchor, 7);
         cat.size = 0.72;
@@ -266,7 +291,8 @@ fn typing_transitions_are_smooth() {
 
 #[test]
 fn sleep_pause_run_and_bat() {
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "frog")) {
+    for c in with_picture(&["midnight", "shiba"]) {
+        let c = &c;
         run("sleep and chase", c, 91., &|t, _| MouseSample {
             p: if t < 82. { p2(0., 0.) } else { p2(1920., 1080.) },
             ..Default::default()
@@ -277,7 +303,8 @@ fn sleep_pause_run_and_bat() {
 /// 睡醒和晕倒后的每种活动，直到追上光标。
 #[test]
 fn every_wake_activity_is_smooth() {
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+    for c in with_picture(&["midnight", "bunny", "corgi"]) {
+        let c = &c;
         for (from, waits) in [(Act::Sleep, [0., 1., 1.5, 2.5, 3.5, 5.]), (Act::Fall, [0., 1., 1.5, 2.5, 3.5, 5.])] {
             for (wait, toy) in waits.iter().flat_map(|w| [(w, Plaything::Any), (w, Plaything::None)]) {
                 let mut cat = Follower::new(c.anchor, 5);
@@ -458,7 +485,8 @@ fn idle_moves_enter_finish_and_yield() {
     }
 
     // 真实 Follower 调度下（随机闲置 + 睡醒/晕倒等待 + 移动/点击/打字打断），四足和图片角色均无硬切。
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "frog")) {
+    for c in with_picture(&["midnight", "bunny", "puppy", "corgi", "frenchie"]) {
+        let c = &c;
         let mut cat = Follower::new(c.anchor, 7);
         cat.size = 0.72;
         cat.idle_moves = true;
@@ -674,7 +702,8 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
 /// 桌宠看着光标绕圈、跳到对侧，以及走回原位后转身，画面都不跳。
 #[test]
 fn pet_turns_without_jumps() {
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "puppy" | "frog")) {
+    for c in with_picture(&["midnight", "puppy", "corgi"]) {
+        let c = &c;
         let mut cat = Follower::new(c.anchor, 7);
         cat.size = 0.72;
         cat.idle_moves = true;

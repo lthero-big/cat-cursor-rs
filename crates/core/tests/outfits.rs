@@ -135,10 +135,30 @@ fn outfits_survive_saving() {
     assert_eq!(Outfit::parse("x", empty.to_json().to_string().as_bytes()).unwrap(), empty);
 }
 
+fn test_picture() -> Character {
+    Character {
+        id: "sticker".into(),
+        name: "Sticker".into(),
+        word: "POP!".into(),
+        accent: [230.0 / 255.0, 179.0 / 255.0, 51.0 / 255.0],
+        anchor: Anchor { reach: 33.0, scale: 1.0 },
+        look: Look::Picture(PictureSpec {
+            file: "sticker.png".into(),
+            png: b"\x89PNG\r\n\x1a\nfake".to_vec(),
+            placement: Placement::Centered,
+            outline: [250.0 / 255.0, 250.0 / 255.0, 247.0 / 255.0],
+            outline_width: 1.0,
+        }),
+        outfit: Outfit::default(),
+    }
+}
+
 #[test]
 fn characters_survive_saving() {
-    let png = include_bytes!("../characters/frog.png");
-    for (i, mut c) in builtins().into_iter().enumerate() {
+    let png = b"\x89PNG\r\n\x1a\nfake";
+    let mut all = builtins();
+    all.push(test_picture());
+    for (i, mut c) in all.into_iter().enumerate() {
         for changed in [false, true] {
             if changed {
                 c.outfit = Outfit::random(Wardrobe::builtin(), i as u64);
@@ -187,8 +207,7 @@ fn unknown_or_misplaced_items_are_reported_and_skipped() {
     let Drawing::Rig(f) = p.draw(&State::default()) else { panic!() };
     assert_eq!(f.prims.iter().filter(|p| p.info[0] >= CLOTH).count(), 11, "项圈仍应穿上");
     // 图片角色不能换装，也不出错
-    let frog = builtins().into_iter().find(|c| c.id == "frog").unwrap();
-    assert!(Puppet::new(&frog).wear(&o, Wardrobe::builtin()).is_empty());
+    assert!(Puppet::new(&test_picture()).wear(&o, Wardrobe::builtin()).is_empty());
 }
 
 #[test]

@@ -190,6 +190,9 @@ impl Settings {
         self.sound_volume = bounded(self.sound_volume, 0.05, 1., 0.5);
         self.outline_width = (bounded(self.outline_width, 0., 2., 1.) * 100.).round() / 100.;
         self.outline_color = self.outline_hex().map(|n| format!("{n:06X}"));
+        if self.selected == "frog" || self.selected.trim().is_empty() {
+            self.selected = "midnight".into();
+        }
         if self.follow_speed <= 0. || !self.drag_speed().is_finite() {
             self.follow_speed = 24.;
         } else {

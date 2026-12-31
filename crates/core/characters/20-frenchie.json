@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "frenchie",
+  "name": "Frenchie",
+  "word": "WOOF!",
+  "accent": "E29A72",
+  "anchor": { "reach": 33, "scale": 0.96 },
+  "body": { "chub": 1.24, "head": 1.15, "body_length": 0.84, "leg_length": 0.76 },
+  "coat": { "pattern": "mask", "fur": "E3C497", "fur2": "2D2927" },
+  "eyes": { "color": "221814", "pupil": "120C0A", "pupil_size": 0.86, "size": 1.06 },
+  "ears": { "shape": "bat", "size": 0.96, "inner": "D9A09B" },
+  "muzzle": { "base_radius": 10.5, "length": 9.5, "tip_radius": 8.5, "drop": 5.5, "blend": 4.5 },
+  "nose": { "reach": 1.05, "drop": 0.22, "width": 0.17, "height": 0.11, "color": "151212" },
+  "tail": { "shape": "puff", "size": 0.42 },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

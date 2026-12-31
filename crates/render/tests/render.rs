@@ -136,10 +136,22 @@ fn every_character_and_toy_fits_inside_canvas() {
 fn a_damaged_picture_is_an_error() {
     let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
-    let mut frog = builtins().into_iter().find(|c| c.id == "frog").unwrap();
-    let Look::Picture(spec) = &mut frog.look else { unreachable!() };
-    spec.png.truncate(200);
-    assert!(gpu.load(&frog).err().unwrap().contains("图片打不开"));
+    let bad = Character {
+        id: "broken-picture".into(),
+        name: "Broken".into(),
+        word: "POP!".into(),
+        accent: [0.9, 0.7, 0.2],
+        anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
+        look: Look::Picture(cat_core::PictureSpec {
+            file: "broken.png".into(),
+            png: b"\x89PNG\r\n\x1a\ncorrupt".to_vec(),
+            placement: cat_core::Placement::Centered,
+            outline: [1.0; 3],
+            outline_width: 1.0,
+        }),
+        outfit: Outfit::default(),
+    };
+    assert!(gpu.load(&bad).err().unwrap().contains("图片打不开"));
 }
 
 /// 四套穿满六件的搭配，每件服装至少出现一次。
@@ -161,8 +173,23 @@ fn full_outfits() -> Vec<Outfit> {
 fn dressed_animals_are_whole_and_inside_the_canvas() {
     let _gpu = one_at_a_time();
     let (outfits, all) = (full_outfits(), builtins());
-    let animals =
-        ["marmalade", "fox", "bunny", "bear", "puppy", "hamster"].map(|id| all.iter().find(|c| c.id == id).unwrap());
+    let animals = [
+        "marmalade",
+        "fox",
+        "bunny",
+        "bear",
+        "puppy",
+        "hamster",
+        "shiba",
+        "corgi",
+        "golden",
+        "husky",
+        "border-collie",
+        "samoyed",
+        "frenchie",
+        "poodle",
+    ]
+    .map(|id| all.iter().find(|c| c.id == id).unwrap());
     let gpu = Offscreen::new().unwrap();
     for (c, outfit) in animals.iter().flat_map(|c| outfits.iter().map(move |o| (c, o))) {
         for act in Act::ALL {
@@ -271,8 +298,9 @@ fn keyboard_visible_under_character_in_all_four_orientations() {
 fn bat_cursor_fits_canvas_with_shoes() {
     use cat_core::{Puppet, ORIGIN};
     let gpu = Offscreen::new().unwrap();
-    let mut sheet = RgbaImage::from_pixel(1200, 7 * 170, image::Rgba([244, 244, 242, 255]));
-    for (row, c) in builtins().iter().enumerate() {
+    let all = builtins();
+    let mut sheet = RgbaImage::from_pixel(1200, all.len().div_ceil(2) as u32 * 170, image::Rgba([244, 244, 242, 255]));
+    for (row, c) in all.iter().enumerate() {
         let skin = gpu.load(c).unwrap();
         let mut puppet = Puppet::new(c);
         if matches!(c.look, Look::Quadruped(_)) {
@@ -317,8 +345,24 @@ fn idle_moves_stay_whole_and_in_bounds() {
     for c in builtins() {
         let skin = gpu.load(&c).unwrap();
         let mut puppet = cat_core::Puppet::new(&c);
-        // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机）
-        let check_all_outfits = matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster");
+        // 裸身全角色 + 关键体型及全部新狗全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机）
+        let check_all_outfits = matches!(
+            c.id.as_str(),
+            "midnight"
+                | "bunny"
+                | "puppy"
+                | "fox"
+                | "bear"
+                | "hamster"
+                | "shiba"
+                | "corgi"
+                | "golden"
+                | "husky"
+                | "border-collie"
+                | "samoyed"
+                | "frenchie"
+                | "poodle"
+        );
         let variants: Vec<Option<&Outfit>> = if check_all_outfits {
             std::iter::once(None).chain(outfits.iter().map(Some)).chain([Some(&headphones), Some(&earbuds)]).collect()
         } else {
@@ -382,7 +426,7 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
     let _gpu = one_at_a_time();
     let gpu = Offscreen::new().unwrap();
     let quadrupeds: Vec<_> = builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect();
-    assert_eq!(quadrupeds.len(), 12);
+    assert_eq!(quadrupeds.len(), 20);
 
     // 1. 全部四足角色：正面与侧面完全看不见（与无「x」逐像素相同）；背面在 1.0 与默认 0.72 缩放下都清晰可见、四象限完整且落在臀部球内。
     for c in &quadrupeds {
@@ -569,8 +613,8 @@ fn outline_width_zero_max_and_custom_color() {
             check_bounds(&img, &format!("{} Fish t={t:.1} h={heading}", c.id));
         }
     }
-    // 穿满衣服的代表体型（含兔子长耳、狐狸蓬尾、熊/仓鼠胖体型）在最粗描边下也不出画布。
-    for id in ["midnight", "bunny", "fox", "bear", "puppy", "hamster"] {
+    // 穿满衣服的代表体型（含兔子长耳、狐狸蓬尾、熊/仓鼠胖体型及柯基/法斗/萨摩耶/泰迪等新狗）在最粗描边下也不出画布。
+    for id in ["midnight", "bunny", "fox", "bear", "puppy", "hamster", "corgi", "frenchie", "samoyed", "poodle", "shiba", "husky"] {
         let c = quadrupeds.iter().find(|c| c.id == id).unwrap();
         let skin = gpu.load(c).unwrap();
         for (oi, outfit) in outfits.iter().enumerate() {

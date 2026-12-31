@@ -306,7 +306,13 @@ fn follow_mouse(
         options.follow_dragging = store.settings().drag_speed();
     }
     let all = cat_core::builtins();
-    let selected = all.iter().find(|c| c.id == store.settings().selected).unwrap_or(&all[0]);
+    let selected = match all.iter().find(|c| c.id == store.settings().selected) {
+        Some(c) => c,
+        None => {
+            store.update(|s| s.selected = all[0].id.clone())?;
+            &all[0]
+        }
+    };
     // 播放内置操作时每次的眨眼等随机动作也相同。
     let seed = if origin.is_some() { 1 } else { std::process::id().into() };
     let mut scene = Scene::new(selected, seed, store.settings());
