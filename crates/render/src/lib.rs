@@ -74,16 +74,6 @@ impl Renderer {
 
     /// `cull` 为 `false` 时每个像素都计算全部骨头，慢得多，只用来核对画面。
     pub fn with_culling(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, cull: bool) -> Self {
-        Self::with_shader(device, queue, format, cull, include_str!("cat.wgsl"))
-    }
-
-    fn with_shader(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        cull: bool,
-        shader: &'static str,
-    ) -> Self {
         let pipeline_with = |label, source, blend, constants: &[(&str, f64)], layout: Option<&wgpu::PipelineLayout>| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -130,7 +120,7 @@ impl Renderer {
         };
         let wgsl = |text: &'static str| wgpu::ShaderSource::Wgsl(text.into());
         let constants = [("CULL", f64::from(u8::from(cull)))];
-        let rig = pipeline("cat", wgsl(shader), None, &constants);
+        let rig = pipeline("cat", wgsl(include_str!("cat.wgsl")), None, &constants);
         let picture = pipeline("picture", wgsl(include_str!("picture.wgsl")), None, &[]);
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         // 垫在已经画好的角色下面，与先画小图再画角色的效果相同。

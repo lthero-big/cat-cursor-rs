@@ -189,39 +189,3 @@ fn small_pictures_share_one_submit_and_upload_only_what_is_visible() {
         assert_eq!(b.0, if a[3] == 0 { [255, 0, 0, 255] } else { a.0 });
     }
 }
-
-#[test]
-#[cfg(windows)]
-fn compare_speed() {
-    use std::io::Write;
-    let _gpu = one_at_a_time();
-    let pair = [Offscreen::benchmark(true).unwrap(), Offscreen::benchmark(false).unwrap()];
-    assert_eq!(pair[0].adapter, pair[1].adapter);
-    let cat = &builtins()[0];
-    let skins = pair.each_ref().map(|g| g.load(cat).unwrap());
-    for (name, outfit) in [("plain", Outfit::default()), ("full", heaviest())] {
-        let mut times = [Vec::new(), Vec::new()];
-        for i in 0..210 {
-            let frame = posed(cat, &outfit, &State::still(Act::Run, i as f32 / 60., -0.8, 1.6));
-            for j in [i % 2, 1 - i % 2] {
-                pair[j].image(&frame, &skins[j], 1.).unwrap();
-                let t = pair[j].renderer().timings();
-                assert_eq!(t.len(), 1);
-                if i >= 10 {
-                    times[j].push(t[0]);
-                }
-            }
-        }
-        for (variant, mut t) in ["original", "loop"].into_iter().zip(times) {
-            t.sort_by(f32::total_cmp);
-            writeln!(
-                std::io::stdout(),
-                "bench {name} {variant} n={} median_ms={:.4} p95_ms={:.4}",
-                t.len(),
-                (t[99] + t[100]) / 2.,
-                t[189]
-            )
-            .unwrap();
-        }
-    }
-}
