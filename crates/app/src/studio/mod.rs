@@ -648,6 +648,8 @@ mod tests {
         }
         assert!(menus > 5);
         assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Startup)), "滚到底能看到最后一项");
+        ui.wheel(-5);
+        ui.frame(0.6);
         press(&mut ui, Toggle(Bat));
         press(&mut ui, Toggle(IdleMoves));
         press(&mut ui, Step(SleepWait, 1));
