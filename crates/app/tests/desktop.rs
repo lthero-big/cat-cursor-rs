@@ -152,9 +152,12 @@ impl Shot {
     fn count(&self, test: impl Fn(&[u8; 4]) -> bool) -> usize {
         self.data.iter().filter(|p| test(p)).count()
     }
+    fn dark(&self) -> usize {
+        self.count(|p| p[0] < 60 && p[1] < 60 && p[2] < 60)
+    }
     /// 白底上有一只黑猫，且四角透明、没有黑框。
     fn assert_cat(&self, when: &str) {
-        let dark = self.count(|p| p[0] < 60 && p[1] < 60 && p[2] < 60);
+        let dark = self.dark();
         let white = self.count(|p| p[0] > 250 && p[1] > 250 && p[2] > 250);
         let area = self.data.len();
         assert!(dark > area / 55, "{when}：看不到猫，深色像素 {dark}/{area}");
@@ -233,7 +236,12 @@ impl Drop for Cleanup {
 
 fn check(display: &str, own: &[[u8; 4]]) {
     let foreground = unsafe { GetForegroundWindow() };
+    unsafe { SetCursorPos(200, 200) }.unwrap();
     let mut child = launch(display, own);
+    // CI 用处理器模拟显卡，画第一帧要几秒，期间程序不会动
+    let start = Instant::now();
+    wait_for("猫出现在画面上", 30, || overlay().is_some_and(|cat| Shot::take(cat, "first").dark() > 0));
+    println!("{display}：等了 {:?} 才看到猫", start.elapsed());
 
     // 移动并跟随
     for i in 0..40 {
@@ -305,6 +313,35 @@ fn check(display: &str, own: &[[u8; 4]]) {
     assert_all_gone(own, "强制结束进程树");
 }
 
+/// 播放内置操作并生成性能日志：自己退出，不动光标和系统箭头，日志里没有用户名和路径。
+fn plays_back_and_logs(own: &[[u8; 4]]) {
+    let file = std::env::temp_dir().join(format!("cat-cursor-perf-{}.txt", std::process::id()));
+    unsafe { SetCursorPos(37, 41) }.unwrap();
+    let mut child = exe(&["--perf-log", file.to_str().unwrap(), "--playback", "ci"]);
+    wait_for("播放结束", 60, || {
+        assert!(arrow() == own, "播放时替换了系统箭头");
+        child.try_wait().unwrap().is_some()
+    });
+    assert!(child.wait().unwrap().success());
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.unwrap();
+    assert_eq!((at.x, at.y), (37, 41), "播放时移动了真实光标");
+    let text = std::fs::read_to_string(&file).unwrap();
+    println!("{text}");
+    if let Some(dir) = std::env::var_os("CAT_CURSOR_SHOTS") {
+        std::fs::copy(&file, std::path::Path::new(&dir).join("perf-log.txt")).unwrap();
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert!(!text.contains("读不到"), "最后一段没有读到显卡占用");
+    for part in
+        ["==== ci ====", "刷新率", "跟随", "停手", "点击", "翻滚", "气泡", "穿满服装", "玩玩具", "踩键盘", "毛线球停住"]
+    {
+        assert!(text.contains(part), "日志缺少 {part}");
+    }
+    assert!(!text.contains(":\\") && !text.contains(&std::env::var("USERNAME").unwrap()), "日志里有路径或用户名");
+    assert_all_gone(own, "播放后");
+}
+
 /// 桌面只有一个，所以各项检查放在同一个测试里依次进行。
 #[test]
 #[ignore = "会控制鼠标并替换系统箭头"]
@@ -316,6 +353,7 @@ fn works_on_a_real_desktop() {
     pump(Duration::from_millis(300));
     assert!(unsafe { IsWindowVisible(backdrop.0) }.as_bool());
 
+    plays_back_and_logs(&own);
     check("wgpu", &own);
     check("layered", &own);
 

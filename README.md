@@ -28,6 +28,7 @@ cargo run -p cat-render --bin outfits                     # 输出单件服装�
 - [如何添加新角色](docs/add-character.md)
 - [如何添加一件服装](docs/add-outfit.md)
 - [与上游的关系、差异和未移植的检查](docs/porting.md)
+- [性能：怎么测量，以及防止变慢的检查](docs/performance.md)
 
 ## 原型
 
@@ -46,5 +47,6 @@ cat-cursor.exe --restore    退出程序并强制恢复系统箭头
 - 跟随速度默认 24，拖动时按 40/24 倍换算。键盘互动默认关闭。
 - 设置窗口使用系统中文字体。Linux 安装 Noto Sans CJK 后，设置环境变量 `STUDIO_SHOTS` 为输出目录，运行 `cargo test --locked -p cat-cursor studio::tests::screenshots` 可离屏输出三档缩放预览。
 - 日志在 `%TEMP%\cat-cursor.log`，只有启动信息和错误。
+- 性能记录默认关闭，见 [性能](docs/performance.md)。
 - `cargo test` 不会动桌面。完整的桌面测试会控制鼠标，需手动运行：
   `cargo test -p cat-cursor --test desktop -- --ignored`

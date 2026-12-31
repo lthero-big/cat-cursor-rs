@@ -2,6 +2,7 @@
 use super::window::Overlay;
 use super::Result;
 use crate::options::Display;
+use crate::perf::{self, Phase};
 use crate::render::{canvas_size, Gpu, Offscreen, FORMAT};
 use crate::scene::Scene;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
@@ -62,6 +63,12 @@ impl Presenter {
         }
     }
 
+    pub fn timings(&self) -> Vec<f32> {
+        match self {
+            Self::Direct { gpu, .. } | Self::Layered { gpu, .. } => gpu.timings(),
+        }
+    }
+
     /// 把窗口放到 `to`，并显示一帧。
     pub fn show(&mut self, overlay: &Overlay, to: POINT, scene: &Scene, scale: f64) -> Result<()> {
         let size = canvas_size(scale);
@@ -76,7 +83,7 @@ impl Presenter {
                     (config.width, config.height) = size;
                     surface.configure(&gpu.device, config);
                 }
-                match surface.get_current_texture() {
+                match perf::time(Phase::Acquire, || surface.get_current_texture()) {
                     wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                         gpu.present(frame, scene, scale)?;
                     }
@@ -93,7 +100,7 @@ impl Presenter {
                     *off = Offscreen::new(gpu, size);
                 }
                 gpu.read(off, scene, scale, |rows| picture.fill(rows))?;
-                picture.put_alpha(overlay, to, scene.alpha)?;
+                perf::time(Phase::Present, || picture.put_alpha(overlay, to, scene.alpha))?;
             }
         }
         let (Self::Direct { gpu, .. } | Self::Layered { gpu, .. }) = self;
