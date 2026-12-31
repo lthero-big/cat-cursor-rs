@@ -24,7 +24,8 @@ key=$(realpath -- "$key")
 if git -C "$(dirname -- "$key")" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   die "私钥不能放在 git 仓库里"
 fi
-[[ $(stat -c %a -- "$key") == ?00 ]] || die "私钥只能由本人读取，请先 chmod 600"
+# Windows 的 Git Bash 读不出真实权限，跳过
+[[ $(uname -s) == MINGW* || $(stat -c %a -- "$key") == ?00 ]] || die "私钥只能由本人读取，请先 chmod 600"
 
 hex() { od -An -v -tx1 | tr -d ' \n'; }
 
