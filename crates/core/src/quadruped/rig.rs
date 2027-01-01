@@ -279,7 +279,7 @@ impl Rig<'_> {
         }
     }
 
-    fn tail(&mut self, tail: &Tail, hip_r: f32, time: f32) {
+    fn tail(&mut self, tail: &Tail, tail_upright: f32, hip_r: f32, time: f32) {
         let pose = self.pose;
         let (length, fluff, curl, lift) = match *tail {
             Tail::Puff { size, white } => {
@@ -296,9 +296,7 @@ impl Rig<'_> {
             }
             Tail::Long { length, fluff, curl, lift } => (length, fluff, curl, lift),
         };
-        let upright = (1.0 - pose.tuck) * (1.0 - (pose.roll_x.abs() / (PI * 0.5)).min(1.0));
-        let awake = smooth((pose.chest.z - 16.0) / 10.0);
-        let c = curl * upright * awake;
+        let c = curl * tail_upright;
         let mut base = pose.tail_base;
         if c > 0.0 && base.z < 0.0 {
             base.z += 5.5 * c.min(1.0);
@@ -311,7 +309,7 @@ impl Rig<'_> {
         if lift.abs() > 1e-6 {
             // 仅在站立/走跑（tail_up > 0.15）时调整自然尾角，坐姿与趴地保持原贴地姿态。
             let standing = smooth((pose.tail_up - 0.15) / 0.45);
-            let k = upright * awake * standing;
+            let k = tail_upright * standing;
             if lift < 0.0 {
                 let drop = (-lift).min(1.2) * k;
                 let s = drop.min(1.0);
@@ -351,11 +349,11 @@ impl Rig<'_> {
                 q.z = q.z.max(4.5);
             }
             let (t0, t1) = (i as f32 / n, (i + 1) as f32 / n);
-            // 垂直于每段尾骨轴向的法线：避免与尾骨平行而在胶囊交界处产生一圈圈横纹。
+            // 垂直于每段尾骨轴向的法线：按角色固定的 lift/curl 选择，避免姿势变化时一帧内翻转。
             let perp_up = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
             let up = if lift < 0.0 {
                 perp_up
-            } else if c > 0.0 {
+            } else if curl > 0.0 {
                 perp_up * -1.0
             } else {
                 v3(-1.0, 0.0, 0.0)
@@ -473,7 +471,14 @@ fn scaled_pose(pose: &Pose, spec: &QuadrupedSpec, state: &State) -> Pose {
     p
 }
 
-pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &State, eyes: Eyes) -> RigFrame {
+pub(super) fn build(
+    pose: &Pose,
+    tail_upright: f32,
+    spec: &QuadrupedSpec,
+    worn: &Dressed,
+    state: &State,
+    eyes: Eyes,
+) -> RigFrame {
     let time = state.time;
     let pose = &scaled_pose(pose, spec, state);
     // 头的三个方向
@@ -546,7 +551,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     r.leg(pose.chest + v3(0.0, -6.0, -3.0), pose.fr, true, spec.leg_length, spec.leg_fluff);
     r.leg(pose.hip + v3(-1.0, 7.0, -3.0), pose.hl, false, spec.leg_length, spec.leg_fluff);
     r.leg(pose.hip + v3(-1.0, -7.0, -3.0), pose.hr, false, spec.leg_length, spec.leg_fluff);
-    r.tail(&spec.tail, hip_r, time);
+    r.tail(&spec.tail, tail_upright, hip_r, time);
     let paint = r.dress(worn, spec, hip_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
 

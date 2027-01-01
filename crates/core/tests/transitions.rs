@@ -815,3 +815,83 @@ fn typing_front_paws_survive_interruptions() {
         assert!(peak <= limit, "{peak} > {limit}");
     }
 }
+
+/// 8 只新狗在睡着、睡醒、晕倒和起步过程中，尾巴位置和配色朝向 `up` 都连续变化，不出现硬切或大幅跳变。
+#[test]
+fn new_dogs_tail_position_and_up_stay_smooth_across_sleep_wake_fall_start() {
+    let measure = |id: &str, secs: f64, script: usize| -> (f32, f32, String, String) {
+        let c = builtins().into_iter().find(|c| c.id == id).unwrap();
+        let mut cat = Follower::new(c.anchor, 7);
+        cat.size = 0.72;
+        cat.toy = Plaything::None;
+        let mut body = Puppet::new(&c);
+        cat.jump(p2(500., 500.));
+        body.snap(&cat.state);
+        let mut last: Option<(Act, Vec<[f32; 4]>, Vec<[f32; 4]>)> = None;
+        let (mut max_mv, mut max_deg) = (0.0f32, 0.0f32);
+        let (mut mv_at, mut deg_at) = (String::new(), String::new());
+        for n in 0..(secs * 60.0) as usize {
+            let t = n as f64 / 60.0;
+            let p = if script == 0 {
+                if t < 85.0 { p2(500., 500.) } else { p2(900., 500.) }
+            } else if t > 2.0 && t < 7.0 {
+                p2(500. + 300. * (t * 14.).cos(), 500. + 300. * (t * 14.).sin())
+            } else {
+                p2(500., 500.)
+            };
+            cat.step(DT, &MouseSample { p, ..Default::default() }, &mut body);
+            let Drawing::Rig(r) = body.draw(&cat.state) else { panic!() };
+            let tail: Vec<_> = r.prims.iter().filter(|p| p.info[0] == 9.0).collect();
+            assert!(!tail.is_empty(), "{id} 应有尾巴图元");
+            let ups: Vec<_> = tail.iter().map(|p| p.up).collect();
+            let pos: Vec<_> = tail.iter().map(|p| p.a).collect();
+            if let Some((prev_act, prev_u, prev_p)) = &last {
+                let deg = prev_u
+                    .iter()
+                    .zip(&ups)
+                    .map(|(a, b)| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1., 1.).acos().to_degrees())
+                    .fold(0.0f32, f32::max);
+                let mv = prev_p
+                    .iter()
+                    .zip(&pos)
+                    .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
+                    .fold(0.0f32, f32::max);
+                if mv > max_mv {
+                    max_mv = mv;
+                    mv_at = format!("t={t:.2} {prev_act:?}->{:?}", cat.state.act);
+                }
+                if deg > max_deg {
+                    max_deg = deg;
+                    deg_at = format!("t={t:.2} {prev_act:?}->{:?}", cat.state.act);
+                }
+            }
+            last = Some((cat.state.act, ups, pos));
+        }
+        (max_mv, max_deg, mv_at, deg_at)
+    };
+
+    let (base_sw_mv, base_sw_deg, _, _) = measure("puppy", 100.0, 0);
+    let (base_fall_mv, base_fall_deg, _, _) = measure("puppy", 20.0, 1);
+
+    for id in ["shiba", "corgi", "golden", "husky", "border-collie", "samoyed", "frenchie", "poodle"] {
+        let (sw_mv, sw_deg, sw_mv_at, sw_deg_at) = measure(id, 100.0, 0);
+        assert!(
+            sw_mv <= base_sw_mv + 4.0,
+            "{id} 睡醒尾巴位移 {sw_mv:.1}px ({sw_mv_at}) 明显大于小狗基准 {base_sw_mv:.1}px"
+        );
+        assert!(
+            sw_deg <= base_sw_deg + 12.0,
+            "{id} 睡醒尾巴 up 变化 {sw_deg:.1}° ({sw_deg_at}) 明显大于小狗基准 {base_sw_deg:.1}°"
+        );
+
+        let (fall_mv, fall_deg, fall_mv_at, fall_deg_at) = measure(id, 20.0, 1);
+        assert!(
+            fall_mv <= base_fall_mv + 4.0,
+            "{id} 晕倒/起步尾巴位移 {fall_mv:.1}px ({fall_mv_at}) 明显大于小狗基准 {base_fall_mv:.1}px"
+        );
+        assert!(
+            fall_deg <= base_fall_deg + 20.0,
+            "{id} 晕倒/起步尾巴 up 变化 {fall_deg:.1}° ({fall_deg_at}) 明显大于小狗基准 {base_fall_deg:.1}°"
+        );
+    }
+}
