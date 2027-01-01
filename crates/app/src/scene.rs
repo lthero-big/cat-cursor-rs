@@ -518,6 +518,35 @@ mod tests {
     }
 
     #[test]
+    fn studio_edits_match_reloaded_outfit_immediately() {
+        use crate::studio::{edit, Action::*};
+        use cat_core::Slot;
+        let all = cat_core::builtins();
+        let cat = &all[0];
+        let mut settings = cat_settings::Settings::default();
+        settings.selected = cat.id.clone();
+        let mut scene = Scene::new(cat, 7, &settings);
+        let hat = Wardrobe::builtin().items().iter().position(|g| g.id == "beanie").unwrap();
+        let sets = cat_core::builtin_sets();
+        for action in (0..sets.len()).map(LoadSet).chain([
+            Wear(Slot::Head, Some(hat)),
+            Color(Slot::Head, 0, 0x123456),
+            ConfirmSave(Default::default()),
+            LoadSet(1),
+            Wear(Slot::Head, None),
+            Random,
+            Clear,
+            Load(0),
+        ]) {
+            edit(&mut settings, &all, action, 0., 42);
+            scene.apply(&settings, action.changes_outfit());
+            let actual = rig(&scene);
+            let saved = rig(&Scene::new(cat, 7, &settings));
+            assert!(actual.prims == saved.prims && actual.uniforms == saved.uniforms, "{action:?}");
+        }
+    }
+
+    #[test]
     fn wardrobe_and_home_survive_restart() {
         let dir = std::env::temp_dir().join(format!("cat-cursor-restart-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();

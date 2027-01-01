@@ -1693,3 +1693,35 @@ fn custom_coat_color_does_not_tint_batch2_garments() {
     );
     assert!(fur_changed > 200, "改毛色后露出的毛发未变化：{fur_changed}");
 }
+
+#[test]
+fn long_cloaks_cover_rump_and_seated_tail() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let cat = builtins().into_iter().find(|c| c.id == "marmalade").unwrap();
+    // 橘猫正侧面、原尺寸。按区域统计毛色，容许不同显卡的抗锯齿差异。
+    let fur = |img: &RgbaImage, x, y, w, h| {
+        image::imageops::crop_imm(img, x, y, w, h)
+            .to_image()
+            .pixels()
+            .filter(|p| {
+                let [r, g, b, a] = p.0;
+                a > 235 && r > 155 && (66..165).contains(&g) && b < 72 && r > g + 70
+            })
+            .count()
+    };
+    for cloak in ["wizard-cloak", "grand-cloak"] {
+        let mut outfit = Outfit::default();
+        outfit.set(Slot::Back, Some(Worn::new(cloak)));
+        let render = |act, t| {
+            let state = State::still(act, t, 0., 1.6);
+            gpu.dressed(&cat, &outfit, Wardrobe::builtin(), &state, 1.).unwrap().0
+        };
+        let run = render(Act::Run, 3. / 16. / 1.6);
+        assert!(fur(&run, 45, 60, 45, 45) > 150, "{cloak} 应保留竖尾");
+        assert!(fur(&run, 93, 108, 17, 17) < 10, "{cloak} 臀部露出");
+        for act in [Act::Sit, Act::Type] {
+            assert!(fur(&render(act, 0.6), 82, 150, 25, 22) < 20, "{cloak} {act:?} 尾尖穿出");
+        }
+    }
+}
