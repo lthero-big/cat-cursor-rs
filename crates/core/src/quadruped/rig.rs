@@ -1,4 +1,4 @@
-use super::{dress::Dressed, EarShape, Eyes, Pose, QuadrupedSpec, Rgb, Tail};
+use super::{dress::Dressed, Attach, EarShape, ExtraPart, ExtraStyle, Eyes, Pose, QuadrupedSpec, Rgb, Tail};
 use crate::{math::*, Act, Slot, State, ORIGIN};
 use bytemuck::{Pod, Zeroable};
 
@@ -326,22 +326,34 @@ impl Rig<'_> {
                     self.add((base, 8.4), (mid, 6.6 * e.sqrt()), Part::Ear, 5.0, low);
                     self.add((mid, 6.6 * e.sqrt()), (tip, 4.4 * e), Part::Ear, 3.5, high);
                 }
+                EarShape::None => return,
             }
         }
     }
 
-    fn tail(&mut self, tail: &Tail, tail_upright: f32, hip_r: f32, time: f32, cloak: bool) {
+    fn tail(
+        &mut self,
+        tail: &Tail,
+        fur: Rgb,
+        tail_upright: f32,
+        hip_r: f32,
+        time: f32,
+        cloak: bool,
+    ) -> Option<(V3, V3, V3, V3)> {
         let pose = self.pose;
         // 站立时尾根高度为 7，蜷身、趴下和坐下时低于 -3。随骨骼过渡逐渐收进披风。
         let visible = if cloak { smooth((pose.tail_base.z + 3.) / 10.) } else { 1. };
         if visible == 0. {
-            return;
+            return None;
         }
+        let standing = smooth((pose.tail_up - 0.15) / 0.45);
+        let low_k = tail_upright * standing;
+        let default_anchor = (pose.hip + pose.tail_base, v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0));
         let (length, fluff, curl, lift) = match *tail {
             Tail::Puff { size, white } => {
                 // 短绒尾够不到领口，整个藏在披风下。
                 if cloak {
-                    return;
+                    return None;
                 }
                 let n = pose.hip + v3(-hip_r * 0.95, 0.0, 4.0);
                 let part = if white { Part::Trim } else { Part::Tail };
@@ -352,7 +364,121 @@ impl Rig<'_> {
                     1.0,
                     Extra { color: WHITE, ..UP },
                 );
-                return;
+                return Some(default_anchor);
+            }
+            Tail::Paddle { length, width, thickness, color } => {
+                let mut base = pose.tail_base;
+                base.z -= 4.2 * low_k;
+                let root = pose.hip + base;
+                let el = pose.tail_up * (1.0 - 0.98 * low_k) - 0.48 * low_k;
+                let sd = pose.tail_side + pose.tail_wave * sin(time * 3.0) * 0.14;
+                let dir = v3(-cos(el) * cos(sd), cos(el) * sin(sd), sin(el));
+                let up = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
+                let lat = V3::cross(dir, up).unit();
+                let len = 42.0 * length * (1.0 - pose.tuck * 0.35) * visible;
+                let half_w = 11.4 * width * (1.0 - pose.tuck * 0.20) * visible;
+                let r = 4.2 * thickness;
+                let mut stem_end = root + dir * (len * 0.28);
+                if !self.rolling {
+                    stem_end.z = stem_end.z.max(5.0);
+                }
+                let stem_blend = if cloak { 0.0 } else { 7.0 };
+                self.add((root, 7.6), (stem_end, 6.2), Part::Tail, stem_blend, Extra { up, t0: 0.0, t1: 0.28, ..UP });
+                for lat_k in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+                    // 根部向尾柄自然收拢，避免背面在尾根露出五根竖起的“手指”端帽。
+                    let s0 = 0.20 + 0.14 * lat_k * lat_k;
+                    let s1 = 1.0 - 0.14 * lat_k * lat_k;
+                    let mut pa = root + dir * (len * s0) + lat * (half_w * lat_k * 0.42);
+                    let mut pb = root + dir * (len * s1) + lat * (half_w * lat_k);
+                    if !self.rolling {
+                        pa.z = pa.z.max(4.4);
+                        pb.z = pb.z.max(4.4);
+                    }
+                    let ra = r * (0.88 - 0.16 * lat_k.abs());
+                    let rb = r * (0.92 - 0.20 * lat_k.abs());
+                    let e = Extra { up, t0: s0, t1: s1, side: 10.0 + lat_k, color };
+                    self.add((pa, ra), (pb, rb), Part::Cloth, 3.8, e);
+                }
+                return Some((root, dir, lat, up));
+            }
+            Tail::Fin { length, fin_size } => {
+                let mut base = pose.tail_base;
+                base.z -= 5.2 * low_k;
+                let root = pose.hip + base;
+                let mut p = root;
+                let mut el = pose.tail_up * (1.0 - 0.99 * low_k) - 0.24 * low_k;
+                let mut sd = pose.tail_side;
+                let count = 5usize;
+                let n = count as f32;
+                let seg = 31.0 * length * (1.0 - pose.tuck * 0.45) * visible / n;
+                let mut dir = v3(-cos(el) * cos(sd), cos(el) * sin(sd), sin(el));
+                let mut up = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
+                let first_dir = dir;
+                let first_up = up;
+                for i in 0..count {
+                    dir = v3(-cos(el) * cos(sd), cos(el) * sin(sd), sin(el));
+                    up = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
+                    let mut q = p + dir * seg;
+                    if !self.rolling {
+                        q.z = q.z.max(6.4);
+                    }
+                    let (t0, t1) = (i as f32 / n, (i + 1) as f32 / n);
+                    let r0 = 10.6 * (1.0 - 0.56 * t0);
+                    let r1 = 10.6 * (1.0 - 0.56 * t1);
+                    let blend = if i == 0 && !cloak { 7.0 } else { 3.5 };
+                    self.add((p, r0), (q, r1), Part::Tail, blend, Extra { up, t0, t1, ..UP });
+                    p = q;
+                    let w = i as f32 / (n - 1.0);
+                    el += pose.tail_curl * (1.0 - 0.98 * low_k) * 0.35;
+                    sd += (pose.tail_side_curl + pose.tail_wave * sin(time * 3.4 - w * 2.4)) * 0.45;
+                }
+                let fs = fin_size * (1.0 - pose.tuck * 0.35) * visible;
+                let fin_e = Extra { up, color: fur, ..UP };
+                let u_mid = p + dir * (8.5 * fs) + up * (5.2 * fs);
+                let u_tip = p + dir * (16.0 * fs) + up * (8.8 * fs);
+                self.add((p, 4.6 * fs), (u_mid, 4.4 * fs), Part::Cloth, 4.0, fin_e);
+                self.add((u_mid, 4.4 * fs), (u_tip, 2.2 * fs), Part::Cloth, 2.5, fin_e);
+                let mut l_mid = p + dir * (5.6 * fs) - up * (4.4 * fs);
+                let mut l_tip = p + dir * (10.8 * fs) - up * (8.2 * fs);
+                if !self.rolling {
+                    l_mid.z = l_mid.z.max(5.0);
+                    l_tip.z = l_tip.z.max(4.5);
+                }
+                self.add((p, 4.4 * fs), (l_mid, 4.0 * fs), Part::Cloth, 4.0, fin_e);
+                self.add((l_mid, 4.0 * fs), (l_tip, 2.1 * fs), Part::Cloth, 2.5, fin_e);
+                return Some((root, first_dir, V3::cross(first_dir, first_up).unit(), first_up));
+            }
+            Tail::Thick { length, base_radius, tip_radius } => {
+                let mut base = pose.tail_base;
+                base.z -= 4.8 * low_k;
+                let root = pose.hip + base;
+                let mut p = root;
+                let mut el = pose.tail_up * (1.0 - 0.98 * low_k) - 0.34 * low_k;
+                let mut sd = pose.tail_side;
+                let count = 5usize;
+                let n = count as f32;
+                let seg = 50.0 * length * (1.0 - pose.tuck * 0.45) * visible / n;
+                let first_dir = v3(-cos(el) * cos(sd), cos(el) * sin(sd), sin(el));
+                let first_up = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
+                let rad = |t: f32| base_radius * (1.0 - t).powf(0.85) + tip_radius * t;
+                for i in 0..count {
+                    let dir = v3(-cos(el) * cos(sd), cos(el) * sin(sd), sin(el));
+                    let up = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
+                    let (t0, t1) = (i as f32 / n, (i + 1) as f32 / n);
+                    let (r0, r1) = (rad(t0), rad(t1));
+                    let mut q = p + dir * seg;
+                    if !self.rolling {
+                        q.z = q.z.max(r1.max(4.5));
+                    }
+                    let blend = if i == 0 && !cloak { 7.5 } else { 4.2 };
+                    self.add((p, r0), (q, r1), Part::Tail, blend, Extra { up, t0, t1, ..UP });
+                    p = q;
+                    let w = i as f32 / (n - 1.0);
+                    let share = 7.0 / n * (0.55 + 0.9 * w);
+                    el += pose.tail_curl * (1.0 - 0.98 * low_k) * 0.6 * share;
+                    sd += (pose.tail_side_curl + pose.tail_wave * sin(time * 2.8 - w * 3.0) * 0.45) * share;
+                }
+                return Some((root, first_dir, V3::cross(first_dir, first_up).unit(), first_up));
             }
             Tail::Long { length, fluff, curl, lift } => (length, fluff, curl, lift),
         };
@@ -472,6 +598,84 @@ impl Rig<'_> {
                 self.add((pa, r0), (pb, r1), Part::Tail, 4.5, e);
             }
         }
+        Some(default_anchor)
+    }
+
+    fn extras(
+        &mut self,
+        extras: &[ExtraPart],
+        spec: &QuadrupedSpec,
+        worn: &Dressed,
+        hip_r: f32,
+        chest_r: f32,
+        tail_anchor: Option<(V3, V3, V3, V3)>,
+    ) {
+        if extras.is_empty() {
+            return;
+        }
+        let pose = self.pose;
+        let has_hat = worn.has_slot(Slot::Head);
+        let left = v3(0.0, 1.0, 0.0);
+        let body_delta = pose.chest - pose.hip;
+        let body_len = body_delta.length().max(1.0);
+        let body_front = body_delta * (1.0 / body_len);
+        let body_up = V3::cross(body_front, left).unit();
+        let body_span = body_len / 28.0;
+        let body_origin = V3::mix(pose.hip, pose.chest, 0.5) + body_up * ((hip_r + chest_r) * 0.5);
+
+        let neck_center = V3::mix(pose.chest, pose.head, 0.45);
+        let neck_up = (pose.head - pose.chest).unit();
+        let neck_front = (v3(neck_up.z, 0.0, -neck_up.x) + v3(0.001, 0.0, 0.0)).unit();
+        let neck_r = 12.6 * spec.chub.max(self.hs * (1.0 + 0.22 * spec.fluff));
+        let neck_origin = neck_center + neck_front * neck_r;
+
+        for ex in extras {
+            if ex.hide_with_hat && has_hat {
+                continue;
+            }
+            let (origin, ax_f, ax_l, ax_u, rad_scale, default_up) = match ex.on {
+                Attach::Head => (pose.head, self.f * self.hs, self.l * self.hs, self.u * self.hs, self.hs, self.u),
+                Attach::Neck => (neck_origin, neck_front, left, neck_up, spec.chub, neck_up),
+                Attach::Body => (
+                    body_origin,
+                    body_front * body_span,
+                    left * spec.chub,
+                    body_up * spec.chub,
+                    spec.chub,
+                    body_up,
+                ),
+                Attach::Tail => {
+                    let Some((tail_root, tail_dir, tail_lat, tail_up)) = tail_anchor else {
+                        continue;
+                    };
+                    (tail_root, tail_dir, tail_lat, tail_up, 1.0, tail_up)
+                }
+            };
+            let part = if ex.as_muzzle {
+                Part::Muzzle
+            } else if ex.trim {
+                Part::Trim
+            } else {
+                Part::Cloth
+            };
+            let color = ex.color.unwrap_or(spec.coat.fur);
+            let style_tag = match ex.style {
+                ExtraStyle::Solid => 0.0,
+                ExtraStyle::Leaf => 3.0,
+            };
+            let e = Extra { up: default_up, t0: ex.t_range[0], t1: ex.t_range[1], side: style_tag, color };
+            let sides: &[f32] = if ex.mirror { &[1.0, -1.0] } else { &[1.0] };
+            for &side in sides {
+                let pt = |[f, l, u]: [f32; 3]| {
+                    let mut p = origin + ax_f * f + ax_l * (l * side) + ax_u * u;
+                    if matches!(ex.on, Attach::Body | Attach::Tail) && !self.rolling {
+                        p.z = p.z.max(4.2);
+                    }
+                    p
+                };
+                self.add((pt(ex.from), ex.radii[0] * rad_scale), (pt(ex.to), ex.radii[1] * rad_scale), part, ex.blend, e);
+            }
+        }
     }
 }
 
@@ -583,14 +787,18 @@ impl QuadrupedSpec {
             }
         }
         n += match self.ears.shape {
+            EarShape::None => 0,
             EarShape::Round => 2,
             _ => 4,
         };
         n += match self.tail {
             Tail::Puff { .. } => 1,
             Tail::Long { .. } => 18,
+            Tail::Paddle { .. } => 6,
+            Tail::Fin { .. } => 9,
+            Tail::Thick { .. } => 5,
         };
-        n
+        n + self.extras.iter().map(ExtraPart::cost).sum::<usize>()
     }
 }
 
@@ -643,7 +851,7 @@ fn face_colors(
 
     let coat = &spec.coat;
     let eye_bgs = match coat.pattern {
-        super::Pattern::Points => [coat.fur2, coat.fur2],
+        super::Pattern::Points | super::Pattern::Panda => [coat.fur2, coat.fur2],
         super::Pattern::Husky if !coat.blaze => [coat.fur2, coat.fur2],
         super::Pattern::Patches => [coat.fur, coat.fur2],
         _ => [coat.fur, coat.fur],
@@ -784,7 +992,8 @@ pub(super) fn build(
     r.leg(pose.chest + v3(0.0, -6.0, -3.0), pose.fr, true, spec.leg_length, spec.leg_fluff);
     r.leg(hip + v3(-1.0, 7.0, -3.0), pose.hl, false, spec.leg_length, spec.leg_fluff);
     r.leg(hip + v3(-1.0, -7.0, -3.0), pose.hr, false, spec.leg_length, spec.leg_fluff);
-    r.tail(&spec.tail, tail_upright, hip_r, time, cloak);
+    let tail_anchor = r.tail(&spec.tail, spec.coat.fur, tail_upright, hip_r, time, cloak);
+    r.extras(&spec.extras, spec, worn, hip_r, chest_r, tail_anchor);
     let dressed_out = r.dress(worn, spec, hip_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
 
@@ -800,6 +1009,7 @@ pub(super) fn build(
     let tail_drop = match spec.tail {
         Tail::Long { fluff, lift, .. } => 0.08 * (fluff - 1.0).max(0.0) + if lift < 0.0 { 0.28 } else { 0.0 },
         Tail::Puff { size, .. } => 0.90 * (7.0 * size / hip_r).min(0.55),
+        Tail::Paddle { .. } | Tail::Fin { .. } | Tail::Thick { .. } => 0.28,
     };
     let butt_z = ((-axis.z * 0.25).clamp(-0.15, 0.0) - 0.06 - tail_drop).clamp(-0.56, 0.0);
     let butt_x = -(1.0 - butt_z * butt_z).max(0.01).sqrt();

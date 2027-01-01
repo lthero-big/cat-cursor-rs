@@ -423,7 +423,10 @@ impl Renderer {
                 self.write_rig(f, view);
                 let area = if self.cull { clip::bounds(f, view, size) } else { [0, 0, size.width, size.height] };
                 let u = &f.uniforms;
+                let has_special_prim = f.prims.iter().any(|p| p.info[0] == 10.0 && p.info[3] > 2.5);
                 let needs_extras = self.force_extras.get()
+                    || u.p1[0] >= 9.5
+                    || has_special_prim
                     || u.hood.color[3] > 0.0
                     || u.coat[0].color[3] > 0.0
                     || u.coat[1].color[3] > 0.0
@@ -532,9 +535,11 @@ impl Renderer {
                 active_drapes += 1;
             }
         }
+        let has_leaf = prims.iter().any(|p| p.info[0] == 10.0 && p.info[3] > 2.5 && p.info[3] < 4.5);
         u.drapes = compacted;
         u.hood.extra[1] = active_drapes as f32;
         u.hood.extra[2] = 4.0;
+        u.hood.extra[3] = if has_leaf { 1.0 } else { 0.0 };
         self.queue.write_buffer(&self.rig_uniforms, 0, bytemuck::bytes_of(&u));
         self.queue.write_buffer(&self.rig_prims, 0, bytemuck::cast_slice(&prims));
     }

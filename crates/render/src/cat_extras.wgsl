@@ -1,5 +1,5 @@
-// 扩展四足着色器：仅在角色穿着新形状服装（头套、连续上衣、3D 垂坠面）时按需编译使用。
-// 未穿新形状服装时完全走 cat.wgsl，不产生任何额外编译与内存开销。
+// 扩展四足着色器：仅在角色使用新形状服装（头套、连续上衣、3D 垂坠面）或新身体部件（浅腹/熊猫花纹、桨尾、波浪阔叶）时按需编译使用。
+// 未用到扩展能力时完全走 cat.wgsl，不产生任何额外编译与内存开销。
 
 struct Prim { a: vec4f, b: vec4f, sh: vec4f, up: vec4f, info: vec4f, color: vec4f }
 struct Paint { color: vec4f, stripe: vec4f, range: vec4f }
@@ -28,6 +28,7 @@ const BODY = 0; const NECK = 1; const HEAD = 2; const FORELEG = 3; const FORELOW
 const PAW = 7; const EAR = 8; const TAIL = 9; const CLOTH = 10; const TRIM = 11; const MUZZLE = 12;
 const TABBY = 1; const TUXEDO = 2; const PATCHES = 3; const POINTS = 4; const SPOTS = 5;
 const URAJIRO = 6; const HUSKY = 7; const MASK = 8; const FEATHER = 9;
+const BELLY = 10; const PANDA = 11;
 const TURN = 6.28318;
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -57,6 +58,32 @@ fn sd_inter(a: f32, b: f32) -> f32 {
 fn cover(d: f32, aa: f32) -> f32 { return clamp(0.5 - d / aa, 0.0, 1.0); }
 fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(41.3, 289.1))) * 43758.5); }
 fn stripes(x: f32) -> f32 { return abs(fract(x) - 0.5) * 2; }
+
+// 通用波浪阔叶（ExtraStyle::Leaf）：沿叶轴向叶冠展开，上缘与外缘向内雕刻柔和波浪起伏。
+// 始终满足 d >= d0（严格内缩于原胶囊包络），不扩大包围盒，确保裁剪与无裁剪逐像素一致。
+fn leaf_axis(q: Prim) -> vec2f {
+    let ba = q.b.xy - q.a.xy;
+    let l = length(ba);
+    if l > 0.5 { return ba / l; }
+    let ul = length(q.up.xy);
+    if ul > 0.05 { return q.up.xy / ul; }
+    return vec2f(0.0, 1.0);
+}
+fn leaf_ruffle(d0: f32, p: vec2f, q: Prim) -> f32 {
+    let ax = leaf_axis(q);
+    let perp = vec2f(-ax.y, ax.x);
+    let rel = p - q.b.xy;
+    let rb = max(q.b.w, 1.0);
+    let lx = dot(rel, perp);
+    let ly = dot(rel, ax);
+    let ang = atan2(lx, ly);
+    // 圆润起伏的波浪叶边（柔和大波浪，避免尖刺感），且严格向内微收以保证包围盒裁剪精确。
+    let wave = 0.68 * cos(ang * 6.0) + 0.32 * cos(ang * 2.0);
+    let valley = clamp(0.5 - 0.5 * wave, 0.0, 1.0);
+    let upper = ramp(-0.42, 0.25, ly / rb);
+    let amp = rb * 0.145 * q.info.z * upper;
+    return d0 + amp * valley;
+}
 
 fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: bool) -> f32 {
     let l = face.x; let up = face.y; let f = face.z;
@@ -148,6 +175,28 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
             if part == FORELEG { m = 0.45 * u.head_u.w; }
             if part == MUZZLE { m = 0.30; }
         }
+        case BELLY: {
+            // 严格收敛在腹面/喉底/尾腹，避免在背面腰侧、侧脸后方或睡姿折腿处渗出浅色碎片。
+            if part == BODY { m = ramp(0.18, 0.44, -dorsal); }
+            if part == NECK { m = ramp(0.24, 0.50, -dorsal); }
+            if part == TAIL { m = ramp(0.22, 0.46, -dorsal); }
+            if part == MUZZLE { m = ramp(0.18, 0.44, -dorsal); }
+            if on_face && f > 0 {
+                let chin = ramp(0.0, 0.14, 0.36 - length(vec2f(l * 1.08, up + 0.58)));
+                m = chin * ramp(0.32, 0.62, f);
+            }
+        }
+        case PANDA: {
+            if part == BODY { m = ramp(0.50, 0.74, t); }
+            if part == NECK { m = ramp(0.32, 0.08, t); }
+            if part >= FORELEG && part <= EAR { m = 1.0; }
+            if on_face && f > 0 {
+                let pe = vec2f(abs(l) - 0.46, up + 0.05);
+                let minor = pe.x * 0.92 + pe.y * 0.39;
+                let major = -pe.x * 0.39 + pe.y * 0.92;
+                m = 1.0 - ramp(0.88, 1.02, length(vec2f(minor / 0.31, major / 0.41)));
+            }
+        }
         default: {}
     }
     return clamp(m, 0.0, 1.0);
@@ -177,6 +226,7 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, aa: f32) -> vec3f {
             var c = u.pupil.rgb;
             if dot(abs(u.eye.rgb - u.fur.rgb), vec3f(1)) > 0.5 && pupil < 0.8 { c = u.eye.rgb; }
             if dot(abs(c - u.fur.rgb), vec3f(1)) < 0.3 { c = u.eye.rgb; }
+            if i32(u.p1.x) == PANDA { c = u.eye.rgb; }
             col = mix(col, c, cover(arc, fw));
         }
     }
@@ -559,24 +609,47 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
     let s = u.view.x; let aa = 1.3 / s;
     let p = vec2f(at.x, u.view.y - at.y) / s;
     var D = 1e3; var S = 1e3; var contact = 1e3;
-    var best = -1e4; var win = 0; var win_t = 0.0;
+    var best = -1e4; var win = 0; var win_t = 0.0; var win_d = 1e3;
     var nearest = 1e3; var near_i = 0; var near_t = 0.0;
     var head_d = 1e3; var head_z = -1e4; var leg_d = 1e3; var leg_z = -1e4;
     var ear_a = 1e3; var ear_b = 1e3;
     var nrm = vec3f(0, 0, 1);
+    let has_leaf = u.hood.extra.w > 0.5;
+    let is_belly = i32(u.p1.x) == BELLY;
+    var belly_body_d = 1e3; var belly_body_z = -1e4; var belly_body_nrm = vec3f(0, 0, 1);
+    var belly_limb_d = 1e3; var belly_limb_i = -1;
+    var belly_paddle_d = 1e3; var belly_paddle_col = vec3f(0.0);
     for (var i = 0; i < i32(u.view.z); i++) {
         let q = pr[i];
         let part = i32(q.info.x);
         if !CULL || length(p - (q.a.xy + q.b.xy) * 0.5) - q.color.w <= max(nearest + q.up.w, 2.0 + aa) + 0.01 {
-            let d = cone(p, q.a.xy, q.b.xy, q.a.w, q.b.w);
+            let is_leaf = has_leaf && part == CLOTH && q.info.w > 2.5 && q.info.w < 4.5;
+            var d = cone(p, q.a.xy, q.b.xy, q.a.w, q.b.w);
+            if is_leaf { d = leaf_ruffle(d, p, q); }
             D = smin(D, d, q.up.w);
             let ba = q.b.xy - q.a.xy;
             let t = clamp(dot(p - q.a.xy, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
             let r = mix(q.a.w, q.b.w, t); let z = mix(q.a.z, q.b.z, t);
             if d < nearest { nearest = d; near_i = i; near_t = t; }
             if d < 0 {
-                let off = p - mix(q.a.xy, q.b.xy, t); let h = sqrt(max(r * r - dot(off, off), 0.0));
-                if z + h > best { best = z + h; win = i; win_t = t; nrm = vec3f(off, h) / r; }
+                let off = p - mix(q.a.xy, q.b.xy, t);
+                let h = sqrt(max(r * r - dot(off, off), 0.0)) * select(1.0, 0.42, is_leaf);
+                if z + h > best { best = z + h; win = i; win_t = t; win_d = d; nrm = vec3f(off, h) / r; }
+                if is_belly && part == BODY {
+                    belly_body_d = d;
+                    belly_body_z = z + h;
+                    belly_body_nrm = vec3f(off, h) / r;
+                }
+            } else if is_belly && part == BODY {
+                belly_body_d = d;
+            }
+            if is_belly {
+                if part >= FORELEG && part <= PAW && d < belly_limb_d {
+                    belly_limb_d = d; belly_limb_i = i;
+                }
+                if part == CLOTH && q.info.w > 5.0 && d < belly_paddle_d {
+                    belly_paddle_d = d; belly_paddle_col = q.color.rgb;
+                }
             }
             if part == HEAD && d < head_d { head_d = d; head_z = z; }
             if (part == FORELOW || part == HINDLOW) && d > 0 && d < leg_d { leg_d = d; leg_z = z; }
@@ -590,9 +663,17 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
         S = smin(S, ds, 6.0);
         if part == PAW { contact = min(contact, ds); }
     }
-    if best < -9e3 { win = near_i; win_t = near_t; }
+    let in_fillet = best < -9e3;
+    if in_fillet { win = near_i; win_t = near_t; win_d = nearest; }
     let w = pr[win]; let part = i32(w.info.x);
-    let T = mix(w.info.y, w.info.z, win_t); let dorsal = dot(nrm, w.up.xyz);
+    let T = mix(w.info.y, w.info.z, win_t);
+    var eff_nrm = nrm;
+    if is_belly && in_fillet {
+        let off_w = p - mix(w.a.xy, w.b.xy, win_t);
+        let ol = length(off_w);
+        eff_nrm = select(nrm, vec3f(off_w / max(ol, 1e-3), 0.0), ol > 1e-3);
+    }
+    let dorsal = dot(eff_nrm, w.up.xyz);
     let F = u.head_f.xyz; let radius = u.head_c.w;
     let hq = (p - u.head_c.xy) / radius; let hh = 1 - dot(hq, hq);
     let hv = vec3f(hq, sqrt(max(hh, 0.0)));
@@ -600,14 +681,107 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
     let is_head = part == HEAD || part == MUZZLE;
 
     var col = u.fur.rgb;
+    var belly_m = 0.0;
     if part == CLOTH {
         col = w.color.rgb * mix(0.86, 1.0, clamp(nrm.y + 0.7, 0.0, 1.0));
+        if has_leaf && w.info.w > 2.5 && w.info.w < 4.5 {
+            // 通用波浪阔叶着色：宽大白帮（u.fur2）由叶基向上自然收窄，仅在上缘与外缘转为嫩黄绿到鲜叶绿（w.color），
+            // 并沿起伏叶边画一层清脆叠层轮廓，使多层叶片互相分明且白帮不与浅色毛混成一片。
+            let ba = w.b.xy - w.a.xy;
+            let l = length(ba);
+            let ax = leaf_axis(w);
+            let perp = vec2f(-ax.y, ax.x);
+            let ra = max(w.a.w, 1.0);
+            let rb = max(w.b.w, 1.0);
+            let along = dot(p - w.a.xy, ax);
+            let v_raw = clamp((along + ra * 0.35) / max(l + rb + ra * 0.35, 1.0), 0.0, 1.0);
+            let v = clamp(v_raw + w.info.y * 0.55, 0.0, 1.0);
+            let t_proj = clamp(along / max(l, 1e-3), 0.0, 1.0);
+            let r_here = mix(ra, rb, t_proj);
+            let d_perp = abs(dot(p - w.a.xy, perp)) / max(r_here, 1.0);
+
+            let rel = p - w.b.xy;
+            let ang = atan2(dot(rel, perp), dot(rel, ax));
+            let wave = 0.68 * cos(ang * 6.0) + 0.32 * cos(ang * 2.0);
+            let upper = ramp(-0.42, 0.25, dot(rel, ax) / rb);
+
+            // 宽大白帮：下半叶宽阔饱满，向上柔缓收窄，在上缘波浪绿边前自然融入嫩黄绿。
+            let stalk_half_w = mix(0.84, 0.26, ramp(0.14, 0.74, v)) * ramp(0.84, 0.56, v);
+            let stalk_edge = stalk_half_w + 0.05 * wave * upper;
+            let is_stalk = 1.0 - ramp(stalk_edge - 0.16, stalk_edge + 0.14, d_perp);
+            let top_green = ramp(0.56, 0.78, v);
+            let stalk_mask = is_stalk * (1.0 - top_green * 0.92);
+
+            // 三阶大白菜配色：清脆奶白叶帮 -> 嫩黄绿过渡 -> 鲜嫩绿叶缘。
+            let stalk_c = mix(u.fur2.rgb, mix(u.fur2.rgb, w.color.rgb, 0.18), ramp(0.32, 0.96, d_perp));
+            let mid_c = clamp(mix(u.fur2.rgb, w.color.rgb, 0.45) + vec3f(0.06, 0.07, -0.04), vec3f(0.0), vec3f(1.0));
+            let outer_green = ramp(0.36, 0.85, max(d_perp * ramp(0.14, 0.54, v), top_green));
+            let blade_c = mix(mid_c, w.color.rgb, outer_green);
+            var leaf_c = mix(blade_c, stalk_c, stalk_mask);
+
+            // 与起伏叶边同步的柔褶明暗：波峰略亮，波谷略深。
+            let crease = (0.5 - 0.5 * wave) * upper * (1.0 - stalk_mask * 0.70);
+            leaf_c *= mix(1.04, 0.87, crease);
+
+            // 叠层叶边轮廓：在叶片上中段与外缘压出清脆细边，叶基根部柔化融入整体白帮。
+            let contour_w = max(1.30, aa * 1.15);
+            let rim_line = ramp(-contour_w, -contour_w * 0.12, win_d);
+            let rim_col = mix(w.color.rgb * 0.68, mix(u.fur2.rgb, w.color.rgb, 0.38) * 0.86, stalk_mask);
+            let rim_k = mix(0.32, 0.78, ramp(0.08, 0.34, v));
+            leaf_c = mix(leaf_c, rim_col, rim_line * rim_k);
+
+            let lit = mix(0.90, 1.03, clamp(nrm.y * 0.65 + 0.62, 0.0, 1.0));
+            col = clamp(leaf_c * lit, vec3f(0.0), vec3f(1.0));
+        }
+        if w.info.w > 5.0 {
+            let ba = w.b.xy - w.a.xy;
+            let len = max(length(ba), 1e-3);
+            let d_perp = abs(dot(p - w.a.xy, vec2f(-ba.y, ba.x) / len)) / max(mix(w.a.w, w.b.w, win_t), 1.0);
+            let lat = w.info.w - 10.0;
+            let band = 1.0 - ramp(0.08, 0.22, stripes(T * 4.5 - 0.18 * lat * lat));
+            let rib = ramp(0.58, 0.88, d_perp);
+            let mask = ramp(0.15, 0.55, abs(dorsal)) * ramp(0.06, 0.18, T) * ramp(0.96, 0.82, T);
+            col = mix(col, col * 1.28 + vec3f(0.06), max(band, rib * 0.85) * 0.72 * mask);
+        }
     } else if part == TRIM {
         col = w.color.rgb * mix(0.9, 1.0, clamp(nrm.y + 0.8, 0.0, 1.0));
     } else {
         let m = marking(part, w.info.w, T, dorsal, vec3f(l, up, f), part == HEAD && hh > 0);
+        if is_belly {
+            belly_m = m;
+        }
         col = mix(col, u.fur2.rgb, m);
         if part == PAW { col = mix(col, u.socks.rgb, u.socks.w); }
+        if is_belly {
+            if in_fillet && part == BODY {
+                // 肚皮与腿脚/桨尾在 smin 过渡区的紧贴接缝处平滑混合目标部件色，既不把开放肚皮染脏，也不留尖刺碎色。
+                if belly_limb_i >= 0 && belly_limb_d - nearest < 1.2 {
+                    let lpart = i32(pr[belly_limb_i].info.x);
+                    let lcol = select(u.fur.rgb, mix(u.fur.rgb, u.socks.rgb, u.socks.w), lpart == PAW);
+                    let k = ramp(1.1, 0.0, belly_limb_d - nearest) * 0.5;
+                    col = mix(col, lcol, k);
+                }
+                if belly_paddle_d - nearest < 1.8 {
+                    let pk = ramp(1.8, 0.0, belly_paddle_d - nearest);
+                    col = mix(col, belly_paddle_col * mix(0.86, 1.0, clamp(nrm.y + 0.7, 0.0, 1.0)), pk);
+                }
+            } else if in_fillet && part >= FORELEG && part <= PAW && belly_body_d - nearest < 1.2 {
+                let off_b = p - mix(pr[0].a.xy, pr[0].b.xy, 0.5);
+                let bl = length(off_b);
+                let bn = select(vec3f(0.0, -1.0, 0.0), vec3f(off_b / max(bl, 1e-3), 0.0), bl > 1e-3);
+                let bm = ramp(0.18, 0.44, -dot(bn, pr[0].up.xyz));
+                let k = ramp(1.1, 0.0, belly_body_d - nearest) * 0.5;
+                col = mix(col, mix(u.fur.rgb, u.fur2.rgb, bm), k);
+                belly_m = max(belly_m, k * bm);
+            } else if !in_fillet && part >= FORELEG && part <= PAW && belly_body_d < 0.0 {
+                // 睡姿/坐姿下浅腹与四肢的贴近交界处按深度差平滑过渡，消除埋入浅腹中的短腿碎块与锯齿接缝。
+                let bm = ramp(0.18, 0.44, -dot(belly_body_nrm, pr[0].up.xyz));
+                let deep_in = ramp(-0.2, -1.2, belly_body_d);
+                let buried = deep_in * ramp(3.4, 0.9, best - belly_body_z) * bm;
+                col = mix(col, mix(u.fur.rgb, u.fur2.rgb, bm), buried);
+                belly_m = max(belly_m, buried * bm);
+            }
+        }
         if part == MUZZLE { col = mix(col, u.muzzle.rgb, u.muzzle.w); }
         if part == EAR {
             let d = select(ear_b, ear_a, w.info.w > 0);
@@ -650,7 +824,11 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
         col = mix(col, u.line.rgb, k);
     }
     if part < EAR && !is_head && leg_z + 2 > best && leg_d < 2 {
-        col = mix(col, u.line.rgb, cover(abs(leg_d - 0.4) - 0.25, aa) * 0.55);
+        if !is_belly || !in_fillet {
+            let line_col = select(u.line.rgb, mix(u.line.rgb, col * 0.86, belly_m), is_belly);
+            let line_k = select(0.55, mix(0.55, 0.22, belly_m), is_belly);
+            col = mix(col, line_col, cover(abs(leg_d - 0.4) - 0.25, aa) * line_k);
+        }
     }
 
     if is_head && hh > 0.08 * u.head_u.w && f > 0 { col = draw_face(col, l, up, f, aa); }

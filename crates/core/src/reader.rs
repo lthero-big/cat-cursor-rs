@@ -240,8 +240,16 @@ impl<'a> Obj<'a> {
     /// 至少有一项的列表，每项是一组字段。
     pub fn list<T>(&self, key: &str, read: impl Fn(&Obj) -> T) -> Vec<T> {
         let Some(v) = self.required(key) else { return Vec::new() };
-        let Some(items) = v.as_array().filter(|a| !a.is_empty()) else {
-            self.wrong(key, "至少有一项的列表 [ … ]", v);
+        self.parse_list(key, v, false, read)
+    }
+    /// 可以没有的列表，每项是一组字段。
+    pub fn maybe_list<T>(&self, key: &str, read: impl Fn(&Obj) -> T) -> Option<Vec<T>> {
+        let v = self.optional(key)?;
+        Some(self.parse_list(key, v, true, read))
+    }
+    fn parse_list<T>(&self, key: &str, v: &'a Value, allow_empty: bool, read: impl Fn(&Obj) -> T) -> Vec<T> {
+        let Some(items) = v.as_array().filter(|a| allow_empty || !a.is_empty()) else {
+            self.wrong(key, if allow_empty { "列表 [ … ]" } else { "至少有一项的列表 [ … ]" }, v);
             return Vec::new();
         };
         let one = |(i, v): (usize, &'a Value)| {

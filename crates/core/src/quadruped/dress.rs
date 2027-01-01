@@ -34,6 +34,9 @@ impl Dressed {
     pub fn hides_ears(&self) -> bool {
         self.items.iter().any(|(_, _, _, hides)| *hides)
     }
+    pub fn has_slot(&self, slot: Slot) -> bool {
+        self.items.iter().any(|(s, _, _, _)| *s == slot)
+    }
 }
 
 /// 一个部位在身上的位置：服装里的坐标怎么变成骨骼坐标。
@@ -52,6 +55,8 @@ struct Mount {
     from_left: bool,
     /// 宽脸（`head_width > 1`）眼镜腿向耳侧外展的附加宽度；默认 0 时与原公式逐比特一致。
     flare: f32,
+    /// 眼镜在侧面与背面时将背向镜头的一侧镜框/鼻梁平滑收进头内，避免翘出头部轮廓。
+    occlude_back: bool,
 }
 
 impl Mount {
@@ -80,7 +85,11 @@ impl Rig<'_> {
     ) -> DressedOut {
         let mut out = DressedOut::default();
         for (slot, shapes, colors, hides_ears) in &worn.items {
-            for m in self.mounts(*slot, *hides_ears, spec, hip_r, chest_r) {
+            let is_glasses = *slot == Slot::Eyes
+                && shapes
+                    .iter()
+                    .any(|s| matches!(s, Shape::Ring { .. } | Shape::Capsule { mirror: true, .. }));
+            for m in self.mounts(*slot, *hides_ears, is_glasses, spec, hip_r, chest_r) {
                 for s in shapes {
                     self.shape(&m, s, colors, *slot == Slot::Back, time);
                 }
@@ -257,7 +266,15 @@ impl Rig<'_> {
         }
     }
 
-    fn mounts(&self, slot: Slot, hides_ears: bool, spec: &QuadrupedSpec, hip_r: f32, chest_r: f32) -> Vec<Mount> {
+    fn mounts(
+        &self,
+        slot: Slot,
+        hides_ears: bool,
+        is_glasses: bool,
+        spec: &QuadrupedSpec,
+        hip_r: f32,
+        chest_r: f32,
+    ) -> Vec<Mount> {
         let pose = self.pose;
         let left = v3(0.0, 1.0, 0.0);
         match slot {
@@ -274,6 +291,7 @@ impl Rig<'_> {
                     ring: s,
                     from_left: true,
                     flare: 0.0,
+                    occlude_back: false,
                 }]
             }
             Slot::Head => {
@@ -287,6 +305,7 @@ impl Rig<'_> {
                     ring: self.hs,
                     from_left: true,
                     flare: 0.0,
+                    occlude_back: false,
                 }]
             }
             Slot::Eyes => {
@@ -302,6 +321,7 @@ impl Rig<'_> {
                     ring: self.hs,
                     from_left: true,
                     flare: 4.6 * hw,
+                    occlude_back: is_glasses,
                 }]
             }
             Slot::Ears => {
@@ -316,6 +336,7 @@ impl Rig<'_> {
                     ring: s,
                     from_left: true,
                     flare: 0.0,
+                    occlude_back: false,
                 }]
             }
             Slot::Neck => {
@@ -332,6 +353,7 @@ impl Rig<'_> {
                     ring: r,
                     from_left: false,
                     flare: 0.0,
+                    occlude_back: false,
                 }]
             }
             Slot::Body | Slot::Back => {
@@ -347,6 +369,7 @@ impl Rig<'_> {
                     ring: spec.chub,
                     from_left: false,
                     flare: 0.0,
+                    occlude_back: false,
                 }]
             }
             Slot::Feet => [pose.fl, pose.fr, pose.hl, pose.hr]
@@ -359,9 +382,38 @@ impl Rig<'_> {
                     ring: 1.0,
                     from_left: false,
                     flare: 0.0,
+                    occlude_back: false,
                 })
                 .into(),
         }
+    }
+
+    /// 眼镜在侧面与背面时将背向镜头一侧的镜框/镜片/鼻梁平滑收入头球内，防止远侧镜框翘出头的轮廓；
+    /// 正面与斜前视角保持零改动。
+    fn tuck_backfacing(&self, p: V3, r: f32, m: &Mount, side: f32) -> (V3, f32) {
+        if !m.occlude_back {
+            return (p, r);
+        }
+        let head_c = self.pose.head;
+        let rel = p - head_c;
+        let len = rel.length();
+        if len < 1e-3 {
+            return (p, r);
+        }
+        let dir = rel * (1.0 / len);
+        let hide = if side.abs() < 0.1 {
+            let face_facing = self.view_dir(self.f).z;
+            smooth((0.50 - face_facing) / 0.18)
+        } else {
+            let eye_dir = (self.f * 0.90 + self.l * (side * 0.43)).unit();
+            let eye_facing = self.view_dir(eye_dir).z;
+            smooth((0.18 - eye_facing) / 0.24)
+        };
+        if hide <= 1e-4 {
+            return (p, r);
+        }
+        let tucked = V3::mix(p, head_c + dir * (len * 0.30), hide);
+        (tucked, r * (1.0 - 0.70 * hide))
     }
 
     fn shape(&mut self, m: &Mount, s: &Shape, colors: &[Rgb; 2], trails: bool, time: f32) {
@@ -376,6 +428,7 @@ impl Rig<'_> {
                 };
                 let wave = sin(time * 2.0);
                 for side in sides(mirror) {
+                    let eye_side = if mirror { *side } else { 0.0 };
                     let end = |[f, l, u]: [f32; 3], sway: f32, r: f32| {
                         let r = r * m.thick;
                         let mut p = m.at([f, l * side + sway * wave, u]);
@@ -383,7 +436,7 @@ impl Rig<'_> {
                         if trails && !self.rolling {
                             p.z = p.z.max(r * 0.6);
                         }
-                        (p, r)
+                        self.tuck_backfacing(p, r, m, eye_side)
                     };
                     let (a, b) = (end(from, sway[0], radii[0]), end(to, sway[1], radii[1]));
                     self.add(a, b, part, blend, e);
@@ -393,6 +446,7 @@ impl Rig<'_> {
                 let (part, e) = look(color);
                 let r = thickness * m.thick;
                 for side in sides(mirror) {
+                    let eye_side = if mirror { *side } else { 0.0 };
                     let point = |i: usize| {
                         let a = i as f32 / segments as f32 * 2.0 * PI;
                         let (x, y) = if m.from_left { (-sin(a), cos(a)) } else { (cos(a), sin(a)) };
@@ -404,7 +458,9 @@ impl Rig<'_> {
                         m.center + m.offset([f, l * side, u], m.scale) + m.offset(ring, m.ring)
                     };
                     for i in 0..segments {
-                        self.add((point(i), r), (point(i + 1), r), part, 0.0, e);
+                        let a = self.tuck_backfacing(point(i), r, m, eye_side);
+                        let b = self.tuck_backfacing(point(i + 1), r, m, eye_side);
+                        self.add(a, b, part, 0.0, e);
                     }
                 }
             }
