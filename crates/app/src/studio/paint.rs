@@ -137,6 +137,10 @@ impl Canvas {
     /// 换一个显卡设备，图片都重新画。
     pub fn replace_gpu(&mut self, gpu: cat_render::Offscreen) {
         self.gpu = gpu;
+        self.clear_catalog_cache();
+    }
+    /// 内容包更新后清空角色和服装缩略图缓存。
+    pub fn clear_catalog_cache(&mut self) {
         self.icons.clear();
         self.crops.clear();
         self.garments.clear();
@@ -282,14 +286,14 @@ impl Canvas {
         self.line(&[(x - k, y + k), (x + k, y - k)], 0xb5a79b)
     }
     /// 服装图片。`tab` 为部位标签上的小图，否则是卡片上的大图。
-    pub fn garment(&mut self, g: &Garment, colors: &[u32], x: i32, y: i32, tab: bool) {
+    pub fn garment(&mut self, g: &Garment, w: &Wardrobe, colors: &[u32], x: i32, y: i32, tab: bool) {
         let key = (g.id.clone(), colors.to_vec());
         if !self.garments.contains_key(&key) {
             // 拖动取色时每种颜色都会生成一份
             if self.garments.len() > 80 {
                 self.garments.clear()
             }
-            let Some(images) = self.photograph(g, colors) else { return };
+            let Some(images) = self.photograph(g, w, colors) else { return };
             self.garments.insert(key.clone(), images);
         }
         let Some(p) = self.garments.get(&key).map(|v| &v[tab as usize]) else { return };
@@ -302,14 +306,14 @@ impl Canvas {
         self.base.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None)
     }
     /// 给试衣猫穿上这一件，裁出服装附近，返回卡片和标签两种大小。
-    fn photograph(&mut self, g: &Garment, colors: &[u32]) -> Option<[Pixmap; 2]> {
+    fn photograph(&mut self, g: &Garment, w: &Wardrobe, colors: &[u32]) -> Option<[Pixmap; 2]> {
         let state = cat_core::State::still(cat_core::Act::Idle, 0.6, heading(g.slot), 1.6);
         let shoot = |colors: Option<&[u32]>, scale: f32| {
             let mut o = Outfit::default();
             if let Some(v) = colors {
                 o.set(g.slot, Some(Worn { item: g.id.clone(), colors: v.iter().map(|&c| rgb(c)).collect() }))
             }
-            self.gpu.dressed(&self.doll, &o, Wardrobe::builtin(), &state, scale).ok().map(|v| v.0)
+            self.gpu.dressed(&self.doll, &o, w, &state, scale).ok().map(|v| v.0)
         };
         let [cx, cy, high] = match self.crops.get(&g.id) {
             Some(v) => *v,
@@ -357,6 +361,7 @@ impl Canvas {
         &self,
         c: &Character,
         o: &Outfit,
+        wardrobe: &Wardrobe,
         t: f32,
         heading: f32,
         scale: f32,
@@ -374,7 +379,7 @@ impl Canvas {
             ch
         });
         let c = adjusted.as_ref().unwrap_or(c);
-        let (img, _) = self.gpu.dressed(c, o, Wardrobe::builtin(), &state, scale).ok()?;
+        let (img, _) = self.gpu.dressed(c, o, wardrobe, &state, scale).ok()?;
         let (w, h) = img.dimensions();
         let (mut l, mut r, mut u, mut b) = (w, 0, h, 0);
         for (x, y, p) in img.enumerate_pixels() {
@@ -417,13 +422,13 @@ impl Canvas {
         let k = self.scale;
         blit(&mut self.base, image, [x as f32 * k, y as f32 * k], [49. * k, 39. * k])
     }
-    pub fn icon(&mut self, c: &Character, o: &Outfit, x: i32, y: i32, w: i32, h: i32) {
+    pub fn icon(&mut self, c: &Character, o: &Outfit, wardrobe: &Wardrobe, x: i32, y: i32, w: i32, h: i32) {
         let key = format!("{}-{}-{:?}", c.id, w > 70, o);
         if !self.icons.contains_key(&key) {
             if self.icons.len() > 100 {
                 self.icons.clear()
             }
-            if let Some(p) = self.render(c, o, 0.6, if w > 70 { -1.15 } else { -0.68 }, 1.35, None) {
+            if let Some(p) = self.render(c, o, wardrobe, 0.6, if w > 70 { -1.15 } else { -0.68 }, 1.35, None) {
                 self.icons.insert(key.clone(), p);
             }
         }
@@ -437,6 +442,7 @@ impl Canvas {
         &mut self,
         c: &Character,
         o: &Outfit,
+        wardrobe: &Wardrobe,
         outline: (f32, Option<[f32; 3]>),
         time: f32,
         full: bool,
@@ -444,7 +450,7 @@ impl Canvas {
         let [x, y] = [STAGE[0], STAGE[1]].map(|v| (v * self.scale).round() as i32);
         let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
         self.stage.draw_pixmap(-x, -y, self.base.as_ref(), &copy, Transform::identity(), None);
-        if let Some(p) = self.render(c, o, time, -0.69, self.scale.max(1.25), Some(outline)) {
+        if let Some(p) = self.render(c, o, wardrobe, time, -0.69, self.scale.max(1.25), Some(outline)) {
             let at = [168. * self.scale - x as f32, 310. * self.scale - y as f32];
             blit(&mut self.stage, &p, at, [STAGE[2] * self.scale, STAGE[3] * self.scale])
         }

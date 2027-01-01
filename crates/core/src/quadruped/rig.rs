@@ -505,6 +505,31 @@ impl super::Quadruped {
     }
 }
 
+impl QuadrupedSpec {
+    /// 不穿衣服时这只四足角色固定使用的图元数量，与 `build` 一一对应。
+    pub fn bare_prims(&self) -> usize {
+        let mut n = 3 + 12; // 躯干、脖子、头、四条腿（各 3 段）
+        if self.crown_puff > 0.0 {
+            n += 3;
+        }
+        if let Some(m) = &self.muzzle {
+            n += 1;
+            if m.jowls > 0.0 {
+                n += 2;
+            }
+        }
+        n += match self.ears.shape {
+            EarShape::Round => 2,
+            _ => 4,
+        };
+        n += match self.tail {
+            Tail::Puff { .. } => 1,
+            Tail::Long { .. } => 18,
+        };
+        n
+    }
+}
+
 pub(super) fn build(
     pose: &Pose,
     tail_upright: f32,

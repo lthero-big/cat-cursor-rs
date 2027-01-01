@@ -57,6 +57,11 @@ fn updater() -> Option<Updater> {
     created.map_err(|e| log(&format!("无法使用自动更新：{e}"))).ok()
 }
 
+fn content_store() -> Option<cat_update::content::Store> {
+    let created = update::content_store(exe().ok()?)?;
+    created.map_err(|e| log(&format!("无法使用内容包更新：{e}"))).ok()
+}
+
 /// 程序文件是否已经是等待确认的新版本；上次下载好的在这里换上。
 fn installed(updater: &Updater) -> bool {
     match updater.recover() {
@@ -103,15 +108,16 @@ fn spawn(options: Options, flags: &[&str]) -> std::io::Result<Child> {
     command.spawn()
 }
 
-/// 开始在后台检查更新。
+/// 开始在后台加载已安装内容包并按设置检查更新。
 pub fn watch(auto: bool) -> Updates {
     let Some(updater) = updater() else { return Updates::off() };
+    let content = content_store();
     let http = || {
         // 让出处理器给绘制
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
         Box::new(WinHttp::new(Duration::from_secs(30))) as Box<dyn cat_update::Http>
     };
-    Updates::start(updater, http, auto, Timing::default(), log)
+    Updates::start_with_content(updater, content, http, auto, Timing::default(), log)
 }
 
 /// 用浏览器打开下载页。

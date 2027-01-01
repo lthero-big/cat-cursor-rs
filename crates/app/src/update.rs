@@ -1,5 +1,6 @@
 //! 自动更新的接入：何时检查、把结果告诉主循环，以及看护刚换上的新版本。
-//! 下载、验签和替换在 `cat-update`，说明见 `docs/update.md`。
+//! 下载、验签和替换在 `cat-update`，说明见 `docs/update.md` 和 `docs/content.md`。
+use cat_update::content::{self, Catalog, Store as ContentStore};
 use cat_update::{Check, Config, Error, Http, Updater, Version};
 use std::path::PathBuf;
 use std::process::Child;
@@ -18,6 +19,11 @@ const OFFICIAL_KEY: &str = "afbceaf1e02ec603c6fd26855544bc8a1eb2063160a20aa799fd
 const BASE_URL: &str = match option_env!("DESKPAW_UPDATE_URL") {
     Some(url) => url,
     None => OFFICIAL_URL,
+};
+/// 内容包下载地址，编译时可用环境变量改写，供本地测试。
+const CONTENT_URL: &str = match option_env!("DESKPAW_CONTENT_URL") {
+    Some(url) => url,
+    None => content::URL,
 };
 /// 编译时可用环境变量改写，供本地测试；改写为空时没有更新功能，也不联网。
 const PUBLIC_KEY: &str = match option_env!("DESKPAW_UPDATE_KEY") {
@@ -49,6 +55,24 @@ pub fn updater(exe: PathBuf) -> Option<Result<Updater, Error>> {
         })
     };
     Some(config().and_then(Updater::new))
+}
+
+/// 衣服与动物内容包存储。公钥被改写为空时返回 `None`。
+pub fn content_store(exe: PathBuf) -> Option<Result<ContentStore, Error>> {
+    if PUBLIC_KEY.is_empty() {
+        return None;
+    }
+    let config = || {
+        Ok(Config {
+            app: "deskpaw-content".into(),
+            exe,
+            current: VERSION.parse().map_err(|_| Error::BadConfig("版本号应为 x.y.z"))?,
+            base_url: CONTENT_URL.into(),
+            public_key: cat_update::parse_public_key(PUBLIC_KEY).ok_or(Error::BadConfig("公钥无效"))?,
+            download_timeout: Duration::from_secs(300),
+        })
+    };
+    Some(config().and_then(|c| ContentStore::new(c, content::BUILTIN)))
 }
 
 /// 手动下载的网页。
@@ -130,16 +154,129 @@ impl Status {
     /// 真正失败时的简短原因，供设置页直接显示。
     pub fn short_reason(&self) -> Option<String> {
         let Self::Failed(why) = self else { return None };
-        let line = why.lines().next().unwrap_or(why).trim();
-        let mut out = String::new();
-        for (i, ch) in line.chars().enumerate() {
-            if i == 28 {
-                out.push('…');
-                break;
+        shorten_reason(why)
+    }
+
+    /// 设置页「软件」一行的状态文字和色调。
+    pub fn row_label(&self) -> (String, Tone) {
+        match self {
+            Self::Off => ("此版本不支持".into(), Tone::Muted),
+            Self::Idle => ("未检查".into(), Tone::Muted),
+            Self::Checking => ("正在检查…".into(), Tone::Muted),
+            Self::Downloading(v) => (format!("正在下载 {v}…"), Tone::Accent),
+            Self::Ready(v) => (format!("新版本 {v} 已就绪"), Tone::Accent),
+            Self::Manual(v) => (format!("新版本 {v} 需手动下载"), Tone::Accent),
+            Self::UpToDate => ("已是最新".into(), Tone::Muted),
+            Self::NoRelease => ("还没有发布正式版".into(), Tone::Muted),
+            Self::Skipped(v) => (format!("已跳过 {v}"), Tone::Muted),
+            Self::Updated(v) => (format!("已更新到 {v}"), Tone::Ok),
+            Self::Failed(_) => {
+                let why = self.short_reason().unwrap_or_else(|| "未知错误".into());
+                (format!("失败：{why}"), Tone::Error)
             }
-            out.push(ch);
+            Self::Broken(_) => ("新版本校验失败".into(), Tone::Error),
         }
-        (!out.is_empty()).then_some(out)
+    }
+}
+
+fn shorten_reason(why: &str) -> Option<String> {
+    let line = why.lines().next().unwrap_or(why).trim();
+    let mut out = String::new();
+    for (i, ch) in line.chars().enumerate() {
+        if i == 28 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Muted,
+    Accent,
+    Ok,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentStatus {
+    /// 没有更新功能。
+    Off,
+    Idle,
+    Checking,
+    /// 尚未发布过内容包（404），不算失败。
+    NoRelease,
+    UpToDate,
+    /// 内容包要求的最低软件版本高于当前程序。
+    RequiresSoftware(Version),
+    /// 新内容包已下载并生效。
+    Updated(Version),
+    /// 内容目录不可写，无法安装，不再反复下载。
+    NotWritable,
+    Failed(String),
+}
+
+impl ContentStatus {
+    pub fn short_reason(&self) -> Option<String> {
+        let Self::Failed(why) = self else { return None };
+        shorten_reason(why)
+    }
+
+    /// 设置页「衣服与动物」一行的状态文字和色调。
+    pub fn row_label(&self) -> (String, Tone) {
+        match self {
+            Self::Off => ("此版本不支持".into(), Tone::Muted),
+            Self::Idle => ("未检查".into(), Tone::Muted),
+            Self::Checking => ("正在检查…".into(), Tone::Muted),
+            Self::NoRelease => ("暂无新内容".into(), Tone::Muted),
+            Self::UpToDate => ("已是最新".into(), Tone::Muted),
+            Self::RequiresSoftware(v) => (format!("先更新软件才能用新内容（需 {v}）"), Tone::Accent),
+            Self::Updated(v) => (format!("已更新到 {v}，已生效"), Tone::Ok),
+            Self::NotWritable => ("文件夹不可写，无法安装".into(), Tone::Error),
+            Self::Failed(_) => {
+                let why = self.short_reason().unwrap_or_else(|| "未知错误".into());
+                (format!("失败：{why}"), Tone::Error)
+            }
+        }
+    }
+}
+
+/// 设置页「更新」一栏需要展示的软件与内容包快照。
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateInfo {
+    pub software: Status,
+    pub content: ContentStatus,
+    pub content_version: Version,
+}
+
+impl UpdateInfo {
+    pub fn off() -> Self {
+        Self { software: Status::Off, content: ContentStatus::Off, content_version: content::BUILTIN }
+    }
+
+    /// 任一项启用更新功能时，自动更新开关和检查入口才有效。
+    pub fn enabled(&self) -> bool {
+        self.software != Status::Off || self.content != ContentStatus::Off
+    }
+
+    /// 共用按钮的文字、是否可点击，以及点击后是否执行重启安装。
+    pub fn button(&self) -> (String, bool, bool) {
+        if !self.enabled() {
+            return ("此版本不支持".into(), false, false);
+        }
+        if let Status::Downloading(v) = self.software {
+            return (format!("正在下载 {v}…"), false, false);
+        }
+        if self.software == Status::Checking || self.content == ContentStatus::Checking {
+            return ("正在检查…".into(), false, false);
+        }
+        match self.software {
+            Status::Ready(v) => (format!("重启更新 {v}"), true, true),
+            Status::Manual(_) => ("手动下载…".into(), true, false),
+            _ => ("检查更新".into(), true, false),
+        }
     }
 }
 
@@ -150,19 +287,49 @@ enum Ask {
     Confirm,
 }
 
+enum News {
+    Software(Status, bool),
+    Content(ContentStatus, bool),
+    Catalog {
+        catalog: Arc<Catalog>,
+        version: Version,
+        installed: bool,
+        manual: bool,
+    },
+    Summary(String),
+}
+
 /// 主循环这一侧。所有方法都立即返回，联网和读写磁盘都在后台线程。
 pub struct Updates {
     ask: Option<Sender<Ask>>,
-    news: Receiver<(Status, bool)>,
+    news: Receiver<News>,
     auto: Arc<AtomicBool>,
     status: Status,
+    content: ContentStatus,
+    content_version: Version,
+    pending_catalog: Option<Arc<Catalog>>,
     /// 已经提示过要手动下载的版本，避免每天提示一次。
     told: Option<Version>,
+    /// 已经提示过需要更新软件的内容包最低版本。
+    told_requires: Option<Version>,
+    /// 已经提示过内容目录不可写。
+    told_content_unwritable: bool,
 }
 
 impl Updates {
     pub fn off() -> Self {
-        Self { ask: None, news: channel().1, auto: Default::default(), status: Status::Off, told: None }
+        Self {
+            ask: None,
+            news: channel().1,
+            auto: Default::default(),
+            status: Status::Off,
+            content: ContentStatus::Off,
+            content_version: content::BUILTIN,
+            pending_catalog: None,
+            told: None,
+            told_requires: None,
+            told_content_unwritable: false,
+        }
     }
 
     /// `http` 在后台线程里调用。
@@ -173,12 +340,38 @@ impl Updates {
         timing: Timing,
         log: fn(&str),
     ) -> Self {
+        Self::start_with_content(updater, None, http, auto, timing, log)
+    }
+
+    /// 同时管理软件更新与衣服/动物内容包，启动时在后台加载已安装的内容快照。
+    pub fn start_with_content(
+        updater: Updater,
+        content: Option<ContentStore>,
+        http: impl FnOnce() -> Box<dyn Http> + Send + 'static,
+        auto: bool,
+        timing: Timing,
+        log: fn(&str),
+    ) -> Self {
         let (ask, asked) = channel();
         let (tell, news) = channel();
         let auto = Arc::new(AtomicBool::new(auto));
         let flag = auto.clone();
-        std::thread::spawn(move || Worker { updater, http: http(), auto: flag, tell, timing, log }.run(&asked));
-        Self { ask: Some(ask), news, auto, status: Status::Idle, told: None }
+        let content_initial = if content.is_some() { ContentStatus::Idle } else { ContentStatus::Off };
+        std::thread::spawn(move || {
+            Worker { updater, content, http: http(), auto: flag, tell, timing, log }.run(&asked)
+        });
+        Self {
+            ask: Some(ask),
+            news,
+            auto,
+            status: Status::Idle,
+            content: content_initial,
+            content_version: content::BUILTIN,
+            pending_catalog: None,
+            told: None,
+            told_requires: None,
+            told_content_unwritable: false,
+        }
     }
 
     fn ask(&self, ask: Ask) {
@@ -189,6 +382,27 @@ impl Updates {
 
     pub fn status(&self) -> &Status {
         &self.status
+    }
+
+    pub fn content_status(&self) -> &ContentStatus {
+        &self.content
+    }
+
+    pub fn content_version(&self) -> Version {
+        self.content_version
+    }
+
+    pub fn info(&self) -> UpdateInfo {
+        UpdateInfo {
+            software: self.status.clone(),
+            content: self.content.clone(),
+            content_version: self.content_version,
+        }
+    }
+
+    /// 取出后台新加载或新安装好的目录。
+    pub fn take_catalog(&mut self) -> Option<Arc<Catalog>> {
+        self.pending_catalog.take()
     }
 
     /// 手动检查，关闭自动更新时也有效。
@@ -207,24 +421,63 @@ impl Updates {
         self.ask(Ask::Confirm);
     }
 
-    /// 每帧调用，返回需要弹出的提示。
+    /// 每帧调用，处理后台消息并返回需要弹出的提示。
     pub fn poll(&mut self) -> Option<String> {
-        let (status, manual) = self.news.try_recv().ok()?;
-        self.status = status;
-        if let Status::Manual(v) = self.status {
-            if self.told.replace(v) == Some(v) && !manual {
-                return None;
+        while let Ok(news) = self.news.try_recv() {
+            match news {
+                News::Software(status, manual) => {
+                    self.status = status;
+                    if let Status::Manual(v) = self.status {
+                        if self.told.replace(v) == Some(v) && !manual {
+                            continue;
+                        }
+                    }
+                    if let Some(msg) = self.status.notice(manual) {
+                        return Some(msg);
+                    }
+                }
+                News::Content(status, manual) => {
+                    self.content = status;
+                    match &self.content {
+                        ContentStatus::NotWritable if !manual => {
+                            if !std::mem::replace(&mut self.told_content_unwritable, true) {
+                                return Some("发现新的衣服与动物，但程序所在文件夹不可写".into());
+                            }
+                        }
+                        ContentStatus::RequiresSoftware(min) if !manual => {
+                            let min = *min;
+                            if self.told_requires.replace(min) != Some(min)
+                                && !matches!(self.status, Status::Ready(_) | Status::Manual(_))
+                            {
+                                return Some(format!("先更新软件到 {min} 才能用新内容"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                News::Catalog { catalog, version, installed, manual } => {
+                    self.content_version = version.max(content::BUILTIN);
+                    self.pending_catalog = Some(catalog);
+                    if installed {
+                        self.content = ContentStatus::Updated(version);
+                        if !manual {
+                            return Some(format!("衣服与动物已更新到 {version}，已生效"));
+                        }
+                    }
+                }
+                News::Summary(msg) => return Some(msg),
             }
         }
-        self.status.notice(manual)
+        None
     }
 }
 
 struct Worker {
     updater: Updater,
+    content: Option<ContentStore>,
     http: Box<dyn Http>,
     auto: Arc<AtomicBool>,
-    tell: Sender<(Status, bool)>,
+    tell: Sender<News>,
     timing: Timing,
     log: fn(&str),
 }
@@ -236,10 +489,25 @@ impl Worker {
         let mut ready = false;
         if let Ok(Some(version)) = self.updater.ready() {
             ready = true;
-            self.tell(Status::Ready(version), false);
+            self.tell_software(Status::Ready(version), false);
         }
+        // 在后台线程加载已安装的内容快照，绝不阻塞主线程首帧。
+        if let Some(store) = &self.content {
+            if let Some(catalog) = store.load() {
+                let version = catalog.version;
+                let _ = self.tell.send(News::Catalog {
+                    catalog: Arc::new(catalog),
+                    version,
+                    installed: false,
+                    manual: false,
+                });
+            }
+        }
+        let mut content_unwritable = false;
         loop {
-            let ask = if self.auto.load(Ordering::SeqCst) && !ready {
+            let need_auto = self.auto.load(Ordering::SeqCst)
+                && (!ready || (self.content.is_some() && !content_unwritable));
+            let ask = if need_auto {
                 asked.recv_timeout(next.saturating_duration_since(Instant::now()))
             } else {
                 asked.recv().map_err(Into::into)
@@ -254,33 +522,107 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => false,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            if ready {
+            if ready && self.content.is_none() {
                 continue;
             }
-            let status = self.check(manual);
-            ready = matches!(status, Status::Ready(_));
-            let failed = matches!(status, Status::Failed(_));
+            if manual {
+                content_unwritable = false;
+            }
+            let sw = if ready {
+                // 已有就绪的软件版本时不再重复检查软件。
+                self.updater.ready().ok().flatten().map_or(Status::Idle, Status::Ready)
+            } else {
+                let s = self.check_software(manual);
+                ready = matches!(s, Status::Ready(_));
+                // 有内容包时手动检查由末尾统一发一条汇总提示，避免两条气泡互相顶掉。
+                self.tell_software(s.clone(), manual && self.content.is_none());
+                s
+            };
+            let ct = if let Some(store) = &self.content {
+                let http = Gate { http: &*self.http, auto: &self.auto, manual };
+                if http.closed() {
+                    ContentStatus::Idle
+                } else if !manual && content_unwritable {
+                    ContentStatus::NotWritable
+                } else {
+                    let c = self.check_content(store, &http, manual);
+                    if c == ContentStatus::NotWritable {
+                        content_unwritable = true;
+                    }
+                    c
+                }
+            } else {
+                ContentStatus::Off
+            };
+            if manual && self.content.is_some() {
+                let _ = self.tell.send(News::Summary(manual_summary(&sw, &ct)));
+            }
+            let failed = matches!(sw, Status::Failed(_)) || matches!(ct, ContentStatus::Failed(_));
             next = Instant::now() + if failed { self.timing.retry } else { self.timing.every };
-            self.tell(status, manual);
         }
     }
 
-    fn tell(&self, status: Status, manual: bool) {
+    fn tell_software(&self, status: Status, manual: bool) {
         if let Status::Failed(why) = &status {
             (self.log)(&format!("检查更新失败：{why}"));
         }
-        let _ = self.tell.send((status, manual));
+        let _ = self.tell.send(News::Software(status, manual));
     }
 
-    fn check(&self, manual: bool) -> Status {
+    fn check_software(&self, manual: bool) -> Status {
         let http = Gate { http: &*self.http, auto: &self.auto, manual };
-        self.tell(Status::Checking, manual);
+        self.tell_software(Status::Checking, false);
         self.fetch(&http, manual).unwrap_or_else(|error| match error {
             _ if http.closed() => Status::Idle,
             // GitHub 上还没有发布过正式版，404 单独处理，不归为失败
             Error::Http(404) => Status::NoRelease,
             error => Status::Failed(error.to_string()),
         })
+    }
+
+    fn check_content(&self, store: &ContentStore, http: &Gate, manual: bool) -> ContentStatus {
+        let _ = self.tell.send(News::Content(ContentStatus::Checking, false));
+        match store.refresh(http) {
+            Ok(content::Status::NoRelease) => {
+                let _ = self.tell.send(News::Content(ContentStatus::NoRelease, manual));
+                ContentStatus::NoRelease
+            }
+            Ok(content::Status::Current) => {
+                let _ = self.tell.send(News::Content(ContentStatus::UpToDate, manual));
+                ContentStatus::UpToDate
+            }
+            Ok(content::Status::RequiresSoftware(min)) => {
+                let status = ContentStatus::RequiresSoftware(min);
+                let _ = self.tell.send(News::Content(status.clone(), manual));
+                status
+            }
+            Ok(content::Status::Installed(catalog)) => {
+                let version = catalog.version;
+                let _ = self.tell.send(News::Catalog {
+                    catalog: Arc::new(catalog),
+                    version,
+                    installed: true,
+                    manual,
+                });
+                ContentStatus::Updated(version)
+            }
+            Err(_) if http.closed() => {
+                let _ = self.tell.send(News::Content(ContentStatus::Idle, false));
+                ContentStatus::Idle
+            }
+            Err(Error::NotWritable(dir)) => {
+                (self.log)(&format!("内容包目录不可写，跳过安装：{}", dir.display()));
+                let _ = self.tell.send(News::Content(ContentStatus::NotWritable, manual));
+                ContentStatus::NotWritable
+            }
+            Err(error) => {
+                let why = error.to_string();
+                (self.log)(&format!("检查内容包更新失败：{why}"));
+                let status = ContentStatus::Failed(why);
+                let _ = self.tell.send(News::Content(status.clone(), manual));
+                status
+            }
+        }
     }
 
     fn fetch(&self, http: &Gate, manual: bool) -> Result<Status, Error> {
@@ -291,7 +633,7 @@ impl Worker {
             Check::AwaitingConfirm(version) => return Err(Error::AwaitingConfirm(version)),
         };
         let version = update.version();
-        self.tell(Status::Downloading(version), manual);
+        self.tell_software(Status::Downloading(version), manual);
         match self.updater.download(http, &update) {
             Ok(()) => Ok(Status::Ready(version)),
             Err(Error::NotWritable(_)) => Ok(Status::Manual(version)),
@@ -305,16 +647,36 @@ impl Worker {
                 Ok(()) => {
                     // 编译时已检查过版本号格式，见 `updater`
                     let version = VERSION.parse().unwrap_or(Version(0, 0, 0));
-                    return self.tell(Status::Updated(version), false);
+                    return self.tell_software(Status::Updated(version), false);
                 }
                 Err(error @ Error::WrongVersion { .. }) => {
-                    return self.tell(Status::Broken(error.to_string()), false);
+                    return self.tell_software(Status::Broken(error.to_string()), false);
                 }
                 // 磁盘忙或被杀毒软件占用，稍后再试；一直不成功时由旧版本换回
                 Err(error) => (self.log)(&format!("确认更新失败：{error}")),
             }
             std::thread::sleep(Duration::from_secs(2));
         }
+    }
+}
+
+fn manual_summary(sw: &Status, ct: &ContentStatus) -> String {
+    match (sw, ct) {
+        (Status::Ready(sv), ContentStatus::Updated(cv)) => {
+            format!("新版本 {sv} 已就绪（重启生效）；衣服与动物已更新到 {cv}")
+        }
+        (Status::Ready(sv), _) => format!("新版本 {sv} 已就绪，点此重启"),
+        (_, ContentStatus::Updated(cv)) => format!("衣服与动物已更新到 {cv}，已生效"),
+        (Status::Manual(sv), _) => format!("新版本 {sv}：程序所在文件夹不可写，点此手动下载"),
+        (_, ContentStatus::RequiresSoftware(min)) => format!("先更新软件到 {min} 才能用新内容"),
+        (_, ContentStatus::NotWritable) => "程序所在文件夹不可写，无法安装新内容".into(),
+        (Status::Failed(why), _) => format!("检查更新失败：{why}"),
+        (_, ContentStatus::Failed(why)) => format!("衣服与动物检查更新失败：{why}"),
+        (Status::NoRelease, ContentStatus::NoRelease) => "还没有发布正式版，暂无新内容".into(),
+        (Status::UpToDate, ContentStatus::NoRelease) => format!("已是最新版本 {VERSION}，暂无新内容"),
+        (Status::NoRelease, ContentStatus::UpToDate) => "还没有发布正式版，衣服与动物已是最新".into(),
+        (Status::Skipped(sv), _) => format!("新版本 {sv} 曾经启动失败，已跳过"),
+        _ => format!("软件 {VERSION} 与衣服和动物均已是最新"),
     }
 }
 
@@ -618,11 +980,139 @@ mod tests {
         let (tell, news) = channel();
         let mut updates = Updates { news, ..Updates::off() };
         for _ in 0..2 {
-            tell.send((Status::Manual(Version(0, 2, 0)), false)).unwrap();
+            tell.send(News::Software(Status::Manual(Version(0, 2, 0)), false)).unwrap();
         }
         assert!(updates.poll().unwrap().contains("手动下载"));
         assert_eq!(updates.poll(), None);
         assert!(updates.status().menu().1, "菜单里仍然能点");
+    }
+
+    fn pack_entry(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for f in [name.as_bytes(), data] {
+            out.extend((f.len() as u32).to_le_bytes());
+            out.extend(f);
+        }
+        out
+    }
+
+    fn publish_content(site: &std::path::Path, version: &str, minimum: &str, data: &[u8]) {
+        use ed25519_dalek::Signer;
+        use sha2::{Digest, Sha256};
+        let file = format!("deskpaw-content-{version}.paw");
+        let payload = serde_json::json!({
+            "app": "deskpaw-content",
+            "minimum": minimum,
+            "version": version,
+            "file": file,
+            "size": data.len(),
+            "sha256": common::hex(&Sha256::digest(data)),
+        })
+        .to_string();
+        let sig = common::hex(&common::key().sign(payload.as_bytes()).to_bytes());
+        fs::write(site.join(file), data).unwrap();
+        fs::write(site.join("content.manifest"), format!("{sig}\n{payload}")).unwrap();
+    }
+
+    #[test]
+    fn content_updates_share_auto_switch_and_handle_404_and_minimum() {
+        let setup = Setup::new(Fault::None);
+        let store = |current: &str| {
+            ContentStore::new(
+                Config {
+                    app: "deskpaw-content".into(),
+                    exe: setup.exe(),
+                    current: current.parse().unwrap(),
+                    base_url: setup.server.base_url.clone(),
+                    public_key: common::key().verifying_key().to_bytes(),
+                    download_timeout: Duration::from_secs(20),
+                },
+                content::BUILTIN,
+            )
+            .unwrap()
+        };
+        // 关闭自动更新时，软件和内容包都不发任何请求。
+        let mut updates = Updates::start_with_content(
+            setup.updater("0.1.0"),
+            Some(store("0.1.0")),
+            || common::client(Duration::from_secs(5)),
+            false,
+            SOON,
+            |_| (),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(setup.requests(), 0);
+
+        // 手动检查：未发布正式版与内容包时均为 404，不算失败。
+        updates.check();
+        let start = Instant::now();
+        let mut notices = Vec::new();
+        while updates.content_status() != &ContentStatus::NoRelease || updates.status() != &Status::NoRelease {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", updates.info());
+            notices.extend(updates.poll());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        while let Some(n) = updates.poll() {
+            notices.push(n);
+        }
+        assert_eq!(updates.content_status().row_label().0, "暂无新内容");
+        assert!(notices.iter().any(|n| n.contains("暂无新内容")), "{notices:?}");
+
+        // 最低软件版本不满足时，不安装并提示先更新软件。
+        let cat = include_str!("../../core/characters/01-midnight.json").replace("midnight", "pack-cat");
+        let hat = include_str!("../../core/outfits/11-santa-hat.json").replace("santa-hat", "pack-hat");
+        let mut data = pack_entry("characters/pack.json", cat.as_bytes());
+        data.extend(pack_entry("outfits/pack.json", hat.as_bytes()));
+        publish_content(setup.site.path(), "1.0.0", "0.2.0", &data);
+        updates.check();
+        let start = Instant::now();
+        while *updates.content_status() != ContentStatus::RequiresSoftware(Version(0, 2, 0)) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", updates.info());
+            updates.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(updates.content_status().row_label().0.contains("先更新软件才能用新内容"));
+        assert!(updates.take_catalog().is_none());
+
+        // 发布兼容版本后，手动检查直接安装并在后台传回目录。
+        publish_content(setup.site.path(), "1.0.0", "0.1.0", &data);
+        updates.check();
+        let start = Instant::now();
+        let mut got_catalog = None;
+        while got_catalog.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", updates.info());
+            updates.poll();
+            got_catalog = updates.take_catalog();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let catalog = got_catalog.unwrap();
+        assert_eq!(catalog.version, Version(1, 0, 0));
+        assert_eq!(catalog.selected("pack-cat").id, "pack-cat");
+        assert!(catalog.wardrobe.get("pack-hat").is_some());
+        assert_eq!(updates.content_version(), Version(1, 0, 0));
+
+        // 重启后关闭自动更新：后台线程仍自动加载本地已安装的内容快照，且不联网。
+        let before = setup.requests();
+        let mut restarted = Updates::start_with_content(
+            setup.updater("0.1.0"),
+            Some(store("0.1.0")),
+            || common::client(Duration::from_secs(5)),
+            false,
+            SOON,
+            |_| (),
+        );
+        let start = Instant::now();
+        let mut loaded = None;
+        while loaded.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            restarted.poll();
+            loaded = restarted.take_catalog();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(loaded.unwrap().version, Version(1, 0, 0));
+        assert_eq!(restarted.content_version(), Version(1, 0, 0));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(setup.requests(), before, "后台加载本地内容包不应联网");
     }
 
     /// 下载并换上 `new`，相当于用户点了重启。

@@ -31,31 +31,45 @@ use windows::{
     },
 };
 
-use crate::update::Status;
+use crate::update::UpdateInfo;
+use cat_update::content::Catalog;
+use std::sync::Arc;
 enum Request {
-    Status(Status),
+    Info(UpdateInfo),
+    Catalog(Arc<Catalog>),
     Focus,
     Sync(Settings),
 }
 struct Session {
-    status: Option<Status>,
+    info: Option<UpdateInfo>,
     send: Sender<Request>,
     events: Receiver<Edit>,
 }
-#[derive(Default)]
-pub struct Host(Option<Session>);
+pub struct Host {
+    session: Option<Session>,
+    catalog: Option<Arc<Catalog>>,
+    info: UpdateInfo,
+}
+impl Default for Host {
+    fn default() -> Self {
+        Self { session: None, catalog: None, info: UpdateInfo::off() }
+    }
+}
 impl Host {
     pub fn open(&mut self, settings: &Settings, at: POINT, icon: HICON) {
-        if self.0.as_ref().is_some_and(|s| s.send.send(Request::Focus).is_ok()) {
+        if self.session.as_ref().is_some_and(|s| s.send.send(Request::Focus).is_ok()) {
             return;
         }
         let (send, requests) = channel();
         let (tx, events) = channel();
         let settings = settings.clone();
+        let catalog = self.catalog.clone();
+        let info = self.info.clone();
         let icon = icon.0 as usize;
-        self.0 = Some(Session { send, events, status: None });
+        self.session = Some(Session { send, events, info: Some(info.clone()) });
         let thread = std::thread::Builder::new().name("studio".into()).spawn(move || {
-            let run = || run(settings, at, HICON(icon as _), requests, tx).map_err(|e| e.to_string());
+            let run =
+                || run(settings, catalog, info, at, HICON(icon as _), requests, tx).map_err(|e| e.to_string());
             // 出错时只结束设置窗口，小猫照常运行。panic 的原因已由 panic 钩子写进日志。
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
                 .unwrap_or_else(|_| Err("程序内部错误，原因已写入日志".into()));
@@ -70,24 +84,31 @@ impl Host {
             step(&format!("线程无法启动（{e}）"));
         }
     }
-    pub fn status(&mut self, status: &Status) {
-        if let Some(session) = &mut self.0 {
-            if session.status.as_ref() != Some(status) {
-                let _ = session.send.send(Request::Status(status.clone()));
-                session.status = Some(status.clone());
+    pub fn info(&mut self, info: &UpdateInfo) {
+        self.info = info.clone();
+        if let Some(session) = &mut self.session {
+            if session.info.as_ref() != Some(info) {
+                let _ = session.send.send(Request::Info(info.clone()));
+                session.info = Some(info.clone());
             }
         }
     }
+    pub fn catalog(&mut self, catalog: Arc<Catalog>) {
+        self.catalog = Some(catalog.clone());
+        if let Some(session) = &self.session {
+            let _ = session.send.send(Request::Catalog(catalog));
+        }
+    }
     pub fn sync(&self, s: &Settings) {
-        if let Some(session) = &self.0 {
+        if let Some(session) = &self.session {
             let _ = session.send.send(Request::Sync(s.clone()));
         }
     }
     pub fn next(&mut self) -> Option<Edit> {
-        match self.0.as_ref()?.events.try_recv() {
+        match self.session.as_ref()?.events.try_recv() {
             Ok(e) => Some(e),
             Err(TryRecvError::Disconnected) => {
-                self.0 = None;
+                self.session = None;
                 None
             }
             _ => None,
@@ -242,7 +263,15 @@ unsafe fn flush_studio(
     }
     true
 }
-fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events: Sender<Edit>) -> Result<()> {
+fn run(
+    s: Settings,
+    catalog: Option<Arc<Catalog>>,
+    info: UpdateInfo,
+    at: POINT,
+    icon: HICON,
+    requests: Receiver<Request>,
+    events: Sender<Edit>,
+) -> Result<()> {
     let work = desktop::work_area(at)?;
     let (width, height) = fit(scale_at(at), work);
     step(&format!("开始打开，{width}×{height} 像素"));
@@ -255,6 +284,10 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
     let gpu = open_gpu()?;
     step("正在读取字体");
     let mut ui = Studio::new(s, width as f32 / 960., gpu)?;
+    ui.update_info(info);
+    if let Some(catalog) = catalog {
+        ui.set_catalog(&catalog);
+    }
     let mut replaced = false;
     step("正在创建窗口");
     let class = w!("DeskPawStudio");
@@ -309,7 +342,8 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                             let _ = ShowWindow(hwnd, SW_RESTORE);
                             let _ = SetForegroundWindow(hwnd);
                         }
-                        Request::Status(status) => ui.update_status(status),
+                        Request::Info(info) => ui.update_info(info),
+                        Request::Catalog(catalog) => ui.set_catalog(&catalog),
                         Request::Sync(s) => ui.sync(s),
                     },
                 }

@@ -54,6 +54,33 @@ impl Puppet {
             q.set_outline(width_scale, color);
         }
     }
+    /// 平滑替换外观：同体型时保留当前姿势和动画进度，跨体型时才重建。
+    pub fn replace_look(
+        &mut self,
+        c: &Character,
+        wardrobe: &Wardrobe,
+        outline_width: f32,
+        outline_color: Option<Rgb>,
+        outfit: &Outfit,
+        state: &State,
+    ) {
+        match (self, &c.look) {
+            (Puppet::Quadruped(q), Look::Quadruped(s)) => {
+                q.update_spec((**s).clone(), outline_width, outline_color);
+                let (on, _) = outfit.dress(wardrobe);
+                q.wear(&on);
+            }
+            (Puppet::Picture(spec, _), Look::Picture(s)) => {
+                *spec = s.clone();
+            }
+            (this, _) => {
+                *this = Puppet::with_wardrobe(c, wardrobe);
+                this.wear(outfit, wardrobe);
+                this.set_outline(outline_width, outline_color);
+                this.snap(state);
+            }
+        }
+    }
     /// 跳过过渡，直接摆成 `state` 的样子，用来出静态图。
     pub fn snap(&mut self, state: &State) {
         match self {

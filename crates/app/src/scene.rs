@@ -6,6 +6,34 @@ use cat_core::{
     Act, Ball, Character, Drawing, Follower, MouseSample, Outfit, Plaything, Puppet, Screen, State, Toy, Wardrobe,
 };
 use cat_effects::{Anchors, EffectInput, EffectKind, KeyboardInput, ToyInput, ToyKind, Vec2, WorkArea, Yarn};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
+const FADE_OUT: f64 = 0.14;
+const FADE_IN: f64 = 0.16;
+
+fn next_skin_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+struct Transition {
+    phase: FadePhase,
+    progress: f64,
+}
+
+enum FadePhase {
+    Out {
+        catalog: Arc<cat_update::content::Catalog>,
+        character: Character,
+        outfit: Outfit,
+        outline_width: f32,
+        outline_color: Option<[f32; 3]>,
+    },
+    In,
+}
 
 /// 静止的小鱼干只提交一次。进食、出现和消失期间逐帧画。
 #[derive(Default)]
@@ -22,50 +50,148 @@ impl FoodCache {
     }
 }
 
-pub struct Scene<'a> {
-    pub character: &'a Character,
-    wardrobe: &'a Wardrobe,
+pub struct Scene {
+    pub character: Character,
+    catalog: Option<Arc<cat_update::content::Catalog>>,
     pub cat: Follower,
     pub(crate) body: Puppet,
     pub alpha: u8,
+    base_alpha: u8,
     dpi: f64,
+    pub(crate) skin_id: u64,
+    transition: Option<Transition>,
 }
 
-impl<'a> Scene<'a> {
-    pub fn new(character: &'a Character, seed: u64, settings: &cat_settings::Settings) -> Self {
+impl Scene {
+    pub fn new(character: &Character, seed: u64, settings: &cat_settings::Settings) -> Self {
+        Self::with_catalog(character, None, seed, settings)
+    }
+
+    pub fn with_catalog(
+        character: &Character,
+        catalog: Option<Arc<cat_update::content::Catalog>>,
+        seed: u64,
+        settings: &cat_settings::Settings,
+    ) -> Self {
         let mut cat = Follower::new(character.anchor, seed);
         Self::configure(&mut cat, settings);
-        Self::from_state(character, Wardrobe::builtin(), cat, 1., settings)
+        Self::from_state(character.clone(), catalog, cat, 1., settings)
     }
 
     fn from_state(
-        character: &'a Character,
-        wardrobe: &'a Wardrobe,
+        character: Character,
+        catalog: Option<Arc<cat_update::content::Catalog>>,
         cat: Follower,
         dpi: f64,
         settings: &cat_settings::Settings,
     ) -> Self {
-        let mut body = Puppet::with_wardrobe(character, wardrobe);
+        let wardrobe = match &catalog {
+            Some(c) => &c.wardrobe,
+            None => Wardrobe::builtin(),
+        };
+        let mut body = Puppet::with_wardrobe(&character, wardrobe);
         if settings.outfits.contains_key(&character.id) {
-            body.wear(&crate::studio::outfit(settings, character), wardrobe);
+            body.wear(&crate::studio::outfit(settings, &character), wardrobe);
         }
         body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         body.snap(&cat.state);
-        Self { character, wardrobe, cat, body, dpi, alpha: (settings.opacity * 255.).round() as u8 }
+        let base_alpha = (settings.opacity * 255.).round() as u8;
+        Self {
+            character,
+            catalog,
+            cat,
+            body,
+            alpha: base_alpha,
+            base_alpha,
+            dpi,
+            skin_id: next_skin_id(),
+            transition: None,
+        }
     }
 
     /// 在帧边界切换完整目录，保留跟随、拖动、动作进度及缩放。
-    pub fn reload<'b>(self, catalog: &'b cat_update::content::Catalog, settings: &cat_settings::Settings) -> Scene<'b> {
-        let character = catalog.selected(&self.character.id);
-        let mut cat = self.cat;
-        cat.anchor = character.anchor;
-        let wardrobe = &catalog.wardrobe;
-        if character.look == self.character.look {
-            let mut body = self.body;
-            body.wear(&crate::studio::outfit(settings, character), wardrobe);
-            return Scene { character, wardrobe, cat, body, dpi: self.dpi, alpha: self.alpha };
+    /// 当前角色外观发生变化时，经短暂淡出淡入再替换外形并保留姿势连续性，不跳回目标姿势。
+    pub fn reload(&mut self, catalog: Arc<cat_update::content::Catalog>, settings: &cat_settings::Settings) {
+        let next = catalog.selected(&settings.selected);
+        let next_outfit = crate::studio::outfit(settings, next);
+        if !matches!(self.transition, Some(Transition { phase: FadePhase::Out { .. }, .. }))
+            && next.look == self.character.look
+        {
+            self.character = next.clone();
+            self.catalog = Some(catalog);
+            self.cat.anchor = self.character.anchor;
+            let wardrobe = match &self.catalog {
+                Some(c) => &c.wardrobe,
+                None => Wardrobe::builtin(),
+            };
+            self.body.wear(&next_outfit, wardrobe);
+            return;
         }
-        Scene::from_state(character, wardrobe, cat, self.dpi, settings)
+        let start_progress = match &self.transition {
+            Some(Transition { phase: FadePhase::Out { .. }, progress }) => *progress,
+            Some(Transition { phase: FadePhase::In, progress }) => (1.0 - *progress).clamp(0.0, 1.0),
+            None => 0.0,
+        };
+        self.transition = Some(Transition {
+            phase: FadePhase::Out {
+                character: next.clone(),
+                catalog,
+                outfit: next_outfit,
+                outline_width: settings.outline_width as f32,
+                outline_color: settings.outline_rgb(),
+            },
+            progress: start_progress,
+        });
+        self.sync_alpha();
+    }
+
+    fn sync_alpha(&mut self) {
+        let factor = match &self.transition {
+            None => 1.0,
+            Some(Transition { phase: FadePhase::Out { .. }, progress }) => (1.0 - *progress).clamp(0.0, 1.0),
+            Some(Transition { phase: FadePhase::In, progress }) => progress.clamp(0.0, 1.0),
+        };
+        self.alpha = (f64::from(self.base_alpha) * factor).round() as u8;
+    }
+
+    fn advance_transition(&mut self, dt: f64) {
+        let Some(mut tr) = self.transition.take() else { return };
+        match tr.phase {
+            FadePhase::Out { catalog, character, outfit, outline_width, outline_color } => {
+                tr.progress += dt / FADE_OUT;
+                if tr.progress >= 1.0 {
+                    self.character = character;
+                    self.catalog = Some(catalog);
+                    self.cat.anchor = self.character.anchor;
+                    self.skin_id = next_skin_id();
+                    let wardrobe = match &self.catalog {
+                        Some(c) => &c.wardrobe,
+                        None => Wardrobe::builtin(),
+                    };
+                    self.body.replace_look(
+                        &self.character,
+                        wardrobe,
+                        outline_width,
+                        outline_color,
+                        &outfit,
+                        &self.cat.state,
+                    );
+                    self.transition = Some(Transition { phase: FadePhase::In, progress: 0.0 });
+                } else {
+                    self.transition = Some(Transition {
+                        phase: FadePhase::Out { catalog, character, outfit, outline_width, outline_color },
+                        progress: tr.progress,
+                    });
+                }
+            }
+            FadePhase::In => {
+                tr.progress += dt / FADE_IN;
+                if tr.progress < 1.0 {
+                    self.transition = Some(tr);
+                }
+            }
+        }
+        self.sync_alpha();
     }
 
     fn configure(cat: &mut Follower, settings: &cat_settings::Settings) {
@@ -89,17 +215,37 @@ impl<'a> Scene<'a> {
     }
     pub fn apply(&mut self, settings: &cat_settings::Settings, clothes: bool) {
         Self::configure(&mut self.cat, settings);
-        self.alpha = (settings.opacity * 255.).round() as u8;
+        self.base_alpha = (settings.opacity * 255.).round() as u8;
+        self.sync_alpha();
         self.body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         if clothes {
-            self.body.wear(&crate::studio::outfit(settings, self.character), self.wardrobe);
+            let outfit = crate::studio::outfit(settings, &self.character);
+            let wardrobe = match &self.catalog {
+                Some(c) => &c.wardrobe,
+                None => Wardrobe::builtin(),
+            };
+            self.body.wear(&outfit, wardrobe);
+        }
+        if let Some(Transition {
+            phase: FadePhase::Out { character, outfit, outline_width, outline_color, .. },
+            ..
+        }) = &mut self.transition
+        {
+            *outline_width = settings.outline_width as f32;
+            *outline_color = settings.outline_rgb();
+            if clothes {
+                *outfit = crate::studio::outfit(settings, character);
+            }
         }
     }
     pub fn dress(&mut self, settings: &mut cat_settings::Settings, seed: Option<u64>) {
         if matches!(self.body, Puppet::Picture(..)) {
             return;
         }
-        let wardrobe = self.wardrobe;
+        let wardrobe = match &self.catalog {
+            Some(c) => &c.wardrobe,
+            None => Wardrobe::builtin(),
+        };
         let id = &self.character.id;
         if let Some(seed) = seed {
             let mut outfit = Outfit::random(wardrobe, seed);
@@ -163,7 +309,11 @@ impl<'a> Scene<'a> {
     }
 
     pub fn wear(&mut self, outfit: &Outfit) -> Vec<String> {
-        self.body.wear(outfit, self.wardrobe)
+        let wardrobe = match &self.catalog {
+            Some(c) => &c.wardrobe,
+            None => Wardrobe::builtin(),
+        };
+        self.body.wear(outfit, wardrobe)
     }
 
     /// Windows 桌面使用物理像素，跟随、拖动与摇晃阈值使用逻辑坐标。
@@ -230,6 +380,7 @@ impl<'a> Scene<'a> {
             self.cat.pos.x = old.x + (self.cat.pos.x - old.x) * ratio;
             self.cat.pos.y = old.y + (self.cat.pos.y - old.y) * ratio;
         }
+        self.advance_transition(dt);
         let sound = match self.cat.cue? {
             Act::LeftPaw | Act::BothPaws => Sound::Click,
             Act::RightPaw => Sound::RightClick,
@@ -254,7 +405,7 @@ impl<'a> Scene<'a> {
     pub fn draw(&self) -> Drawing {
         self.body.draw(&self.cat.state)
     }
-    pub fn effect(&self, drawing: &Drawing) -> EffectInput<'a> {
+    pub fn effect(&self, drawing: &Drawing) -> EffectInput<'_> {
         let State { act, t, heading, loudness, .. } = self.cat.state;
         let kind = match act {
             Act::LeftPaw => EffectKind::LeftPaw,
@@ -317,14 +468,82 @@ mod tests {
         let mut outfit = Outfit::default();
         outfit.set(Slot::Head, Some(Worn::new("new-hat")));
         settings.outfits.insert(all[0].id.clone(), outfit.to_json());
-        let mut next = scene.reload(&catalog, &settings);
-        assert_eq!(next.cat.size, 1.27);
-        assert_eq!(next.dpi, 1.5);
-        assert!(next.wear(&outfit).is_empty());
-        let removed = Catalog { version: BUILTIN, characters: all.clone(), wardrobe: Wardrobe::builtin().clone() };
-        let mut next = next.reload(&removed, &settings);
-        assert_eq!(next.wear(&outfit).len(), 1);
+        scene.reload(Arc::new(catalog), &settings);
+        assert_eq!(scene.alpha, 255, "外观未变化时不应淡出");
+        assert_eq!(scene.cat.size, 1.27);
+        assert_eq!(scene.dpi, 1.5);
+        assert!(scene.wear(&outfit).is_empty());
+        let removed = Arc::new(Catalog { version: BUILTIN, characters: all.clone(), wardrobe: Wardrobe::builtin().clone() });
+        scene.reload(removed, &settings);
+        assert_eq!(scene.wear(&outfit).len(), 1);
         assert_eq!(settings.outfits[&all[0].id], outfit.to_json());
+    }
+
+    #[test]
+    fn reload_fades_smoothly_when_appearance_changes() {
+        use cat_update::content::{Catalog, BUILTIN};
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let all = cat_core::builtins();
+        let mut settings = cat_settings::Settings::default();
+        settings.selected = all[0].id.clone();
+        let mut scene = Scene::new(&all[0], 1, &settings);
+        // 让角色处于运动过渡中，验证替换外观时不会直接跳回目标姿势。
+        scene.cat.jump(p2(0., 0.));
+        let moving = MouseSample { p: p2(600., 0.), ..Default::default() };
+        for _ in 0..8 {
+            scene.step(1. / 60., &moving, options);
+        }
+        let pose_before = match &scene.body {
+            Puppet::Quadruped(q) => q.pose,
+            _ => panic!(),
+        };
+        let mut updated_chars = all.clone();
+        if let cat_core::Look::Quadruped(q) = &mut updated_chars[0].look {
+            q.coat.fur = [0.2, 0.7, 0.6];
+        }
+        let next = Arc::new(Catalog {
+            version: cat_update::Version(1, 0, 0),
+            characters: updated_chars,
+            wardrobe: Wardrobe::builtin().clone(),
+        });
+        let skin_before = scene.skin_id;
+        scene.reload(next, &settings);
+        // 刚触发 reload 时仍在淡出前半段，先保持旧外观。
+        assert_eq!(scene.skin_id, skin_before);
+        let mut min_alpha = scene.alpha;
+        let mut swapped_pose = None;
+        for _ in 0..30 {
+            let prev_skin = scene.skin_id;
+            let prev_pose = match &scene.body {
+                Puppet::Quadruped(q) => q.pose,
+                _ => panic!(),
+            };
+            scene.step(1. / 60., &moving, options);
+            min_alpha = min_alpha.min(scene.alpha);
+            if scene.skin_id != prev_skin {
+                swapped_pose = Some((prev_pose, match &scene.body {
+                    Puppet::Quadruped(q) => q.pose,
+                    _ => panic!(),
+                }));
+            }
+        }
+        assert!(min_alpha < 30, "应经历短暂淡出，最低透明度 {min_alpha}");
+        assert_eq!(scene.alpha, 255, "淡入结束后应回到设定透明度");
+        assert_ne!(scene.skin_id, skin_before, "外观替换后应刷新贴图标识");
+        let (before_swap, after_swap) = swapped_pose.expect("应在淡出底部完成替换");
+        // 同体型替换不调用 snap，替换帧本身头与躯干位移应与普通单帧一致（无突变）。
+        assert!((after_swap.head.z - before_swap.head.z).abs() < 6.0, "替换瞬间不应跳姿：{before_swap:?} -> {after_swap:?}");
+        assert_ne!(pose_before.hip, after_swap.hip);
+
+        // 当前选中的扩展角色在下一版内容包中被移除时，淡入淡出切回首个内置角色，且保留原存档。
+        settings.selected = "removed-pack-cat".into();
+        let fallback = Arc::new(Catalog { version: BUILTIN, characters: all.clone(), wardrobe: Wardrobe::builtin().clone() });
+        scene.reload(fallback, &settings);
+        for _ in 0..30 {
+            scene.step(1. / 60., &MouseSample::default(), options);
+        }
+        assert_eq!(scene.character.id, all[0].id);
+        assert_eq!(settings.selected, "removed-pack-cat", "原存档不应被改写");
     }
 
     #[test]

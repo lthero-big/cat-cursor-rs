@@ -28,10 +28,10 @@ fn part(k: usize) -> &'static str {
     ["主色", "辅色"][k.min(1)]
 }
 /// 正穿着的服装和它现在的颜色。
-pub fn worn(o: &Outfit, slot: Slot) -> Option<(&'static Garment, Vec<u32>)> {
-    let w = o.get(slot)?;
-    let g = Wardrobe::builtin().get(&w.item).filter(|g| g.slot == slot)?;
-    Some((g, g.colors.iter().enumerate().map(|(i, c)| hex(*w.colors.get(i).unwrap_or(c))).collect()))
+pub fn worn<'a>(w: &'a Wardrobe, o: &Outfit, slot: Slot) -> Option<(&'a Garment, Vec<u32>)> {
+    let worn = o.get(slot)?;
+    let g = w.get(&worn.item).filter(|g| g.slot == slot)?;
+    Some((g, g.colors.iter().enumerate().map(|(i, c)| hex(*worn.colors.get(i).unwrap_or(c))).collect()))
 }
 pub fn bar(p: &mut Canvas, y: i32, h: i32, scroll: i32, max: i32) {
     if max > 0 {
@@ -41,10 +41,18 @@ pub fn bar(p: &mut Canvas, y: i32, h: i32, scroll: i32, max: i32) {
     }
 }
 /// 画出整页，返回最多能滚动多远。
-pub fn paint(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, tab: usize, scroll: &mut i32) -> i32 {
+pub fn paint(
+    p: &mut Canvas,
+    c: &Character,
+    w: &Wardrobe,
+    s: &Settings,
+    o: &Outfit,
+    tab: usize,
+    scroll: &mut i32,
+) -> i32 {
     let slot = Slot::ALL[tab];
-    let items: Vec<_> = Wardrobe::builtin().items().iter().enumerate().filter(|(_, g)| g.slot == slot).collect();
-    let on = worn(o, slot);
+    let items: Vec<_> = w.items().iter().enumerate().filter(|(_, g)| g.slot == slot).collect();
+    let on = worn(w, o, slot);
     let presets: Vec<_> = s.presets.iter().enumerate().filter_map(|(i, v)| Some((i, preset(v)?))).collect();
 
     let rows = |n: usize, per: usize| n.div_ceil(per) as i32;
@@ -60,8 +68,8 @@ pub fn paint(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, tab: usize
         if i == tab {
             p.rect(x, y, 92, 48, 13, PALE)
         }
-        match worn(o, slot) {
-            Some((g, v)) => p.garment(g, &v, x + 6, y + 5, true),
+        match worn(w, o, slot) {
+            Some((g, v)) => p.garment(g, w, &v, x + 6, y + 5, true),
             None => {
                 p.rect(x + 6, y + 5, TAB, TAB, 12, TILE);
                 p.none(x + 25, y + 24, 8)
@@ -84,7 +92,7 @@ pub fn paint(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, tab: usize
                     Some((_, v)) if picked => v.clone(),
                     _ => g.colors.iter().copied().map(hex).collect(),
                 };
-                p.garment(g, &v, x, y, false);
+                p.garment(g, w, &v, x, y, false);
                 g.name.as_str()
             }
             None => {
@@ -134,7 +142,7 @@ pub fn paint(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, tab: usize
         let picked = look == o;
         p.panel(x, y, 190, 94, picked);
         p.hit(x, y, 190, 94, Load(*i));
-        p.icon(c, look, x + 43, y + 47, 70, 68);
+        p.icon(c, look, w, x + 43, y + 47, 70, 68);
         p.label(x + 126, y + 47, 92, name, 16, INK);
         if picked {
             p.check(x + 174, y + 16)
@@ -157,6 +165,7 @@ pub(super) fn swatch(p: &mut Canvas, x: i32, y: i32, color: u32, on: bool) {
 pub fn popup(
     p: &mut Canvas,
     c: &Character,
+    w: &Wardrobe,
     s: &Settings,
     o: &Outfit,
     a: Action,
@@ -209,7 +218,7 @@ pub fn popup(
             }
         }
         Save => {
-            dialog(p, c, o, "保存当前搭配", ConfirmSave(label(text.0)), "保存");
+            dialog(p, c, w, o, "保存当前搭配", ConfirmSave(label(text.0)), "保存");
             p.panel(516, 364, 248, 36, false);
             let shown = if text.0.is_empty() { "输入名称" } else { text.0 };
             let wide = p.width(shown, 15);
@@ -223,7 +232,7 @@ pub fn popup(
         }
         Delete(i) => {
             if let Some((name, look)) = s.presets.get(i).and_then(preset) {
-                dialog(p, c, &look, &format!("删除“{name}”？"), ConfirmDelete(i), "删除")
+                dialog(p, c, w, &look, &format!("删除“{name}”？"), ConfirmDelete(i), "删除")
             }
         }
         _ => (),
@@ -234,12 +243,12 @@ fn knob(p: &mut Canvas, x: i32, y: i32, color: u32) {
     p.dot(x, y, 9, WHITE);
     p.dot(x, y, 7, color)
 }
-fn dialog(p: &mut Canvas, c: &Character, o: &Outfit, title: &str, a: Action, ok: &str) {
+fn dialog(p: &mut Canvas, c: &Character, w: &Wardrobe, o: &Outfit, title: &str, a: Action, ok: &str) {
     let tall = matches!(a, ConfirmSave(_)) as i32 * 46;
     p.panel(476, 230, 328, 212 + tall, false);
     p.hit(476, 230, 328, 212 + tall, Hold);
     p.label(640, 260, 290, title, 18, INK);
-    p.icon(c, o, 640, 316, 86, 78);
+    p.icon(c, o, w, 640, 316, 86, 78);
     p.button(522, 382 + tall, 106, "取消", Cancel, false);
     p.button(652, 382 + tall, 106, ok, a, true)
 }

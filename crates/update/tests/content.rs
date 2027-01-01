@@ -54,7 +54,7 @@ fn signed_snapshots_over_local_http() {
     let server = Server::start(root, 0, Fault::None).unwrap();
     let s = store(root, &server.base_url, BUILTIN);
     let http = client(Duration::from_secs(5));
-    assert!(matches!(s.refresh(&*http), Ok(Status::Current)));
+    assert!(matches!(s.refresh(&*http), Ok(Status::NoRelease)));
     assert!(!root.join("desk.content").exists());
     let mut data = entry("characters/new.json", CAT.replace("midnight", "new-cat").as_bytes());
     data.extend(entry("outfits/new.json", HAT.replace("santa-hat", "new-hat").as_bytes()));
@@ -125,7 +125,7 @@ fn signed_snapshots_over_local_http() {
 fn picture_requires_decodable_bounded_png() {
     let mut c: serde_json::Value = serde_json::from_str(CAT).unwrap();
     c["kind"] = "picture".into();
-    for field in ["body", "coat", "ears", "eyes", "tail"] {
+    for field in ["body", "coat", "ears", "eyes", "tail", "footprint"] {
         c.as_object_mut().unwrap().remove(field);
     }
     c["picture"] = serde_json::json!({"file":"x.png","placement":"centered"});
@@ -142,6 +142,60 @@ fn picture_requires_decodable_bounded_png() {
         let result = content::decode(&data, Version(1, 0, 0), BUILTIN);
         assert_eq!(result.is_ok(), width == 32, "{:?}", result.err());
     }
+}
+
+#[test]
+fn rejects_character_exceeding_prim_limit_with_full_wardrobe() {
+    // 长尾（18）+ 头顶毛团（+3）+ 嘴部与腮帮（+3）= 43 段基础图元，穿满 90 段内置服装后会超过 128 段上限。
+    let mut c: serde_json::Value = serde_json::from_str(CAT).unwrap();
+    c["id"] = "heavy-cat".into();
+    c["body"]["crown_puff"] = 1.0.into();
+    c["muzzle"] = serde_json::json!({
+        "base_radius": 10.0,
+        "length": 10.0,
+        "tip_radius": 8.0,
+        "drop": 5.0,
+        "blend": 4.0,
+        "jowls": 1.0
+    });
+    let data = entry("characters/heavy.json", c.to_string().as_bytes());
+    let err = content::decode(&data, Version(1, 0, 0), BUILTIN).err().expect("超图元上限的角色应在加载时拒绝");
+    assert!(matches!(err, Error::BadManifest(msg) if msg.contains("超过上限")));
+}
+
+#[test]
+fn read_only_folder_skips_pack_download() {
+    let site = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(site.path(), 0, Fault::None).unwrap();
+    let data = entry("characters/new.json", CAT.replace("midnight", "new-cat").as_bytes());
+    publish(site.path(), 1, "deskpaw-content", "0.1.0", &data);
+    lock_folder(home.path(), true);
+    if fs::write(home.path().join("probe"), b"").is_ok() {
+        eprintln!("当前账户不受目录权限限制（例如 root），跳过");
+        lock_folder(home.path(), false);
+        return;
+    }
+    let s = store(home.path(), &server.base_url, BUILTIN);
+    let err = s.refresh(&*client(Duration::from_secs(5))).err().expect("只读目录应返回 NotWritable");
+    lock_folder(home.path(), false);
+    assert!(matches!(err, Error::NotWritable(_)), "{err:?}");
+    let requests = server.requests.lock().unwrap();
+    assert!(!requests.is_empty(), "应先请求清单");
+    assert!(requests.iter().all(|r| !r.contains(".paw")), "不可写时不应下载内容包：{requests:?}");
+}
+
+#[cfg(unix)]
+fn lock_folder(dir: &Path, locked: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(if locked { 0o555 } else { 0o755 })).unwrap();
+}
+
+#[cfg(windows)]
+fn lock_folder(dir: &Path, locked: bool) {
+    let rule: &[&str] = if locked { &["/deny", "*S-1-1-0:(WD,AD)"] } else { &["/remove:d", "*S-1-1-0"] };
+    let done = std::process::Command::new("icacls").arg(dir).args(rule).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
 }
 
 #[cfg(target_os = "linux")]

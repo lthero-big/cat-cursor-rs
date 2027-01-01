@@ -137,6 +137,11 @@ impl Shape {
 const SCHEMA_VERSION: u64 = 1;
 
 impl Garment {
+    /// 这件服装在单个挂点上占用的图元数量。
+    pub fn cost(&self) -> usize {
+        self.shapes.iter().map(Shape::cost).sum()
+    }
+
     /// 读取一件服装。`file` 只用于错误信息。
     pub fn parse(file: &str, json: &[u8]) -> Result<Garment, LoadError> {
         let value = reader::document(file, json, SCHEMA_VERSION)?;
@@ -286,6 +291,10 @@ impl Wardrobe {
     /// 能穿在某个部位的服装。
     pub fn in_slot(&self, slot: Slot) -> impl Iterator<Item = &Garment> {
         self.items.iter().filter(move |g| g.slot == slot)
+    }
+    /// 某个部位里最复杂的服装占用多少图元。
+    pub fn max_slot_cost(&self, slot: Slot) -> usize {
+        self.in_slot(slot).map(Garment::cost).max().unwrap_or(0)
     }
 }
 

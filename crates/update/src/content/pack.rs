@@ -50,7 +50,19 @@ fn check_name(name: &str) -> Result<usize> {
     }
 }
 
-pub fn decode(mut data: &[u8], version: Version, builtin: Version) -> Result<Catalog> {
+pub fn decode(data: &[u8], version: Version, builtin: Version) -> Result<Catalog> {
+    decode_with_base(data, version, builtin, cat_core::builtins(), Wardrobe::builtin())
+}
+
+/// 校验并合并到给定的内置目录。包内每件服装不得重于同部位最复杂的内置服装，
+/// 且合并后任意角色穿满全套都不能超过渲染图元上限 `MAX_PRIMS`。
+pub(super) fn decode_with_base(
+    mut data: &[u8],
+    version: Version,
+    builtin: Version,
+    mut characters: Vec<Character>,
+    base_wardrobe: &Wardrobe,
+) -> Result<Catalog> {
     if data.is_empty() || data.len() > LIMIT {
         return Err(Error::Corrupt);
     }
@@ -62,8 +74,7 @@ pub fn decode(mut data: &[u8], version: Version, builtin: Version) -> Result<Cat
             return Err(invalid(path));
         }
     }
-    let mut characters = cat_core::builtins();
-    let mut wardrobe = Wardrobe::builtin().clone();
+    let mut wardrobe = base_wardrobe.clone();
     let mut ids = HashSet::new();
     let mut images = HashSet::new();
     let mut image_bytes = 0;
@@ -73,6 +84,16 @@ pub fn decode(mut data: &[u8], version: Version, builtin: Version) -> Result<Cat
         }
         if path.starts_with("outfits/") {
             let g = Garment::parse(path, bytes).map_err(invalid)?;
+            let slot_limit = base_wardrobe.max_slot_cost(g.slot);
+            if g.cost() > slot_limit {
+                return Err(invalid(format!(
+                    "{} 占 {} 段，超过 {} 部位内置上限 {}",
+                    g.id,
+                    g.cost(),
+                    g.slot.key(),
+                    slot_limit
+                )));
+            }
             if !ids.insert(g.id.clone()) {
                 return Err(invalid(g.id));
             }
@@ -110,7 +131,47 @@ pub fn decode(mut data: &[u8], version: Version, builtin: Version) -> Result<Cat
     if entries.len() != ids.len() + images.len() {
         return Err(invalid("存在未引用图片"));
     }
+    for c in &characters {
+        let total = c.max_prims(&wardrobe);
+        if total > cat_core::quadruped::MAX_PRIMS {
+            return Err(invalid(format!(
+                "{} 穿满后共 {} 段，超过上限 {}",
+                c.id,
+                total,
+                cat_core::quadruped::MAX_PRIMS
+            )));
+        }
+    }
     Ok(Catalog { characters, wardrobe, version })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for f in [name.as_bytes(), data] {
+            out.extend((f.len() as u32).to_le_bytes());
+            out.extend(f);
+        }
+        out
+    }
+
+    #[test]
+    fn rejects_garment_heavier_than_builtin_slot_max() {
+        // 构造只有简单头饰的衣柜（cap 占 7 段），则 13 段的 santa-hat 即使小于 Slot::Head.budget() (15) 也要被拒绝。
+        let mut base = Wardrobe::default();
+        let cap = Wardrobe::builtin().get("cap").unwrap().clone();
+        assert_eq!(cap.cost(), 7);
+        base.overlay(cap, true);
+        let heavy_hat = include_str!("../../../core/outfits/11-santa-hat.json").replace("santa-hat", "heavy-hat");
+        let data = entry("outfits/heavy.json", heavy_hat.as_bytes());
+        let err = decode_with_base(&data, Version(1, 0, 0), BUILTIN, cat_core::builtins(), &base)
+            .err()
+            .expect("超过同部位内置上限的服装应在加载时拒绝");
+        assert!(matches!(err, Error::BadManifest(msg) if msg.contains("部位内置上限")));
+    }
 }
 
 /// 打包工具只读两个平坦目录，拒绝链接和其他条目。

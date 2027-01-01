@@ -27,7 +27,7 @@ use std::error::Error;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use usage::{Meter, Play};
 use window::{Overlay, INBOX};
@@ -354,14 +354,10 @@ fn follow_mouse(
     if options.follow_dragging == 40. {
         options.follow_dragging = store.settings().drag_speed();
     }
-    let all = cat_core::builtins();
-    let selected = match all.iter().find(|c| c.id == store.settings().selected) {
-        Some(c) => c,
-        None => {
-            store.update(|s| s.selected = all[0].id.clone())?;
-            &all[0]
-        }
-    };
+    let builtins = cat_core::builtins();
+    let mut catalog: Option<Arc<cat_update::content::Catalog>> = None;
+    // 启动首帧只读内置角色，不阻塞于内容包磁盘校验；找不到存档角色时暂用首个内置角色，保留原存档。
+    let selected = builtins.iter().find(|c| c.id == store.settings().selected).unwrap_or(&builtins[0]);
     // 播放内置操作时每次的眨眼等随机动作也相同。
     let seed = if origin.is_some() { 1 } else { std::process::id().into() };
     let mut scene = Scene::new(selected, seed, store.settings());
@@ -452,6 +448,17 @@ fn follow_mouse(
         if let Some(text) = updates.poll() {
             tray.notify(&text);
         }
+        if let Some(next_catalog) = updates.take_catalog() {
+            log(&format!(
+                "已加载内容包 {}（{} 个角色，{} 件服装）",
+                next_catalog.version,
+                next_catalog.characters.len(),
+                next_catalog.wardrobe.items().len()
+            ));
+            scene.reload(next_catalog.clone(), store.settings());
+            studio.catalog(next_catalog.clone());
+            catalog = Some(next_catalog);
+        }
         match updates.status() {
             Status::Updated(_) => UNCONFIRMED.store(false, Ordering::SeqCst),
             Status::Broken(why) => return Err(format!("更新无效：{why}").into()),
@@ -511,12 +518,17 @@ fn follow_mouse(
         if news.studio || cmd == tray::STUDIO {
             studio.open(store.settings(), at, tray.icon())
         }
-        studio.status(updates.status());
+        studio.info(&updates.info());
         let mut check = false;
         let mut install = false;
         let mut edited = false;
         let mut dress = false;
         let was_follow = store.settings().follow_cursor;
+        let chars = catalog.as_deref().map_or(builtins.as_slice(), |c| c.characters.as_slice());
+        let wardrobe = match &catalog {
+            Some(c) => &c.wardrobe,
+            None => cat_core::Wardrobe::builtin(),
+        };
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
             if action == InstallUpdate {
@@ -528,7 +540,7 @@ fn follow_mouse(
                 continue;
             }
             dress |= matches!(action, Wear(..) | Color(..) | Load(_) | Clear | Random);
-            store.update(|s| crate::studio::edit(s, &all, action, value, random))?;
+            store.update(|s| crate::studio::edit(s, chars, wardrobe, action, value, random))?;
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);
             }
@@ -541,8 +553,8 @@ fn follow_mouse(
         if edited {
             let s = store.settings();
             if scene.character.id != s.selected {
-                let c = all.iter().find(|c| c.id == s.selected).unwrap_or(&all[0]);
-                scene = Scene::new(c, seed, s);
+                let c = chars.iter().find(|c| c.id == s.selected).unwrap_or(&chars[0]);
+                scene = Scene::with_catalog(c, catalog.clone(), seed, s);
                 jump = true;
             } else {
                 scene.apply(s, dress);
@@ -555,6 +567,7 @@ fn follow_mouse(
             }
         }
         if check || install || cmd == tray::UPDATE || news.balloon {
+            let info = updates.info();
             match updates.status() {
                 Status::Ready(_) if install || cmd == tray::UPDATE || news.balloon => {
                     store.flush()?;
@@ -562,7 +575,7 @@ fn follow_mouse(
                 }
                 Status::Manual(_) => update::open_page(),
                 // 点“已是最新”之类的提示不用做什么
-                _ if check && updates.status().menu().1 => updates.check(),
+                _ if check && info.button().1 => updates.check(),
                 _ => {}
             }
         }
@@ -781,7 +794,7 @@ fn follow_mouse(
             None if preparing.is_none() && backoff.ready(now) => {
                 gap = Some(PumpGap::new("重建"));
                 fault.rebuild().and_then(|()| {
-                    preparing = Some(present::prepare(scene.character)?);
+                    preparing = Some(present::prepare(&scene.character)?);
                     Ok(())
                 })
             }

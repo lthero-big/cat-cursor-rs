@@ -17,6 +17,8 @@ pub struct Store {
 }
 
 pub enum Status {
+    /// 尚未发布过内容包（清单 404），不属于失败。
+    NoRelease,
     Current,
     RequiresSoftware(Version),
     Installed(Catalog),
@@ -76,10 +78,22 @@ impl Store {
         self.latest().map(|(_, c)| c)
     }
 
+    /// 下载前先确认内容目录可写，避免目录不可写时反复下载。
+    pub fn check_writable(&self) -> Result<()> {
+        let target = if self.updater.dir.is_dir() {
+            self.updater.dir.as_path()
+        } else {
+            self.updater.config.exe.parent().unwrap()
+        };
+        let probe = target.join(format!(".content-probe-{}", std::process::id()));
+        let created = OpenOptions::new().write(true).create(true).truncate(true).open(&probe).map(drop);
+        files::writable(created.and_then(|()| fs::remove_file(&probe)), target)
+    }
+
     pub fn refresh(&self, http: &dyn Http) -> Result<Status> {
         let u = &self.updater;
         let (signed, m) = match u.fetch_manifest(http, NAME) {
-            Err(Error::Http(404)) => return Ok(Status::Current),
+            Err(Error::Http(404)) => return Ok(Status::NoRelease),
             other => other?,
         };
         let minimum = Self::minimum(&m)?;
@@ -89,6 +103,7 @@ impl Store {
         if minimum > u.config.current {
             return Ok(Status::RequiresSoftware(minimum));
         }
+        self.check_writable()?;
 
         let mut record = Vec::with_capacity(4 + signed.len() + m.size as usize);
         record.extend((signed.len() as u32).to_le_bytes());
