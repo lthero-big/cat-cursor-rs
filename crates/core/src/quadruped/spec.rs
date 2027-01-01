@@ -1,6 +1,17 @@
 /// 颜色，红绿蓝各 0..1。
 pub type Rgb = [f32; 3];
 
+/// 角色的一个可修改毛色部位，由角色数据本身推导，只列出改了看得出变化的项。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorSlot {
+    /// 存档与接口使用的稳定键名（如 `"fur"`、`"fur2"`、`"socks"`、`"muzzle"`、`"inner"`、`"nose"`）。
+    pub key: &'static str,
+    /// 设置界面展示名称（如 `"主毛色"`、`"花纹"`、`"浅色毛"`、`"脚爪"`、`"口鼻"`、`"耳内"`、`"耳朵"`、`"鼻子"`）。
+    pub label: &'static str,
+    /// 角色自带的默认颜色。
+    pub default: Rgb,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Footprint {
     Cat,
@@ -143,4 +154,35 @@ pub enum Tail {
     Long { length: f32, fluff: f32, curl: f32, lift: f32 },
     /// 短圆尾。`white` 为白色绒球。
     Puff { size: f32, white: bool },
+}
+
+impl QuadrupedSpec {
+    /// 列出这个角色改了看得出变化的颜色部位。
+    pub fn color_slots(&self) -> Vec<ColorSlot> {
+        let mut slots = Vec::with_capacity(5);
+        slots.push(ColorSlot { key: "fur", label: "主毛色", default: self.coat.fur });
+        if self.coat.pattern != Pattern::Solid {
+            let label = match self.coat.pattern {
+                Pattern::Tuxedo | Pattern::Urajiro | Pattern::Husky | Pattern::Feather => "浅色毛",
+                Pattern::Tabby | Pattern::Patches | Pattern::Points | Pattern::Spots | Pattern::Mask => "花纹",
+                Pattern::Solid => unreachable!(),
+            };
+            slots.push(ColorSlot { key: "fur2", label, default: self.coat.fur2 });
+        }
+        if let Some(socks) = self.coat.socks {
+            slots.push(ColorSlot { key: "socks", label: "脚爪", default: socks });
+        }
+        if let Some(color) = self.muzzle.as_ref().and_then(|m| m.color) {
+            slots.push(ColorSlot { key: "muzzle", label: "口鼻", default: color });
+        }
+        if let Some(inner) = self.ears.inner {
+            let whole_ear = self.ears.both_marked && matches!(self.coat.pattern, Pattern::Mask | Pattern::Feather);
+            let label = if whole_ear { "耳朵" } else { "耳内" };
+            slots.push(ColorSlot { key: "inner", label, default: inner });
+        }
+        if let Some(nose) = &self.nose {
+            slots.push(ColorSlot { key: "nose", label: "鼻子", default: nose.color });
+        }
+        slots
+    }
 }
