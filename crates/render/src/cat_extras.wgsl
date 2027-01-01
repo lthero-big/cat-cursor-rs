@@ -658,7 +658,7 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
             let ba = q.b.xy - q.a.xy;
             let t = clamp(dot(p - q.a.xy, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
             let r = mix(q.a.w, q.b.w, t); let z = mix(q.a.z, q.b.z, t);
-            if d < nearest && !(u.head_f.w > 0.01 && part == TRIM && d > 0.0 && D < 0.0) { nearest = d; near_i = i; near_t = t; }
+            if d < nearest { nearest = d; near_i = i; near_t = t; }
             if d < 0 {
                 let off = p - mix(q.a.xy, q.b.xy, t);
                 let h = sqrt(max(r * r - dot(off, off), 0.0)) * select(1.0, 0.42, is_leaf);
@@ -693,7 +693,9 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
     }
     let in_fillet = best < -9e3;
     if in_fillet { win = near_i; win_t = near_t; win_d = nearest; }
-    let w = pr[win]; let part = i32(w.info.x);
+    let w = pr[win];
+    var part = i32(w.info.x);
+    if in_fillet && D < 0.0 && u.head_f.w > 0.01 && part == TRIM { part = HEAD; }
     let T = mix(w.info.y, w.info.z, win_t);
     var eff_nrm = nrm;
     if is_belly && in_fillet {

@@ -270,7 +270,7 @@ fn shade(at: vec2f) -> vec4f {
             let ba = q.b.xy - q.a.xy;
             let t = clamp(dot(p - q.a.xy, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
             let r = mix(q.a.w, q.b.w, t); let z = mix(q.a.z, q.b.z, t);
-            if d < nearest && !(u.head_f.w > 0.01 && part == TRIM && d > 0.0 && D < 0.0) { nearest = d; near_i = i; near_t = t; }
+            if d < nearest { nearest = d; near_i = i; near_t = t; }
             if d < 0 {
                 let off = p - mix(q.a.xy, q.b.xy, t); let h = sqrt(max(r * r - dot(off, off), 0.0));
                 if z + h > best { best = z + h; win = i; win_t = t; nrm = vec3f(off, h) / r; }
@@ -289,7 +289,9 @@ fn shade(at: vec2f) -> vec4f {
         if part == PAW { contact = min(contact, ds); }
     }
     if best < -9e3 { win = near_i; win_t = near_t; }
-    let w = pr[win]; let part = i32(w.info.x);
+    let w = pr[win];
+    var part = i32(w.info.x);
+    if best < -9e3 && D < 0.0 && u.head_f.w > 0.01 && part == TRIM { part = HEAD; }
     let T = mix(w.info.y, w.info.z, win_t); let dorsal = dot(nrm, w.up.xyz);
     let F = u.head_f.xyz; let radius = u.head_c.w;
     let hq = (p - u.head_c.xy) / radius; let hh = 1 - dot(hq, hq);
