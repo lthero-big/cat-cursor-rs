@@ -139,7 +139,12 @@ fn a_file_saved_by_notepad_opens() {
 fn a_new_animal_only_needs_a_file() {
     let dir = std::env::temp_dir().join(format!("cat-core-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let tiger = FOX.replace("\"fox\"", "\"tiger\"").replace("tuxedo", "tabby").replace("pointed", "round");
+    let mut tiger: Value = serde_json::from_str(FOX).unwrap();
+    tiger["id"] = json!("tiger");
+    tiger["footprint"] = json!("cat");
+    tiger["coat"]["pattern"] = json!("tabby");
+    tiger["ears"]["shape"] = json!("round");
+    let tiger = tiger.to_string();
     std::fs::write(dir.join("a.json"), &tiger).unwrap();
     std::fs::write(dir.join("b.json"), "{").unwrap();
     std::fs::write(dir.join("c.json"), &tiger).unwrap();
@@ -147,6 +152,7 @@ fn a_new_animal_only_needs_a_file() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(good.len(), 1);
     assert_eq!(good[0].id, "tiger");
+    assert_eq!(good[0].to_json()["footprint"], "cat");
     assert_eq!(bad.len(), 2, "坏文件和重复的 id 都要报告：{bad:?}");
 }
 

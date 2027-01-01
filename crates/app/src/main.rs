@@ -10,6 +10,7 @@ mod perf;
 mod pet_menu;
 mod platform;
 mod playback;
+mod prints;
 mod redraw;
 mod render;
 mod scene;

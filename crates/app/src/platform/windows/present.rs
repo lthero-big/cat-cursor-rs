@@ -216,7 +216,7 @@ impl Picture {
     pub(super) fn put(&self, overlay: &Overlay, to: POINT) -> Result<()> {
         self.put_alpha(overlay, to, 255)
     }
-    fn put_alpha(&self, overlay: &Overlay, to: POINT, alpha: u8) -> Result<()> {
+    pub(super) fn put_alpha(&self, overlay: &Overlay, to: POINT, alpha: u8) -> Result<()> {
         self.put_alpha_hwnd(overlay.hwnd, to, alpha)
     }
     pub(super) fn put_alpha_hwnd(&self, hwnd: windows::Win32::Foundation::HWND, to: POINT, alpha: u8) -> Result<()> {
