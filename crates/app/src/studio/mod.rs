@@ -93,6 +93,7 @@ pub enum Field {
     Keys,
     Speed,
     Toy,
+    Tracks,
     AutoUpdate,
     Version,
     Bat,
@@ -120,6 +121,7 @@ pub enum Action {
     CheckUpdate,
     InstallUpdate,
     ToyPick(usize),
+    TrackPick(cat_settings::Track),
     /// 换装页切换部位。
     Tab(usize),
     Wear(Slot, Option<usize>),
@@ -170,6 +172,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Step(FallWait, d) => s.fall_wait = (s.fall_wait + d as f64 / 2.).clamp(0., 5.),
         Limit(i) => s.chase_limit = LIMITS[i],
         ToyPick(i) => s.toy = Plaything::ALL[i],
+        TrackPick(mode) => s.track = mode,
         _ if matches!(c.look, Look::Picture(_)) => (),
         Slide(OutlineWidth) => s.outline_width = (200. * value).round() / 100.,
         OutlineColorPick(color) if s.outline_width > 0. => {
@@ -461,6 +464,7 @@ mod tests {
             Toggle(Keys),
             Toggle(Nap),
             ToyPick(3),
+            TrackPick(cat_settings::Track::Mud),
             Toggle(Dot),
             Toggle(Hide),
             Step(Speed, 1),
@@ -502,6 +506,7 @@ mod tests {
         );
         assert!(!s.open_settings_on_start && !s.auto_update);
         assert_eq!(s.toy, Plaything::Mouse);
+        assert_eq!(s.track, cat_settings::Track::Mud);
         assert_eq!(s.selected, "marmalade");
         assert_eq!(s.presets.len(), 1);
         let (name, look) = preset(&s.presets[0]).unwrap();
@@ -726,6 +731,14 @@ mod tests {
         for (i, toy) in Plaything::ALL.into_iter().enumerate() {
             press(&mut ui, ToyPick(i));
             assert_eq!((ui.settings.toy, ui.popup), (toy, None));
+        }
+        ui.wheel(2);
+        ui.frame(0.6);
+        for mode in
+            [cat_settings::Track::Mud, cat_settings::Track::Wet, cat_settings::Track::Snow, cat_settings::Track::Off]
+        {
+            press(&mut ui, TrackPick(mode));
+            assert_eq!(ui.settings.track, mode);
         }
         ui.wheel(100);
         for (status, enabled) in [

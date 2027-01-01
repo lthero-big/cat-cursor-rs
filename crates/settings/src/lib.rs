@@ -67,6 +67,17 @@ impl<'de> Deserialize<'de> for Plaything {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Track {
+    Snow,
+    Wet,
+    Mud,
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
 /// “大小”最大能调到多少，100 是角色的标准大小。
 pub const MAX_SIZE: f64 = 150.;
 
@@ -98,6 +109,7 @@ pub struct Settings {
     pub idle_moves: bool,
     pub naps: bool,
     pub toy: Plaything,
+    pub track: Track,
     pub sounds: bool,
     pub sound_volume: f64,
     pub click_sound: bool,
@@ -138,6 +150,7 @@ impl Default for Settings {
             idle_moves: true,
             naps: true,
             toy: Plaything::Yarn,
+            track: Track::Off,
             sounds: true,
             sound_volume: 0.5,
             click_sound: false,

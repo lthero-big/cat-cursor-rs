@@ -18,6 +18,7 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
             (Speed, "跟随速度"),
             (Nap, "离开时打盹"),
             (Toy, "闲置玩具"),
+            (Tracks, "脚印"),
             (Keys, "键盘互动"),
             (Bat, "闲时扒拉光标"),
             (IdleMoves, "闲置小动作"),
@@ -32,7 +33,7 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
 ];
 const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
 pub fn overflow() -> i32 {
-    (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() + 1 - 10).max(0)
+    (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() + 2 - 10).max(0)
 }
 const CHAR_TOP: i32 = 138;
 impl Studio {
@@ -229,8 +230,8 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
         for &(f, label) in fields {
             let y = 172 + row * 46;
             // 玩具卡片占两行，只在完整可见时接受点击。
-            row += if f == Toy { 2 } else { 1 };
-            if f == Toy && y > 563 {
+            row += if matches!(f, Toy | Tracks) { 2 } else { 1 };
+            if matches!(f, Toy | Tracks) && y > 563 {
                 continue;
             }
             if !(150..610).contains(&y) {
@@ -245,8 +246,8 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
                 _ => true,
             };
             let col = if enabled { INK } else { 0xb6aca5 };
-            p.rect(344, y - 22, 592, if f == Toy { 90 } else { 44 }, 10, WHITE);
-            p.text(365, if f == Toy { y + 23 } else { y }, label, 15, col, false);
+            p.rect(344, y - 22, 592, if matches!(f, Toy | Tracks) { 90 } else { 44 }, 10, WHITE);
+            p.text(365, if matches!(f, Toy | Tracks) { y + 23 } else { y }, label, 15, col, false);
             match f {
                 Size | Opacity | OutlineWidth | Volume => {
                     let (v, t) = match f {
@@ -330,6 +331,26 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
                         }
                         p.text(-x - 25, y, label, 14, if on { RED } else { MUTED }, true);
                         p.hit(x, y - 14, 51, 28, Limit(i))
+                    }
+                }
+                Tracks => {
+                    use cat_settings::Track::*;
+                    for (i, (mode, name)) in
+                        [(Off, "关闭"), (Snow, "雪地"), (Wet, "湿"), (Mud, "泥")].into_iter().enumerate()
+                    {
+                        let x = 454 + 78 * i as i32;
+                        let on = s.track == mode;
+                        p.panel(x, y - 16, 72, 78, on);
+                        if mode == Off {
+                            p.none(x + 36, y + 11, 14)
+                        } else {
+                            p.track(mode, x + 36, y + 11)
+                        }
+                        p.text(-x - 36, y + 45, name, 13, if on { RED } else { INK }, on);
+                        if on {
+                            p.check(x + 63, y - 7)
+                        }
+                        p.hit(x, y - 16, 72, 78, TrackPick(mode));
                     }
                 }
                 Toy => {

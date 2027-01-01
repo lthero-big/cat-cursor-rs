@@ -216,7 +216,7 @@ impl Picture {
     pub(super) fn put(&self, overlay: &Overlay, to: POINT) -> Result<()> {
         self.put_alpha(overlay, to, 255)
     }
-    fn put_alpha(&self, overlay: &Overlay, to: POINT, alpha: u8) -> Result<()> {
+    pub(super) fn put_alpha(&self, overlay: &Overlay, to: POINT, alpha: u8) -> Result<()> {
         let size = SIZE { cx: self.size.0 as i32, cy: self.size.1 as i32 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
