@@ -1,0 +1,86 @@
+# DeskPaw
+
+[中文](README.md) | English
+
+A lightweight desktop pet written in Rust and `wgpu`. By default it runs alongside your mouse cursor, and you can also place it anywhere on your desktop to lounge, dress up, eat dried fish, and chase a yarn ball. Targets Windows 10/11 first, with a platform-agnostic core and renderer structured for future macOS support.
+
+> The official website and first Windows v1.0 release are in final preparation. Website and download links will be published together with v1.0.
+
+![DeskPaw live rendering preview: built-in animals, mix-and-match outfits, and idle animations](docs/assets/deskpaw-preview.gif)
+
+## Key Features
+
+- **Live Procedural Rig & Smooth Blending**: Quadruped pets are rendered live with `wgpu` and spring-blended animations—no hard cuts between running, turning, rolling, stretching, and idle moves—with tight bounding-box scissor culling to keep everyday overhead low.
+- **20 Built-In Animals + Custom PNG Pets**: Includes 20 built-in cats, dogs, fox, bunny, bear, and hamster with category filtering, plus local PNG image import for custom picture pets.
+- **46 Mix-and-Match Garments + Custom Coat & Outline Colors**: 46 individual outfit pieces across 7 slots (`head`, `eyes`, `ears`, `neck`, `body`, `back`, `feet`) and 6 built-in theme sets (Maid, Wizard, Pirate, Musketeer, Knight, Merchant). Supports visual click-to-wear cards, named saved presets, random outfits, per-slot coat recoloring, outline width/color customization, and direct numeric/hex input.
+- **Cursor-Follower & Desktop-Pet Modes**: Chases your cursor by default (paw taps on click, rolls on scroll, purrs or gets dizzy when shaken). Uncheck "Follow Cursor" to drag and park your pet anywhere on screen, with a custom-drawn right-click pet menu.
+- **Lightweight Play & Footprints**: Feed dried fish, toss and fling a physics yarn ball, choose from 4 idle toys (yarn, mouse, feather, fish), individually toggle 6 idle moves (sway, wiggle pounce, rhythm nod, happy hop, spot spin, cozy loaf), and leave species-matched snow, wet, or mud footprints with configurable duration.
+- **Optional Privacy-First Keyboard Interaction**: Off by default—no keyboard listener is registered while disabled. When turned on, keystrokes map only to ~15 rough physical zones to animate the mini keyboard; the actual key is discarded immediately and never stored, logged, or uploaded.
+- **Independent Content-Pack Updates**: Alongside app auto-updates, DeskPaw supports Ed25519-signed content packs so new animals and outfits built on existing rigs can update without reinstalling the whole app. Network requests happen strictly when checking for or downloading updates, with zero telemetry, and auto-update can be turned off in settings.
+
+## Usage
+
+### Quick Controls
+
+- **Launch & Settings**: Double-click `deskpaw.exe` to start; the settings window opens automatically (can be disabled via "Open settings on start"). Double-clicking while running brings up Settings instead of starting a second instance. You can also double-click or right-click the tray paw icon.
+- **Global Hotkey**: Press `Ctrl+Alt+Shift+C` or use the tray menu to toggle the pet on/off.
+- **Desktop Pet Mode**: Uncheck "Follow Cursor" in the tray menu, then drag your pet anywhere on screen (position persists across restarts). Right-click the pet for the quick menu: Feed, Toss/Stow Yarn Ball, Random Outfit, Follow Cursor, or Settings.
+- **Feeding & Yarn Ball**: "Feed" drops dried fish—move your cursor near it (or wait in desktop mode) and the pet walks over to eat. Tossing a yarn ball makes the pet chase, pounce, and swat it; you can also grab and fling the ball yourself.
+- **Outfits & Coat Colors**: Click any garment thumbnail to put it on and click again to take it off; save named presets to reuse across characters. "Random Outfit" keeps your custom coat colors intact; "Take Off All" restores the character's default look. Picture pets do not support rig outfits or coat recoloring.
+- **Wake-Up Recovery**: After waking from a nap or dizzy fall, the pet lingers nearby briefly before running back to your cursor; wait durations and chase speed are configurable in Settings.
+
+### Command-Line Options
+
+```text
+deskpaw.exe [--display wgpu|layered] [--follow 24] [--follow-drag 40]
+deskpaw.exe --background   Start without opening the Settings window (combinable with options above)
+deskpaw.exe --quit         Exit the running instance
+deskpaw.exe --restore      Exit and force-restore the system arrow cursor
+```
+
+- `--display wgpu` (default) renders directly via DirectComposition; `--display layered` uses offscreen layered-window blitting for compatibility.
+- Default follow rate is `24` (scaled by `40/24` while dragging).
+- Settings are stored in `%LOCALAPPDATA%\DeskPaw` (automatically migrating from `%LOCALAPPDATA%\CatCursorRs` if present); startup/error logs are written to `%TEMP%\deskpaw.log`.
+
+## Privacy, Attribution & License
+
+- **Privacy**: Connects only to check for and download signed software/content updates; uploads no user data. Keyboard interaction is off by default and discards exact keys immediately.
+- **Upstream Attribution**: Originally referenced and ported from [brocketdesign/cat-cursor](https://github.com/brocketdesign/cat-cursor) (baseline v1.4, commit `f4417f81`). Upstream declares no license; ported portions are excluded from this repository's license. See [NOTICE.md](NOTICE.md) and [docs/porting.md](docs/porting.md).
+- **Audio**: `crates/audio/sounds/` contains no upstream audio. Animal sounds are edited from verified CC0 / public domain recordings and interaction sounds are synthesized; see [crates/audio/sounds/README.md](crates/audio/sounds/README.md).
+- **License**: Original code written for DeskPaw is licensed under [MITNC-1.1](LICENSE) (MIT + No Capture; source-available, not an OSI open-source license).
+
+---
+
+## Architecture & Development
+
+| Directory | Contents |
+|---|---|
+| `crates/core` | Platform-independent core: acts, rig, follower, characters, and wardrobe (testable on Linux) |
+| `crates/render` | `wgpu` renderer for textures/PNGs, sharing rig uniform & extras-pipeline logic between desktop and web |
+| `crates/effects` | Vector effects, food, yarn ball, idle toys, and mini-keyboard rendering |
+| `crates/audio` | Audio loading, synthesis, and playback |
+| `crates/settings` | Local settings and custom character storage |
+| `crates/app` | Entrypoint and OS layer: transparent window, cursor replacement, input, tray, settings studio |
+| `crates/update` | Signed app auto-update & content-pack updater (check, download, verify, swap, rollback) |
+| `site` | Landing page and WebAssembly entrypoint (`site/wasm`), publishing alongside v1.0 |
+
+### Build & Test Commands
+
+```sh
+cargo test --workspace --locked                         # Render tests require a GPU or mesa-vulkan-drivers on Linux
+cargo run -p cat-render --bin sheet -- sheet.png        # Render an overview sheet of all characters × all acts
+cargo run -p cat-render --bin outfits                   # Render single-garment and mix-and-match overview sheets
+npm --prefix site ci && npm --prefix site run build     # Build the landing page & WebAssembly (requires wasm32-unknown-unknown + wasm-bindgen)
+```
+
+- Offscreen Settings window screenshots (on Linux with Noto Sans CJK installed): `STUDIO_SHOTS=./studio cargo test --locked -p cat-cursor studio::tests::screenshots`
+- Real Windows desktop end-to-end test (moves the real cursor, ignored by default): `cargo test -p cat-cursor --test desktop -- --ignored --exact works_on_a_real_desktop`
+
+### Developer Docs
+
+- [Adding a New Character](docs/add-character.md)
+- [Adding a New Garment](docs/add-outfit.md)
+- [Content Packs: Packaging & Verification](docs/content.md)
+- [Auto-Update Integration, Packaging & Testing](docs/update.md)
+- [Upstream Relationship & Differences](docs/porting.md)
+- [Performance Measurement & Regression Checks](docs/performance.md)

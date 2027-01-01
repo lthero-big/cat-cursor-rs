@@ -114,6 +114,7 @@ async function generateCatalogCounts() {
   const counts = {
     characters: Number(raw.character_count),
     outfits: Number(raw.outfit_count),
+    sets: Number(raw.set_count ?? 0),
     idleMoves: Number(raw.idle_move_count),
     acts: Number(raw.act_count),
   };
@@ -124,7 +125,7 @@ async function generateCatalogCounts() {
   ].join('\n');
   fs.writeFileSync(path.join(PKG_DIR, 'catalog-counts.ts'), outTs, 'utf8');
   console.log(
-    `      Catalog counts from cat-core: ${counts.characters} characters, ${counts.outfits} outfits, ${counts.idleMoves} idle moves, ${counts.acts} acts`,
+    `      Catalog counts from cat-core: ${counts.characters} characters, ${counts.outfits} outfits, ${counts.sets} sets, ${counts.idleMoves} idle moves, ${counts.acts} acts`,
   );
   return counts;
 }
@@ -134,6 +135,7 @@ function renderIndexHtml(counts) {
   return html
     .replaceAll('__DESKPAW_CHARACTER_COUNT__', String(counts.characters))
     .replaceAll('__DESKPAW_OUTFIT_COUNT__', String(counts.outfits))
+    .replaceAll('__DESKPAW_SET_COUNT__', String(counts.sets))
     .replaceAll('__DESKPAW_IDLE_MOVE_COUNT__', String(counts.idleMoves))
     .replaceAll('__DESKPAW_ACT_COUNT__', String(counts.acts));
 }
