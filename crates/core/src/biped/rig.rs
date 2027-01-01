@@ -1,4 +1,7 @@
-use super::{dress::Dressed, ArmStyle, BipedPose, BipedSpec, BipedTail, FootStyle};
+use super::{
+    dress::{CloakHull, Dressed},
+    ArmStyle, BipedPose, BipedSpec, BipedTail, FootStyle,
+};
 use crate::{
     math::*,
     quadruped::{EarShape, Eyes, Prim, Rgb, RigFrame, Uniforms, MAX_PRIMS},
@@ -255,20 +258,23 @@ impl Rig<'_> {
         }
     }
 
-    fn arms(&mut self, style: ArmStyle, wearing_cloak: bool) {
+    fn arms(&mut self, style: ArmStyle, cloak: Option<&CloakHull>) {
         let p = self.pose;
-        let sh_l = p.chest + v3(-1.0, 15.8, 1.0);
-        let sh_r = p.chest + v3(-1.0, -15.8, 1.0);
-        for (side_sign, sh, mut mid, mut tip) in
+        let sh_y = if cloak.is_some() { 12.6 } else { 15.8 };
+        let sh_l = p.chest + v3(-1.0, sh_y, 1.0);
+        let sh_r = p.chest + v3(-1.0, -sh_y, 1.0);
+        for (side_sign, mut sh, mut mid, mut tip) in
             [(1.0f32, sh_l, p.wing_l_mid, p.wing_l_tip), (-1.0, sh_r, p.wing_r_mid, p.wing_r_tip)]
         {
-            // 穿大披风/巫师斗篷时双翅略微贴身收进斗篷内，避免翅肘白毛从披风侧面穿出
-            let cloak_r = if wearing_cloak {
-                mid.y -= side_sign * 4.2;
-                tip.y -= side_sign * 3.0;
-                0.86
+            // 穿大披风/巫师斗篷时：
+            // - 仅当翅膀明显伸到胸前（拖动、打字、伸翅拍打等）时允许外段从披风前开口自然伸出；
+            // - 走、跑、坐、睡、伸懒腰、拖起、进食、晕倒、打滚等侧向/后向挥翅动作统一平滑收拢在披风包络内，绝不顶穿。
+            let (front_reach, tuck_k, cloak_r) = if cloak.is_some() {
+                let reach = smooth((tip.x - (p.chest.x + 7.0)) / 9.0);
+                let tuck = 1.0 - reach;
+                (reach, tuck, 1.0 - 0.28 * tuck)
             } else {
-                1.0
+                (0.0, 0.0, 1.0)
             };
             match style {
                 ArmStyle::Wing { span: _, width } => {
@@ -277,6 +283,19 @@ impl Rig<'_> {
                     let r0 = (7.6 + 0.8 * pillow) * width * cloak_r;
                     let r1 = (8.4 + 1.1 * pillow) * width * cloak_r;
                     let r2 = (5.2 + 1.0 * pillow) * width * cloak_r;
+                    if let Some(hull) = cloak {
+                        sh = hull.clamp_inside(sh, r0, 1.8);
+                        if tuck_k > 1e-4 {
+                            let mid_in = hull.clamp_inside(mid, r1, 2.6);
+                            let tip_in = hull.clamp_inside(tip, r2, 2.6);
+                            mid = V3::mix(mid, mid_in, tuck_k);
+                            tip = V3::mix(tip, tip_in, tuck_k);
+                        }
+                        if front_reach > 1e-4 {
+                            // 从前开口伸出时略微内收翅肘，防止上段蹭穿披风侧边
+                            mid.y *= 1.0 - 0.16 * front_reach;
+                        }
+                    }
                     let e0 = Extra { t0: 0.0, t1: 0.5, side: side_sign, ..UP };
                     let e1 = Extra { t0: 0.5, t1: 1.0, side: side_sign, ..UP };
                     // 上段翅根用 Foreleg、外段翅尖用 Forelow，与毛衣/条纹衫袖子分段严格对应（无断截）；
@@ -285,10 +304,20 @@ impl Rig<'_> {
                     self.add((mid, r1), (tip, r2), Part::Forelow, 3.6, e1);
                 }
                 ArmStyle::Arm { length: _, thickness } => {
+                    let r0 = 6.4 * thickness * cloak_r;
+                    let r1 = 5.6 * thickness * cloak_r;
+                    let r2 = 5.2 * thickness * cloak_r;
+                    if let Some(hull) = cloak {
+                        sh = hull.clamp_inside(sh, r0, 1.8);
+                        if tuck_k > 1e-4 {
+                            mid = V3::mix(mid, hull.clamp_inside(mid, r1, 2.4), tuck_k);
+                            tip = V3::mix(tip, hull.clamp_inside(tip, r2, 2.4), tuck_k);
+                        }
+                    }
                     let e0 = Extra { t0: 0.0, t1: 0.5, side: side_sign, ..UP };
                     let e1 = Extra { t0: 0.5, t1: 1.0, side: side_sign, ..UP };
-                    self.add((sh, 6.4 * thickness), (mid, 5.6 * thickness), Part::Foreleg, 4.5, e0);
-                    self.add((mid, 5.6 * thickness), (tip, 5.2 * thickness), Part::Forelow, 3.0, e1);
+                    self.add((sh, r0), (mid, r1), Part::Foreleg, 4.5, e0);
+                    self.add((mid, r1), (tip, r2), Part::Forelow, 3.0, e1);
                 }
             }
         }
@@ -546,8 +575,11 @@ pub(super) fn build(
         }
     }
 
-    // 7. 翅膀/手臂
-    r.arms(spec.arms, worn.has_cloak());
+    // 7. 翅膀/手臂（穿披风时共用同一份精确圆台包络，避免走/跑/伸懒腰/拖起等动作顶穿披风）
+    let cloak_hull = worn.cloak_params().map(|(top, bot, radii, aspect, sway)| {
+        r.compute_cloak_hull(top, bot, radii, aspect, sway, spec, pelvis_r, chest_r, time)
+    });
+    r.arms(spec.arms, cloak_hull.as_ref());
 
     // 8. 换装
     let dressed_out = r.dress(worn, spec, pelvis_r, chest_r, time);

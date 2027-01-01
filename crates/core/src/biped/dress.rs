@@ -19,6 +19,91 @@ pub(super) struct DressedOut {
     pub drapes: [Drape; 2],
 }
 
+/// 披风在身体局部坐标系中的精确圆台包络，供 `build_drape` 渲染与 `arms` 翅膀内收共用，保证零穿帮。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CloakHull {
+    pub top_w: V3,
+    pub bot_w: V3,
+    pub fwd_local: V3,
+    pub left_local: V3,
+    pub n_local: V3,
+    pub r_top: f32,
+    pub r_bot: f32,
+    pub aspect: f32,
+}
+
+fn dot3(a: V3, b: V3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+impl CloakHull {
+    /// 将位于披风侧方/后方的翅膀关节点平滑约束到披风椭圆形圆台内表面以内（留出 `margin` 安全余量）。
+    pub(super) fn clamp_inside(&self, q: V3, rq: f32, margin: f32) -> V3 {
+        let axis = self.bot_w - self.top_w;
+        let h = dot3(axis, self.n_local);
+        if h.abs() < 1.0 {
+            return q;
+        }
+        let v_raw = dot3(q - self.top_w, self.n_local) / h;
+        // 保持在顶盖下方至少 (rq + 2.0) 且不超出下摆，杜绝翅肘或翅尖从领口上方或下摆边缘顶穿
+        let v_min = ((rq + 2.2) / h.abs()).clamp(0.14, 0.45);
+        let v = v_raw.clamp(v_min, 0.88);
+        let center = self.top_w + axis * v;
+        let r_avail = (self.r_top + (self.r_bot - self.r_top) * v - rq - margin).max(2.0);
+        let rel = q - center;
+        let mut df = dot3(rel, self.fwd_local);
+        let mut dl = dot3(rel, self.left_local);
+        let rx = r_avail * self.aspect;
+        let ry = r_avail;
+        let e2 = (df / rx) * (df / rx) + (dl / ry) * (dl / ry);
+        if e2 > 1.0 {
+            let inv = 1.0 / e2.sqrt();
+            df *= inv;
+            dl *= inv;
+        }
+        center + self.fwd_local * df + self.left_local * dl
+    }
+}
+
+/// 两足圆脸颊雪球头的精确有符号距离（与 `biped/rig.rs` 中两颗头胶囊 + `smin` 完全一致，单位为 `hs`）。
+fn sd_capsule(p: V3, a: V3, b: V3, ra: f32, rb: f32) -> f32 {
+    let ba = b - a;
+    let l2 = dot3(ba, ba);
+    let t = if l2 > 1e-6 { (dot3(p - a, ba) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    let c = a + ba * t;
+    let r = ra + (rb - ra) * t;
+    (p - c).length() - r
+}
+
+fn smin_f32(a: f32, b: f32, k: f32) -> f32 {
+    if k < 0.01 {
+        return a.min(b);
+    }
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
+}
+
+fn biped_head_sdf(q: V3, cheek: f32) -> f32 {
+    let d_cheek = sd_capsule(q, v3(-0.5, cheek, -2.0), v3(-0.5, -cheek, -2.0), 15.8, 15.8);
+    let d_crown = sd_capsule(q, v3(-1.5, 0.0, 1.5), v3(1.0, 0.0, -1.5), 16.5, 16.0);
+    smin_f32(d_cheek, d_crown, 5.5)
+}
+
+/// 沿头部局部射线 `origin + dir * t` 二分求取与雪球头外表面保持 `clearance` 净距的精确坐标（单位为 `hs`）。
+fn biped_head_surface(origin: V3, dir: V3, cheek: f32, clearance: f32) -> V3 {
+    let d = dir.unit();
+    let (mut lo, mut hi) = (8.0f32, 28.0f32);
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi);
+        if biped_head_sdf(origin + d * mid, cheek) < clearance {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    origin + d * (0.5 * (lo + hi))
+}
+
 /// 身上的服装和选定的颜色，按部位顺序排列。
 #[derive(Clone, Debug, Default)]
 pub(super) struct Dressed(pub(super) Vec<(Slot, Vec<Shape>, [Rgb; 2], bool)>);
@@ -33,13 +118,18 @@ impl Dressed {
     pub fn hides_ears(&self) -> bool {
         self.0.iter().any(|(_, _, _, hides)| *hides)
     }
-    pub fn has_cloak(&self) -> bool {
-        self.0.iter().any(|(slot, shapes, _, _)| {
-            *slot == Slot::Back
-                && shapes
-                    .iter()
-                    .any(|s| matches!(s, Shape::Drape { anchor: DrapeAnchor::Cloak, .. }))
-        })
+    pub fn cloak_params(&self) -> Option<([f32; 3], [f32; 3], [f32; 2], f32, f32)> {
+        for (slot, shapes, _, _) in &self.0 {
+            if *slot != Slot::Back {
+                continue;
+            }
+            for s in shapes {
+                if let Shape::Drape { anchor: DrapeAnchor::Cloak, top, bot, radii, aspect, sway, .. } = *s {
+                    return Some((top, bot, radii, aspect, sway));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -96,9 +186,15 @@ impl Rig<'_> {
                     .any(|s| matches!(s, Shape::Ring { .. } | Shape::Capsule { mirror: true, .. }));
             let is_apron = *slot == Slot::Back
                 && shapes.iter().any(|s| matches!(s, Shape::Coat { mode: CoatMode::Apron, .. }));
-            for m in self.mounts(*slot, *hides_ears, is_glasses, is_apron, spec, pelvis_r, chest_r) {
-                for s in shapes {
-                    self.shape(&m, s, colors, *slot == Slot::Back, time);
+            if *slot == Slot::Eyes && !is_glasses {
+                // 海盗眼罩：贴合两足宽眼距雪球头，精确覆盖右眼（睁眼/闭眼/开心/晕倒全遮挡），
+                // 并沿头表面生成绕过额头、双侧与脑后的连续绑带（12 个图元，远低于 Slot::Eyes 预算 17）。
+                self.dress_eyepatch(spec, colors);
+            } else {
+                for m in self.mounts(*slot, *hides_ears, is_apron, spec, pelvis_r, chest_r) {
+                    for s in shapes {
+                        self.shape(&m, s, colors, *slot == Slot::Back, time);
+                    }
                 }
             }
             let has_cuff =
@@ -238,6 +334,120 @@ impl Rig<'_> {
         out
     }
 
+    /// 计算两足披风的精确圆台包络：领口后高前低自然斜扣在颈肩处，
+    /// 背面严格高于臀背与胸肩最高点（跑、坐、睡、拖起、进食、伸懒腰、打滚均不露白身），
+    /// 前襟自然落于下巴与扁嘴下方；同时保持世界倾角 < 21°，八个朝向顶盖始终完整绘制。
+    pub(super) fn compute_cloak_hull(
+        &self,
+        top: [f32; 3],
+        bot: [f32; 3],
+        radii: [f32; 2],
+        aspect: f32,
+        sway: f32,
+        spec: &BipedSpec,
+        pelvis_r: f32,
+        chest_r: f32,
+        time: f32,
+    ) -> CloakHull {
+        let pose = self.pose;
+        let chub = spec.chub;
+        let sway_y = sin(time * 2.4) * sway;
+        // 领口平面在身体局部坐标系中略微前倾（后高前低），并与 body_pitch 叠加后不超过 0.36 rad（20.6° < 25° 俯角）
+        let tilt = 0.22_f32.min((0.36 - pose.body_pitch).max(0.06));
+        let (st, ct) = (sin(tilt), cos(tilt));
+        let fwd_local = v3(ct, 0.0, -st);
+        let left_local = v3(0.0, 1.0, 0.0);
+        let n_local = v3(st, 0.0, ct);
+
+        let neck_base = V3::mix(pose.pelvis, pose.chest, 0.44);
+        let top_x = neck_base.x + 0.6;
+        let top_y = neck_base.y + top[1] * chub;
+        let d_pelvis = dot3(pose.pelvis, n_local) + pelvis_r + 2.8;
+        let d_chest = dot3(pose.chest, n_local) + chest_r - 1.4;
+        let d_req = d_pelvis.max(d_chest);
+        let top_z = (d_req - top_x * n_local.x) / n_local.z.max(0.5);
+        let top_w = v3(top_x, top_y, top_z);
+
+        let tuck_k = 1.0 - 0.35 * pose.tuck;
+        let mut bot_w = v3(
+            pose.pelvis.x - 6.0 + bot[0] * 0.36 * chub * tuck_k,
+            pose.pelvis.y + bot[1] * chub + sway_y,
+            pose.pelvis.z + bot[2] * 0.86 * chub * tuck_k,
+        );
+        if !self.rolling {
+            bot_w.z = bot_w.z.max(6.0);
+        }
+        if top_w.z - bot_w.z < 12.0 {
+            bot_w.z = top_w.z - 12.0;
+        }
+        // 睡姿转头埋嘴时沿 wing_pillow 弹簧平滑微扩领口侧径，确保藏入披风内的嘴尖绝不从侧边漏出橙点
+        let sleep_pad = 3.0 * pose.wing_pillow.abs();
+        let r_top = (radii[0] * 1.18 * chub).max(chest_r * 1.15).max(pelvis_r * 0.92) + sleep_pad;
+        let r_bot = (radii[1] * 1.24 * chub).max(pelvis_r * 1.44);
+        let eff_aspect = (aspect * 0.85).clamp(1.14, 1.26);
+        CloakHull { top_w, bot_w, fwd_local, left_local, n_local, r_top, r_bot, aspect: eff_aspect }
+    }
+
+    /// 海盗眼罩：在两足头部局部坐标里直接按精确眼心与头表面 SDF 生成眼罩本体与绕脑后完整连续绑带。
+    fn dress_eyepatch(&mut self, spec: &BipedSpec, colors: &[Rgb; 2]) {
+        let cheek = 4.6 * spec.head_width;
+        let l_unit = spec.eye_sep.clamp(0.35, 0.65);
+        let u_unit = 0.03;
+        let f_unit = (1.0 - l_unit * l_unit - u_unit * u_unit).max(0.05).sqrt();
+        let (ec_s, ec_c) = (sin(EYE_PITCH_COMP), cos(EYE_PITCH_COMP));
+        // 眼球投影基 [e_f, e_l, e_u]（在头局部 [f, l, u] 下的单位正交基）
+        let e_f = v3(ec_c, 0.0, ec_s);
+        let e_l = v3(0.0, 1.0, 0.0);
+        let e_u = v3(-ec_s, 0.0, ec_c);
+        let eye_dir = (e_f * f_unit - e_l * l_unit + e_u * u_unit).unit();
+        let tan_u = (e_u - eye_dir * dot3(e_u, eye_dir)).unit();
+        let tan_l = V3::cross(tan_u, eye_dir).unit();
+        let eye_origin = v3(-2.6, 0.0, 0.6);
+
+        let (head, f, l, u, hs) = (self.pose.head, self.f, self.l, self.u, self.hs);
+        let to_world = |q: V3| head + (f * q.x + l * q.y + u * q.z) * hs;
+        let eye_surf = |dir: V3, clearance: f32| to_world(biped_head_surface(eye_origin, dir, cheek, clearance));
+
+        // 1. 眼罩主体（2 颗胶囊组成圆润微尖的经典海盗眼罩）：贴合头表面微微内嵌，
+        //    既完全覆盖右眼睁眼/闭眼/开心/晕倒弧线，又避免在对侧正侧/背面显得厚重凸出
+        let patch_e = Extra { color: colors[0], ..UP };
+        let r_scale = spec.head * (spec.eyes.size / 0.80).clamp(0.92, 1.15);
+        let p_in = eye_surf((eye_dir + tan_l * 0.14 + tan_u * 0.04).unit(), -0.85);
+        let p_out = eye_surf((eye_dir - tan_l * 0.16 + tan_u * 0.03).unit(), -0.85);
+        self.add_with((p_in, 4.75 * r_scale), (p_out, 4.70 * r_scale), Part::Cloth, 0.0, patch_e, true);
+        let p_top = eye_surf((eye_dir + tan_u * 0.06).unit(), -0.75);
+        let p_bot = eye_surf((eye_dir - tan_u * 0.16).unit(), -0.75);
+        self.add_with((p_top, 4.75 * r_scale), (p_bot, 3.65 * r_scale), Part::Cloth, 0.0, patch_e, true);
+
+        // 2. 连续皮质绑带（10 段首尾严格相连的胶囊）：从眼罩外侧绕右侧、脑后、左侧再斜跨额头回到眼罩内上缘
+        let strap_e = Extra { color: colors[1], ..UP };
+        let strap_r = 1.32 * spec.head;
+        let head_surf_deg = |az_deg: f32, el_deg: f32| {
+            let az = az_deg.to_radians();
+            let el = el_deg.to_radians();
+            let dir = v3(cos(el) * cos(az), cos(el) * sin(az), sin(el));
+            to_world(biped_head_surface(v3(0.0, 0.0, 0.0), dir, cheek, 0.72))
+        };
+        let p_start = eye_surf((eye_dir - tan_l * 0.22 + tan_u * 0.05).unit(), 0.45);
+        let p_end = eye_surf((eye_dir + tan_l * 0.16 + tan_u * 0.16).unit(), 0.45);
+        let pts = [
+            p_start,
+            head_surf_deg(-66.0, 21.0),
+            head_surf_deg(-98.0, 22.0),
+            head_surf_deg(-136.0, 23.0),
+            head_surf_deg(180.0, 24.0),
+            head_surf_deg(136.0, 24.0),
+            head_surf_deg(96.0, 26.0),
+            head_surf_deg(56.0, 35.0),
+            head_surf_deg(22.0, 39.0),
+            head_surf_deg(-8.0, 32.0),
+            p_end,
+        ];
+        for pair in pts.windows(2) {
+            self.add_with((pair[0], strap_r), (pair[1], strap_r), Part::Trim, 0.0, strap_e, true);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_drape(
         &self,
@@ -264,7 +474,7 @@ impl Rig<'_> {
         let pose = self.pose;
         let chub = spec.chub;
         let sway_y = sin(time * 2.4) * sway;
-        let (top_w, mut bot_w, r_top, r_bot, eff_aspect) = match anchor {
+        let (top_w, mut bot_w, r_top, r_bot, eff_aspect, fwd_local, left_local) = match anchor {
             DrapeAnchor::Skirt => {
                 // 两足圆梨形胖肚子（pelvis_r ~ 24.9）：裙腰贴合胸腹交界、裙摆外张包住圆肚且高于橙色鸭脚；
                 // 后开前半围裙（open < -0.01）半径略大于连衣裙摆，保证叠穿在衣服外面不穿模。
@@ -284,29 +494,24 @@ impl Rig<'_> {
                 let r_top = (radii[0] * boost * chub).max(chest_r * if is_apron { 1.10 } else { 1.04 });
                 let r_bot = (radii[1] * (if is_apron { 1.28 } else { 1.14 }) * chub)
                     .max(pelvis_r * if is_apron { 1.12 } else { 1.06 });
-                (top_w, bot_w, r_top, r_bot, (aspect * 0.82).clamp(1.0, 1.18))
+                (
+                    top_w,
+                    bot_w,
+                    r_top,
+                    r_bot,
+                    (aspect * 0.82).clamp(1.0, 1.18),
+                    v3(1.0, 0.0, 0.0),
+                    v3(0.0, 1.0, 0.0),
+                )
             }
             DrapeAnchor::Cloak => {
-                // 披风领口扣在胸颈交界处（低于下巴与扁嘴），下摆充分外张包住圆润胖背与双翅，背面与侧面不穿出白毛。
-                let neck_collar = V3::mix(pose.chest, pose.head, 0.42);
-                let tuck_k = 1.0 - 0.35 * pose.tuck;
-                let top_w = v3(
-                    neck_collar.x - 3.6 + top[0] * 0.32 * chub,
-                    neck_collar.y + top[1] * chub,
-                    neck_collar.z + 2.4,
-                );
-                let bot_w = v3(
-                    pose.pelvis.x - 6.2 + bot[0] * 0.38 * chub * tuck_k,
-                    pose.pelvis.y + bot[1] * chub + sway_y,
-                    pose.pelvis.z + bot[2] * 0.85 * chub * tuck_k,
-                );
-                let r_top = (radii[0] * 1.24 * chub).max(chest_r * 1.18);
-                let r_bot = (radii[1] * 1.22 * chub).max(pelvis_r * 1.40);
-                (top_w, bot_w, r_top, r_bot, (aspect * 0.86).clamp(1.12, 1.26))
+                let hull = self.compute_cloak_hull(top, bot, radii, aspect, sway, spec, pelvis_r, chest_r, time);
+                (hull.top_w, hull.bot_w, hull.r_top, hull.r_bot, hull.aspect, hull.fwd_local, hull.left_local)
             }
         };
         if !self.rolling {
-            bot_w.z = bot_w.z.max(9.5);
+            let floor_z = if matches!(anchor, DrapeAnchor::Cloak) { 6.0 } else { 9.5 };
+            bot_w.z = bot_w.z.max(floor_z);
         }
         if top_w.z - bot_w.z < 10.0 {
             bot_w.z = top_w.z - 10.0;
@@ -315,8 +520,8 @@ impl Rig<'_> {
         let bp = self.project_pt(bot_w, true);
         let gt = self.project_ground(top_w, true);
         let gb = self.project_ground(bot_w, true);
-        let fwd = self.view_dir(v3(1.0, 0.0, 0.0), true);
-        let left = self.view_dir(v3(0.0, 1.0, 0.0), true);
+        let fwd = self.view_dir(fwd_local, true);
+        let left = self.view_dir(left_local, true);
         Drape {
             top: tp.with(r_top),
             bot: bp.with(r_bot),
@@ -333,7 +538,6 @@ impl Rig<'_> {
         &self,
         slot: Slot,
         hides_ears: bool,
-        is_glasses: bool,
         is_apron: bool,
         spec: &BipedSpec,
         pelvis_r: f32,
@@ -370,30 +574,6 @@ impl Rig<'_> {
                     axes: [self.f, self.l, self.u],
                     scale: self.hs * 0.96,
                     thick: spec.head * 0.98,
-                    ring: self.hs * 0.96,
-                    from_left: true,
-                    lens_l_shift: 0.0,
-                    temple_l_back: 0.0,
-                    f_wrap: 0.0,
-                    occlude_back: false,
-                    apply_waddle: true,
-                }]
-            }
-            Slot::Eyes if !is_glasses => {
-                // 海盗眼罩等非眼镜单侧眼饰：贴合圆脸颊并让斜绑带紧贴额头与头侧绕过，不悬空也不过度抬高
-                let hw = (spec.head_width - 1.0).max(0.0);
-                let l_unit = spec.eye_sep.clamp(0.35, 0.65);
-                let u_unit = 0.03;
-                let f_unit = (1.0 - l_unit * l_unit - u_unit * u_unit).max(0.05).sqrt();
-                let (ec_s, ec_c) = (sin(EYE_PITCH_COMP), cos(EYE_PITCH_COMP));
-                let eye_u = 0.6 + EYE_SPHERE_R * (f_unit * ec_s + u_unit * ec_c);
-                let origin = pose.head + self.f * (-0.8 * self.hs) + self.u * ((eye_u - 4.6) * self.hs);
-                vec![Mount {
-                    origin,
-                    center: origin,
-                    axes: [self.f, self.l * (1.04 + 0.45 * hw), self.u],
-                    scale: self.hs * 0.96,
-                    thick: spec.head * 1.02,
                     ring: self.hs * 0.96,
                     from_left: true,
                     lens_l_shift: 0.0,
