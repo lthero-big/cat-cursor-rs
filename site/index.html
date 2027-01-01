@@ -81,14 +81,16 @@
               <span class="title-line" id="hero-line-3">住进桌面</span>
             </h1>
 
-            <!-- Live WebGL stage character tracks this anchor; static fallback image lives inside -->
+            <!-- Live WebGL stage character tracks this anchor; static still paints immediately before engine boots -->
             <div class="stage-anchor hero-anchor" id="hero-stage-anchor" aria-hidden="true">
               <img
-                class="fallback-pet"
+                class="hero-still-pet"
                 id="hero-fallback-img"
+                src="./fallbacks/marmalade.png"
                 alt="橘猫桌面宠物预览图"
                 width="480"
                 height="440"
+                fetchpriority="high"
                 decoding="async"
               />
             </div>

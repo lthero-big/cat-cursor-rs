@@ -409,3 +409,171 @@ fn halve(i: &image::RgbaImage) -> image::RgbaImage {
         image::Rgba(std::array::from_fn(|c| (four.iter().map(|p| p[c] as u32).sum::<u32>() / 4) as u8))
     })
 }
+
+/// 网页端精简渲染器：只编译四足角色的 `cat.wgsl` 一条管线，跳过网页端未使用的贴纸与小图着色器，
+/// 同时让 LTO 在 wasm32 产物中裁掉图片解码依赖，减少下载体积与着色器编译耗时。
+#[cfg(target_arch = "wasm32")]
+pub struct WebRigRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    rig: wgpu::RenderPipeline,
+    rig_uniforms: wgpu::Buffer,
+    rig_prims: wgpu::Buffer,
+    rig_group: wgpu::BindGroup,
+    counts: Cell<Counts>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WebRigRenderer {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cat"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cat.wgsl").into()),
+        });
+        let constants = [("CULL", 1.0)];
+        let rig = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cat"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: Default::default(),
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let buffer = |label, size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let rig_uniforms = buffer("cat uniforms", size_of::<Uniforms>() as u64);
+        let rig_prims = buffer("cat bones", (size_of::<Prim>() * MAX_PRIMS) as u64);
+        let rig_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &rig.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: rig_uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: rig_prims.as_entire_binding() },
+            ],
+        });
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            rig,
+            rig_uniforms,
+            rig_prims,
+            rig_group,
+            counts: Cell::default(),
+        }
+    }
+
+    pub fn counts(&self) -> Counts {
+        self.counts.take()
+    }
+
+    pub fn draw_clipped(&self, frame: &RigFrame, target: &wgpu::TextureView, view: View, clip_top: u32) {
+        self.draw_inner(frame, target, view, true, clip_top);
+    }
+
+    pub fn draw_over(&self, frame: &RigFrame, target: &wgpu::TextureView, view: View) {
+        self.draw_inner(frame, target, view, false, 0);
+    }
+
+    pub fn clear(&self, target: &wgpu::TextureView) {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    fn draw_inner(&self, f: &RigFrame, target: &wgpu::TextureView, v: View, clear: bool, clip_top: u32) {
+        let [ox, oy] = v.origin;
+        let mut u = f.uniforms;
+        let prims: Vec<Prim> = f.prims[..f.prims.len().min(MAX_PRIMS)]
+            .iter()
+            .map(|p| {
+                let mut p = *p;
+                for q in [&mut p.a, &mut p.b] {
+                    q[0] -= ox;
+                    q[1] -= oy;
+                }
+                for i in 0..4 {
+                    p.sh[i] -= v.origin[i % 2];
+                }
+                p.color[3] = clip::reach(&p);
+                p
+            })
+            .collect();
+        u.view = [v.scale, v.height as f32, prims.len() as f32, u.view[3]];
+        u.head_c[0] -= ox;
+        u.head_c[1] -= oy;
+        self.queue.write_buffer(&self.rig_uniforms, 0, bytemuck::bytes_of(&u));
+        self.queue.write_buffer(&self.rig_prims, 0, bytemuck::cast_slice(&prims));
+
+        let size = target.texture().size();
+        let mut area = clip::bounds(f, v, size);
+        if clip_top > area[1] {
+            let cut = (clip_top - area[1]).min(area[3]);
+            area[1] += cut;
+            area[3] -= cut;
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.rig);
+            pass.set_bind_group(0, &self.rig_group, &[]);
+            let [x, y, w, h] = area;
+            if w > 0 && h > 0 {
+                pass.set_scissor_rect(x, y, w, h);
+                pass.draw(0..3, 0..1);
+            }
+            // WebGL2 present 的 blitFramebuffer 受当前裁剪框影响，结束前还原为全画布。
+            pass.set_scissor_rect(0, 0, size.width, size.height);
+        }
+        let mut c = self.counts.get();
+        c.submits += 1;
+        c.draws += 1;
+        c.shaded += u64::from(area[2]) * u64::from(area[3]);
+        self.counts.set(c);
+        self.queue.submit([encoder.finish()]);
+    }
+}

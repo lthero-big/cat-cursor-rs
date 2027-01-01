@@ -9,18 +9,90 @@ declare global {
   }
 }
 
+interface StageLayout {
+  visible: boolean;
+  cx: number;
+  feetY: number;
+  scale: number;
+  clipTop: number;
+  heroT: number;
+}
+
+interface StartupTimings {
+  textPaintMs: number | null;
+  staticCatMs: number | null;
+  wasmLoadMs: number | null;
+  shaderCompileMs: number | null;
+  liveCatMs: number | null;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
 function smoothstep(x: number): number {
   const t = Math.max(0, Math.min(1, x));
   return t * t * (3 - 2 * t);
 }
 
-function decodeBase64(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function waitForFirstPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      // Wait one animation frame + one macrotask AFTER FCP so the compositor has
+      // committed the hero text, buttons, and static cat before WebGL starts.
+      requestAnimationFrame(() => setTimeout(resolve, 0));
+    };
+
+    if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+      const existing = performance.getEntriesByType('paint');
+      if (existing.some((e) => e.name === 'first-contentful-paint')) {
+        finish();
+        return;
+      }
+    }
+
+    let obs: PerformanceObserver | null = null;
+    if (typeof PerformanceObserver !== 'undefined') {
+      try {
+        obs = new PerformanceObserver((list) => {
+          if (list.getEntries().some((e) => e.name === 'first-contentful-paint')) {
+            obs?.disconnect();
+            finish();
+          }
+        });
+        obs.observe({ type: 'paint', buffered: true });
+      } catch {
+        obs = null;
+      }
+    }
+
+    setTimeout(() => {
+      obs?.disconnect();
+      finish();
+    }, 1500);
+  });
+}
+
+async function decodeWasmBase64Async(b64: string): Promise<ArrayBuffer> {
+  // Prefer browser's native C++ data-URI decoder so we don't block the JS thread with a 3MB loop.
+  try {
+    const res = await fetch(`data:application/wasm;base64,${b64}`);
+    return await res.arrayBuffer();
+  } catch {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out.buffer;
   }
-  return out;
 }
 
 function safeStorageGet(key: string): string | null {
@@ -60,20 +132,33 @@ class LandingApp {
   private isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
   private reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   private reducedMotion = this.reducedMotionQuery.matches;
+  private debugOverlayEnabled = new URLSearchParams(window.location.search).has('debug');
 
   /** Single source of truth for the active animal index (title, blurb, counter, active pill, stage & cursor pet). */
   private activeIndex = 0;
   private lastScrollY = -1;
-  private smoothStageX = window.innerWidth * 0.5;
-  private smoothStageY = window.innerHeight * 0.55;
-  private smoothStageScale = 1.8;
-  private stageLayoutReady = false;
+  private lastScrollChangeMs = 0;
+  private currentStage: StageLayout = {
+    visible: true,
+    cx: window.innerWidth * 0.5,
+    feetY: window.innerHeight * 0.55,
+    scale: 1.8,
+    clipTop: 0,
+    heroT: 0,
+  };
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
-  private firstCharacterMs: number | null = null;
-  private readonly bootStartMs = performance.now();
   private frameTimes: number[] = [];
+  private backendInfo = '';
+  private timings: StartupTimings = {
+    textPaintMs: null,
+    staticCatMs: null,
+    wasmLoadMs: null,
+    shaderCompileMs: null,
+    liveCatMs: null,
+  };
+  private debugEl: HTMLDivElement | null = null;
 
   private readonly canvas = document.getElementById('pet-canvas') as HTMLCanvasElement;
   private readonly backdropWipe = document.getElementById('color-backdrop-wipe') as HTMLDivElement;
@@ -81,6 +166,7 @@ class LandingApp {
   private readonly themeMeta = document.getElementById('theme-color-meta') as HTMLMetaElement;
   private readonly topBar = document.querySelector('.top-bar') as HTMLElement;
   private readonly heroAnchor = document.getElementById('hero-stage-anchor') as HTMLDivElement;
+  private readonly showcaseSticky = document.querySelector('.showcase-sticky') as HTMLDivElement;
   private readonly showcaseAnchor = document.getElementById('showcase-stage-anchor') as HTMLDivElement;
   private readonly showcaseStageWrap = document.querySelector('.showcase-stage-wrap') as HTMLDivElement;
   private readonly showcaseTop = document.querySelector('.showcase-top') as HTMLDivElement;
@@ -102,6 +188,57 @@ class LandingApp {
     } else if (navigator.language && !navigator.language.toLowerCase().startsWith('zh')) {
       this.lang = 'en';
     }
+    this.observeFirstPaint();
+  }
+
+  private observeFirstPaint(): void {
+    const existing = performance.getEntriesByType('paint').find((e) => e.name === 'first-contentful-paint');
+    if (existing) {
+      this.timings.textPaintMs = Math.round(existing.startTime);
+    }
+    if (typeof PerformanceObserver !== 'undefined') {
+      try {
+        const obs = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            if (entry.name === 'first-contentful-paint') {
+              this.timings.textPaintMs = Math.round(entry.startTime);
+              this.renderDebugPanel();
+              obs.disconnect();
+            }
+          }
+        });
+        obs.observe({ type: 'paint', buffered: true });
+      } catch {
+        // Ignore unsupported buffered paint observer.
+      }
+    }
+  }
+
+  private trackStaticHeroCatPaint(): void {
+    const markDecoded = () => {
+      const done = () => {
+        requestAnimationFrame(() => {
+          if (this.timings.staticCatMs === null) {
+            this.timings.staticCatMs = Math.round(performance.now());
+            this.renderDebugPanel();
+          }
+        });
+      };
+      if (typeof this.heroFallbackImg.decode === 'function') {
+        this.heroFallbackImg.decode().then(done, done);
+      } else {
+        done();
+      }
+    };
+
+    if (window.__DESKPAW_FALLBACKS__?.marmalade && this.heroFallbackImg.src !== window.__DESKPAW_FALLBACKS__.marmalade) {
+      this.heroFallbackImg.src = window.__DESKPAW_FALLBACKS__.marmalade;
+    }
+    if (this.heroFallbackImg.complete && this.heroFallbackImg.naturalWidth > 0) {
+      markDecoded();
+    } else {
+      this.heroFallbackImg.addEventListener('load', markDecoded, { once: true });
+    }
   }
 
   async start(): Promise<void> {
@@ -112,13 +249,34 @@ class LandingApp {
     this.applyReducedMotionState();
     this.bindEvents();
     this.exposeDebug();
+    this.trackStaticHeroCatPaint();
+    if (this.debugOverlayEnabled) {
+      this.createDebugPanel();
+    }
+
+    // 1. Let the browser commit first contentful paint (hero title, buttons, background,
+    //    and static cat) BEFORE starting WASM / WebGL so shader compilation never delays FCP!
+    await waitForFirstPaint();
 
     try {
-      if (window.__DESKPAW_INLINE_WASM_B64__) {
-        await initWasm({ module_or_path: decodeBase64(window.__DESKPAW_INLINE_WASM_B64__) });
+      // 2. Download/stream-compile WASM (HTTP) or decode inline WASM (single-file) off the first-paint critical path.
+      const wasmStart = performance.now();
+      const inlineWasm =
+        window.__DESKPAW_INLINE_WASM_B64__ ??
+        document.getElementById('deskpaw-wasm-b64')?.textContent?.trim();
+      if (inlineWasm) {
+        const bytes = await decodeWasmBase64Async(inlineWasm);
+        await nextTask();
+        await initWasm({ module_or_path: bytes });
       } else {
-        await initWasm({ module_or_path: './pkg/deskpaw_web_bg.wasm' });
+        const resp = await fetch('./pkg/deskpaw_web_bg.wasm');
+        if (!resp.ok) {
+          throw new Error(`WASM HTTP ${resp.status}`);
+        }
+        await initWasm({ module_or_path: resp });
       }
+      this.timings.wasmLoadMs = Math.round(performance.now() - wasmStart);
+      this.renderDebugPanel();
 
       const rawCatalog = JSON.parse(catalog_json()) as {
         character_count: number;
@@ -134,12 +292,19 @@ class LandingApp {
       };
       this.applyLanguage();
 
+      // Yield a macrotask before WebGL device + shader compilation so pending scrolls/clicks run first.
+      await nextTask();
+
       this.resizeCanvas();
       this.engine = await DeskPawEngine.create(this.canvas);
+      this.backendInfo = this.engine.backend_info();
+      this.timings.shaderCompileMs = Math.round(this.engine.shader_compile_ms());
+      this.renderDebugPanel();
+
       this.engine.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
       this.engine.set_reduced_motion(this.reducedMotion);
       this.engine.set_cursor_enabled(this.cursorEnabled);
-      this.updateShowcaseFromScroll(true);
+      this.updateShowcaseFromScroll();
 
       // Seed initial cursor pet beside top-right of hero stage so it's alive immediately.
       if (!this.isCoarsePointer) {
@@ -148,6 +313,8 @@ class LandingApp {
         this.engine.pointer_move(ix, iy, false);
       }
 
+      // Yield once before presenting Frame 1.
+      await nextTask();
       this.scheduleNextFrame();
     } catch (err) {
       console.warn('DeskPaw WebGL/WebGPU fallback activated:', err);
@@ -165,7 +332,8 @@ class LandingApp {
     this.cursorToggle.disabled = true;
     this.cursorToggle.setAttribute('aria-checked', 'false');
     this.applyLanguage();
-    this.updateShowcaseFromScroll(true);
+    this.updateShowcaseFromScroll();
+    this.renderDebugPanel();
   }
 
   private buildAnimalPills(): void {
@@ -175,6 +343,7 @@ class LandingApp {
       btn.type = 'button';
       btn.className = 'animal-pill';
       btn.dataset.index = String(idx);
+      btn.dataset.animal = animal.id;
       const isCurrent = idx === this.activeIndex;
       btn.setAttribute('aria-current', isCurrent ? 'true' : 'false');
       btn.classList.toggle('is-active', isCurrent);
@@ -211,7 +380,8 @@ class LandingApp {
       this.lang = this.lang === 'zh' ? 'en' : 'zh';
       safeStorageSet('deskpaw-lang', this.lang);
       this.applyLanguage();
-      this.updateShowcaseFromScroll(false);
+      this.updateShowcaseFromScroll();
+      this.renderDebugPanel();
     });
 
     this.hopBtn.addEventListener('click', () => {
@@ -221,14 +391,17 @@ class LandingApp {
     window.addEventListener('resize', () => {
       this.resizeCanvas();
       this.engine?.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
-      this.updateShowcaseFromScroll(true);
+      this.updateShowcaseFromScroll();
     });
 
     window.addEventListener(
       'scroll',
       () => {
-        this.lastScrollY = window.scrollY;
-        this.updateShowcaseFromScroll(false);
+        if (window.scrollY !== this.lastScrollY) {
+          this.lastScrollY = window.scrollY;
+          this.lastScrollChangeMs = performance.now();
+        }
+        this.updateShowcaseFromScroll();
       },
       { passive: true },
     );
@@ -250,7 +423,7 @@ class LandingApp {
       this.reducedMotion = e.matches;
       this.engine?.set_reduced_motion(this.reducedMotion);
       this.applyReducedMotionState();
-      this.updateShowcaseFromScroll(true);
+      this.updateShowcaseFromScroll();
     };
     this.reducedMotionQuery.addEventListener('change', onReducedChange);
 
@@ -266,7 +439,6 @@ class LandingApp {
         this.pointerDot.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0)`;
         this.pointerDot.classList.toggle('is-hovering', overInteractive);
         document.body.classList.add('pointer-visible');
-        // Shrink gently when hovering text or buttons so button labels stay crystal clear while pet stays visible above.
         this.engine?.pointer_move(e.clientX, e.clientY, overText || overInteractive);
       },
       { passive: true },
@@ -394,10 +566,6 @@ class LandingApp {
     this.updateNotices();
   }
 
-  /**
-   * Single source of truth: atomically updates active index, counter, metadata, blurb,
-   * fallback image, and highlighted pill button so title & pill can NEVER desync.
-   */
   private syncActiveAnimalUi(index: number): void {
     this.activeIndex = index;
     const animal = ANIMALS[index] ?? ANIMALS[0];
@@ -426,12 +594,111 @@ class LandingApp {
   }
 
   /**
-   * Applies crisp dual-layer circular color-block wipe expanding outward from under the pet's feet.
-   * Zero RGB color mixing => zero muddy gray/brown mid-tones, 100% WCAG AA contrast at every scroll position.
+   * Computes continuous, jump-free stage character coordinates across ALL scroll regions:
+   * - Region A [0, trackTop]: continuously walks along a gentle curve from Hero home -> Showcase "01 橘猫" home
+   * - Region B [trackTop, trackBottom]: locked cleanly at Showcase home
+   * - Region C (scrollY > trackBottom): smoothly rides upward 1:1 with `.showcase-sticky` into Footer and back
+   * Uses canonical CANVAS proportions (240x220, feet at 50% x, 162/220 y) so static PNG == live Frame 1.
    */
-  private applyWipeState(loIdx: number, hiIdx: number, wipeT: number, activeIdx: number): void {
+  private computeStageLayout(): StageLayout {
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    const scrollY = window.scrollY;
+    const heroRect = this.heroAnchor.getBoundingClientRect();
+    const showRect = this.showcaseAnchor.getBoundingClientRect();
+    const stickyRect = this.showcaseSticky.getBoundingClientRect();
+    const topBarBottom = this.topBar ? this.topBar.getBoundingClientRect().bottom + 4 : 0;
+
+    // Canonical CANVAS: 240x220, ORIGIN=(120, 58) y-up => feet at 162/220 = 0.736364 from top!
+    const FEET_RATIO = 162 / 220;
+
+    if (this.reducedMotion) {
+      const trackRect = this.showcaseTrack.getBoundingClientRect();
+      const inShowcase = trackRect.top <= vh * 0.45 && trackRect.bottom > vh * 0.12;
+      const rect = inShowcase ? showRect : heroRect;
+      return {
+        visible: rect.bottom > -40 && rect.top < vh + 40,
+        cx: rect.left + rect.width * 0.5,
+        feetY: rect.top + rect.height * FEET_RATIO,
+        scale: rect.width / 240,
+        clipTop: rect.top < topBarBottom ? topBarBottom : 0,
+        heroT: inShowcase ? 1 : 0,
+      };
+    }
+
+    // Resting Hero coordinates in viewport space when scrollY = 0.
+    const heroHomeCx = heroRect.left + heroRect.width * 0.5;
+    const heroHomeFeetY = heroRect.top + scrollY + heroRect.height * FEET_RATIO;
+    const heroHomeScale = heroRect.width / 240;
+
+    // Resting Showcase coordinates in viewport space when `.showcase-sticky` is pinned at top = 0.
+    const showHomeCx = showRect.left + showRect.width * 0.5;
+    const showHomeFeetY = showRect.top - stickyRect.top + showRect.height * FEET_RATIO;
+    const showHomeScale = showRect.width / 240;
+
+    const trackTop = Math.max(1, this.showcaseTrack.offsetTop);
+    const scrollable = Math.max(1, this.showcaseTrack.offsetHeight - vh);
+    const trackBottom = trackTop + scrollable;
+
+    if (scrollY < trackTop) {
+      // Region A: Continuous Hero -> "01 橘猫" stroll (zero teleport, visible 100% of the way, reversible!).
+      const heroT = Math.max(0, Math.min(1, scrollY / trackTop));
+      const s = smoothstep(heroT);
+      const arc = Math.sin(heroT * Math.PI);
+      const cx = lerp(heroHomeCx, showHomeCx, s) + arc * Math.min(68, vw * 0.048);
+      const feetY = lerp(heroHomeFeetY, showHomeFeetY, s) - arc * Math.min(22, vh * 0.028);
+      const scale = lerp(heroHomeScale, showHomeScale, s);
+      return { visible: true, cx, feetY, scale, clipTop: 0, heroT };
+    }
+
+    if (scrollY <= trackBottom) {
+      // Region B: Locked inside the sticky animal showcase stage (0.0px seam with Region A & C).
+      return {
+        visible: true,
+        cx: showHomeCx,
+        feetY: showHomeFeetY,
+        scale: showHomeScale,
+        clipTop: 0,
+        heroT: 1,
+      };
+    }
+
+    // Region C: Smoothly exits upward 1:1 with `.showcase-sticky` into Footer and smoothly returns when scrolling back.
+    const over = scrollY - trackBottom;
+    const feetY = showHomeFeetY - over;
+    const topEdge = feetY - showHomeScale * 162;
+    const visible = feetY + showHomeScale * 65 > 0;
+    const clipTop = topEdge < topBarBottom ? topBarBottom : 0;
+    return {
+      visible,
+      cx: showHomeCx,
+      feetY,
+      scale: showHomeScale,
+      clipTop,
+      heroT: 1,
+    };
+  }
+
+  /**
+   * Computes exact circular wipe radius (px) and returns whether the incoming circle
+   * has swept over the central giant poster title, so pet/blurb/pill swap in lockstep with the title.
+   */
+  private applyWipeState(loIdx: number, hiIdx: number, wipeT: number, activeIdxOverride?: number): { r: number; swapReached: boolean } {
     const lo: AnimalChapter = ANIMALS[loIdx] ?? ANIMALS[0];
     const hi: AnimalChapter = ANIMALS[hiIdx] ?? lo;
+
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    const stage = this.currentStage;
+    const cx = stage.cx;
+    const cy = stage.feetY;
+    const maxR = Math.hypot(Math.max(cx, vw - cx), Math.max(cy, vh - cy)) + 16;
+    // Ease-in-out curve so circle crosses the central giant title right around wipeT = 0.50!
+    const radiusFrac = wipeT <= 0.001 ? 0 : wipeT >= 0.999 ? 1 : Math.pow(wipeT, 1.48);
+    const r = radiusFrac * maxR;
+    const titleCoverRadius = Math.min(vw, vh) * 0.28;
+    const swapReached = loIdx !== hiIdx && r >= titleCoverRadius;
+    const activeIdx = activeIdxOverride ?? (swapReached ? hiIdx : loIdx);
     const active: AnimalChapter = ANIMALS[activeIdx] ?? lo;
 
     const root = document.documentElement.style;
@@ -440,17 +707,8 @@ class LandingApp {
     root.setProperty('--stage-display', lo.display);
     root.setProperty('--stage-wipe-display', hi.display);
 
-    // Base giant title shows outgoing animal on lo.bg; wipe layer reveals incoming animal on hi.bg inside exact same circle.
     this.showcaseTitle.textContent = lo[this.lang].poster;
     this.showcaseTitleWipe.textContent = hi[this.lang].poster;
-
-    const vw = window.innerWidth || 1;
-    const vh = window.innerHeight || 1;
-    const stage = this.computeStageAnchor();
-    const cx = stage.cx;
-    const cy = stage.feetY;
-    const maxR = Math.hypot(Math.max(cx, vw - cx), Math.max(cy, vh - cy)) + 16;
-    const r = wipeT <= 0.001 ? 0 : wipeT >= 0.999 ? maxR : wipeT * maxR;
 
     if (r <= 0.5 || loIdx === hiIdx) {
       this.backdropWipe.style.clipPath = `circle(0px at ${cx.toFixed(1)}px ${cy.toFixed(1)}px)`;
@@ -463,19 +721,20 @@ class LandingApp {
       const localX = cx - wrapRect.left;
       const localY = cy - wrapRect.top;
       this.showcaseTitleWipe.style.clipPath = `circle(${r.toFixed(1)}px at ${localX.toFixed(1)}px ${localY.toFixed(1)}px)`;
-      const cutout = `radial-gradient(circle at ${localX.toFixed(1)}px ${localY.toFixed(1)}px, transparent ${r.toFixed(1)}px, #000 ${r.toFixed(1)}px)`;
+      const cutout = `radial-gradient(circle at ${localX.toFixed(1)}px ${localY.toFixed(1)}px, transparent ${r.toFixed(1)}px, #000 ${(r + 0.5).toFixed(1)}px)`;
       this.showcaseTitle.style.maskImage = cutout;
       this.showcaseTitle.style.webkitMaskImage = cutout;
     }
 
-    // Match top eyebrow ink to whichever crisp color block is currently behind the top corners!
     const topRect = this.showcaseTop.getBoundingClientRect();
-    const distToTopEdge = Math.hypot(Math.max(cx - topRect.left, topRect.right - cx) * 0.72, Math.max(0, cy - (topRect.top + topRect.height * 0.5)));
+    const distToTopEdge = Math.hypot(
+      Math.max(cx - topRect.left, topRect.right - cx) * 0.72,
+      Math.max(0, cy - (topRect.top + topRect.height * 0.5)),
+    );
     const topTheme = r >= distToTopEdge && loIdx !== hiIdx ? hi : lo;
     this.showcaseTop.style.setProperty('--stage-ink', topTheme.ink);
 
-    // Match main UI / bottom blurb ink to whichever crisp color block is currently behind the bottom text!
-    const bottomTheme = r >= vh * 0.28 && loIdx !== hiIdx ? hi : lo;
+    const bottomTheme = swapReached ? hi : lo;
     root.setProperty('--stage-ink', bottomTheme.ink);
     root.setProperty('--stage-ink-soft', bottomTheme.inkSoft);
     root.setProperty('--stage-pill-bg', active.pillBg);
@@ -486,35 +745,42 @@ class LandingApp {
 
     this.themeMeta.content = topTheme.bg;
     this.syncActiveAnimalUi(activeIdx);
+    return { r, swapReached };
   }
 
-  private computeStageAnchor(): { visible: boolean; cx: number; feetY: number; scale: number; clipTop: number } {
-    const vh = window.innerHeight || 1;
-    const heroRect = this.heroAnchor.getBoundingClientRect();
-    const showRect = this.showcaseAnchor.getBoundingClientRect();
-    const trackRect = this.showcaseTrack.getBoundingClientRect();
+  private updateShowcaseFromScroll(): void {
+    this.currentStage = this.computeStageLayout();
+    this.engine?.set_stage_layout(
+      this.currentStage.visible,
+      this.currentStage.cx,
+      this.currentStage.feetY,
+      this.currentStage.scale,
+      this.currentStage.clipTop,
+    );
 
-    const inShowcase = trackRect.top <= vh * 0.45 && trackRect.bottom > vh * 0.12;
-    const rect = inShowcase ? showRect : heroRect;
-    const visible = rect.bottom > -40 && rect.top < vh + 40;
-    const cx = rect.left + rect.width * 0.5;
-    const feetY = rect.top + rect.height * 0.76;
-    // Scale proportionally with stage anchor box (scales up heroically on 1920x1080, stays compact on 1366x650 & 360px).
-    const scale = Math.max(0.85, Math.min(3.6, rect.width / 138));
-    // Clip only the stage pet beneath the top bar when it scrolls out the top (e.g. entering footer);
-    // cursor pet is NOT clipped so it remains 100% visible above all buttons & top bar.
-    const topBarBottom = this.topBar ? this.topBar.getBoundingClientRect().bottom + 4 : 0;
-    const clipTop = rect.top < topBarBottom ? topBarBottom : 0;
-    return { visible, cx, feetY, scale, clipTop };
-  }
-
-  private updateShowcaseFromScroll(immediate: boolean): void {
     if (this.reducedMotion) {
       const animal = ANIMALS[this.activeIndex];
       this.applyWipeState(this.activeIndex, this.activeIndex, 0, this.activeIndex);
+      this.engine?.set_stage_walk(false, 0);
       this.engine?.set_showcase_state(animal.id, '', 0, 0, animal.heading);
       return;
     }
+
+    // Region A: Hero -> "01 橘猫" continuous walk (same Marmalade cat, scroll-driven gait, reversible!)
+    if (this.currentStage.heroT < 0.999) {
+      const hT = this.currentStage.heroT;
+      this.applyWipeState(0, 0, 0, 0);
+      const recentlyScrolled = performance.now() - this.lastScrollChangeMs < 260;
+      const midWalk = hT > 0.015 && hT < 0.985 && recentlyScrolled;
+      // Gentle heading turn along the stroll curve (always stays in front 3/4 arc!).
+      const walkYaw = Math.sin(hT * Math.PI) * 0.42;
+      const walkHop = Math.sin(hT * Math.PI) * 0.06;
+      this.engine?.set_stage_walk(midWalk, hT * 2.8);
+      this.engine?.set_showcase_state(ANIMALS[0].id, ANIMALS[0].idleMove, walkYaw, walkHop, ANIMALS[0].heading);
+      return;
+    }
+
+    this.engine?.set_stage_walk(false, 0);
 
     const vh = window.innerHeight || 1;
     const trackRect = this.showcaseTrack.getBoundingClientRect();
@@ -526,39 +792,28 @@ class LandingApp {
     const hi = Math.min(ANIMALS.length - 1, lo + 1);
     const frac = Math.max(0, Math.min(1, progress - lo));
 
-    // Circular color-block wipe expands smoothly from pet's feet over [0.18, 0.82] (100% reversible!).
-    const wipeT = smoothstep((frac - 0.18) / 0.64);
-    const activeIdx = frac < 0.5 ? lo : hi;
-    this.applyWipeState(lo, hi, wipeT, activeIdx);
+    const wipeT = smoothstep((frac - 0.20) / 0.60);
+    // Swap animal/blurb/pill at the EXACT moment the expanding circle covers the central giant title!
+    const { swapReached } = this.applyWipeState(lo, hi, wipeT);
+    const activeIdx = swapReached ? hi : lo;
 
-    // Lively side-profile leap handoff centered at frac = 0.50:
-    // Animal turns gently toward its nearest side profile (NEVER back-facing!) while leaping up,
-    // swaps cleanly at the peak of the leap as the color wipe bursts out beneath its paws, and lands smoothly.
+    // Lively side-profile leap handoff aligned cleanly with the title/circle wipe (NEVER turns back-facing!).
     let transitionYaw = 0;
     let hop = 0;
     const active = ANIMALS[activeIdx];
-    if (frac > 0.22 && frac < 0.5) {
-      const u = (frac - 0.22) / 0.28;
+    if (frac > 0.22 && !swapReached) {
+      const u = Math.min(1, (frac - 0.22) / 0.28);
       const side = sideProfileHeading(ANIMALS[lo].heading);
       transitionYaw = (side - ANIMALS[lo].heading) * smoothstep(u);
       hop = Math.sin(u * Math.PI * 0.5);
-    } else if (frac >= 0.5 && frac < 0.78) {
-      const v = (frac - 0.5) / 0.28;
+    } else if (swapReached && frac < 0.78) {
+      const v = Math.max(0, Math.min(1, (frac - 0.48) / 0.30));
       const side = sideProfileHeading(ANIMALS[hi].heading);
       transitionYaw = (side - ANIMALS[hi].heading) * (1 - smoothstep(v));
       hop = Math.cos(v * Math.PI * 0.5);
     }
 
     this.engine?.set_showcase_state(active.id, active.idleMove, transitionYaw, hop, active.heading);
-
-    if (immediate) {
-      const layout = this.computeStageAnchor();
-      this.smoothStageX = layout.cx;
-      this.smoothStageY = layout.feetY;
-      this.smoothStageScale = layout.scale;
-      this.stageLayoutReady = true;
-      this.engine?.set_stage_layout(layout.visible, layout.cx, layout.feetY, layout.scale, layout.clipTop);
-    }
   }
 
   private resizeCanvas(): void {
@@ -583,37 +838,61 @@ class LandingApp {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
     this.lastFrameMs = now;
 
+    // Continuously keep stage layout & Hero walk-settle state synchronized every frame.
     if (window.scrollY !== this.lastScrollY) {
       this.lastScrollY = window.scrollY;
-      this.updateShowcaseFromScroll(false);
+      this.lastScrollChangeMs = now;
     }
-
-    // Track stage anchor smoothly so scrolling between Hero and Animal Showcase never jumps.
-    const target = this.computeStageAnchor();
-    if (!this.stageLayoutReady || this.reducedMotion) {
-      this.smoothStageX = target.cx;
-      this.smoothStageY = target.feetY;
-      this.smoothStageScale = target.scale;
-      this.stageLayoutReady = true;
-    } else {
-      const k = 1 - Math.exp(-22 * dt);
-      this.smoothStageX += (target.cx - this.smoothStageX) * k;
-      this.smoothStageY += (target.feetY - this.smoothStageY) * k;
-      this.smoothStageScale += (target.scale - this.smoothStageScale) * k;
-    }
-    this.engine.set_stage_layout(target.visible, this.smoothStageX, this.smoothStageY, this.smoothStageScale, target.clipTop);
+    this.updateShowcaseFromScroll();
 
     const frameStart = performance.now();
     const ok = this.engine.frame(dt);
     const frameDur = performance.now() - frameStart;
     this.frameTimes.push(frameDur);
     if (this.frameTimes.length > 240) this.frameTimes.shift();
-    if (ok && this.firstCharacterMs === null) {
-      this.firstCharacterMs = Math.round(performance.now() - this.bootStartMs);
+
+    if (ok && this.timings.liveCatMs === null) {
+      this.timings.liveCatMs = Math.round(performance.now());
+      // Hide static hero still on the next rAF so WebGL Frame 1 is already composited => zero flash!
+      requestAnimationFrame(() => {
+        document.body.classList.add('live-engine-ready');
+      });
+      this.renderDebugPanel();
+    } else if (this.debugOverlayEnabled && this.frameTimes.length % 30 === 0) {
+      this.renderDebugPanel();
     }
 
     this.rafId = requestAnimationFrame(this.tick);
   };
+
+  private createDebugPanel(): void {
+    if (this.debugEl) return;
+    const el = document.createElement('div');
+    el.className = 'debug-panel';
+    el.id = 'debug-timing-panel';
+    document.body.appendChild(el);
+    this.debugEl = el;
+    this.renderDebugPanel();
+  }
+
+  private renderDebugPanel(): void {
+    if (!this.debugEl) return;
+    const fmt = (v: number | null) => (v === null ? '…' : `${v} ms`);
+    const sorted = [...this.frameTimes].sort((a, b) => a - b);
+    const avg = sorted.length ? (sorted.reduce((a, b) => a + b, 0) / sorted.length).toFixed(2) : '…';
+    const p95 = sorted.length ? sorted[Math.floor(sorted.length * 0.95)].toFixed(2) : '…';
+    const zh = this.lang === 'zh';
+    this.debugEl.innerHTML = [
+      `<strong>${zh ? 'DeskPaw 启动分段计时 (?debug)' : 'DeskPaw Boot Timings (?debug)'}</strong>`,
+      `${zh ? '文字出现 (FCP)' : 'Text paint (FCP)'}: ${fmt(this.timings.textPaintMs)}`,
+      `${zh ? '静态猫出现' : 'Static cat ready'}: ${fmt(this.timings.staticCatMs)}`,
+      `${zh ? '引擎下载/解码' : 'WASM load/decode'}: ${fmt(this.timings.wasmLoadMs)}`,
+      `${zh ? '着色器编译' : 'Shader compile'}: ${fmt(this.timings.shaderCompileMs)}`,
+      `${zh ? '会动的猫出现' : 'Live cat ready'}: ${fmt(this.timings.liveCatMs)}`,
+      `${zh ? '帧耗时 (均值/P95)' : 'Frame (avg/P95)'}: ${avg} / ${p95} ms`,
+      `${zh ? '后端' : 'Backend'}: ${this.webglFailed ? 'Fallback PNG' : this.backendInfo || '…'}`,
+    ].join('<br>');
+  }
 
   private exposeDebug(): void {
     window.__DESKPAW_DEBUG__ = () => {
@@ -627,7 +906,9 @@ class LandingApp {
         webglFailed: this.webglFailed,
         reducedMotion: this.reducedMotion,
         cursorEnabled: this.cursorEnabled,
-        firstCharacterMs: this.firstCharacterMs,
+        firstCharacterMs: this.timings.liveCatMs,
+        timings: { ...this.timings },
+        stageLayout: { ...this.currentStage },
         frameCount: this.frameTimes.length,
         avgFrameMs: Number(avg.toFixed(2)),
         p95FrameMs: Number(p95.toFixed(2)),

@@ -344,20 +344,37 @@ body.pet-cursor-active.pointer-visible #pointer-dot {
   text-wrap: balance;
 }
 
-/* Stage anchor: holds exact bounding box for live WebGL pet & fallback static PNG.
-   Scales with BOTH viewport width and height so 1366x650 stays compact and 1920x1080 feels commanding. */
+/* Stage anchor: canonical 240x220 (12:11) coordinate box matching both the pre-rendered static PNG
+   and live WebGL Frame 1 pixel-for-pixel (scale = width / 240, feet at 50% x, 162/220 y). */
 .stage-anchor {
   position: absolute;
   left: 50%;
   top: 52%;
   transform: translate(-50%, -50%);
-  width: clamp(200px, min(36vw, 40svh), 460px);
+  width: clamp(340px, min(62vw, 69svh), 780px);
   aspect-ratio: 12 / 11;
   pointer-events: none;
   z-index: 15;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.hero-still-pet {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 140ms ease;
+}
+
+/* Once live WebGL Frame 1 has painted on #pet-canvas right on top of the still, hide the still cleanly with zero flash. */
+body.live-engine-ready .hero-still-pet {
+  opacity: 0;
+  visibility: hidden;
 }
 
 .fallback-pet {
@@ -369,8 +386,11 @@ body.pet-cursor-active.pointer-visible #pointer-dot {
   pointer-events: none;
 }
 
-body.webgl-fallback .fallback-pet {
+body.webgl-fallback .fallback-pet,
+body.webgl-fallback .hero-still-pet {
   display: block;
+  opacity: 1;
+  visibility: visible;
 }
 
 body.webgl-fallback #pet-canvas {
@@ -611,7 +631,7 @@ html[data-lang='en'] .showcase-display {
 }
 
 .showcase-anchor {
-  width: clamp(210px, min(42vw, 49svh), 520px);
+  width: clamp(360px, min(72vw, 84svh), 860px);
   top: 55%;
 }
 
@@ -974,7 +994,7 @@ body.reduced-motion .showcase-sticky {
   }
 
   .stage-anchor {
-    width: min(50vw, 196px);
+    width: min(86vw, 330px);
   }
 
   .showcase-sticky {
@@ -990,7 +1010,7 @@ body.reduced-motion .showcase-sticky {
   }
 
   .showcase-anchor {
-    width: min(52vw, 206px);
+    width: min(90vw, 350px);
   }
 
   .pill-btn {
@@ -1022,4 +1042,29 @@ body.reduced-motion .showcase-sticky {
   .animal-blurb {
     font-size: 14px;
   }
+}
+
+/* Optional ?debug timing overlay (only created when ?debug is in the URL; never shown by default) */
+.debug-panel {
+  position: fixed;
+  left: 10px;
+  bottom: 10px;
+  z-index: 120;
+  max-width: min(310px, calc(100vw - 20px));
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(13, 21, 32, 0.92);
+  color: #F5F6F8;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  font-family: var(--font-mono), var(--font-sans), sans-serif;
+  font-size: 11px;
+  line-height: 1.5;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.debug-panel strong {
+  display: block;
+  margin-bottom: 4px;
+  color: #9BE33D;
 }

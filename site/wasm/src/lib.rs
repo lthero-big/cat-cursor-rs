@@ -2,11 +2,12 @@
 
 use cat_core::{
     math::p2,
-    Act, Body, Character, Follower, Gaze, IdleMove, MouseSample, Puppet, Rng, State, Wardrobe, ORIGIN,
+    Act, Body, Character, Drawing, Follower, Gaze, IdleMove, MouseSample, Puppet, Rng, State, Wardrobe, ORIGIN,
 };
-use cat_render::{Renderer, Skin, View};
+#[cfg(target_arch = "wasm32")]
+use cat_render::WebRigRenderer;
+use cat_render::View;
 use serde_json::json;
-use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -44,17 +45,22 @@ struct StagePet {
     rng: Rng,
     /// 当前舞台角色的展示性闲置动作。
     idle_move: Option<IdleMove>,
-    /// 切换动物时的过渡弧（-1..1 滚入/滚出进度，0 为稳定展示）。
-    transition_spin: f32,
+    /// 切换动物时的过渡侧身偏转与起跳弧度（0..1，前后滚动可逆）。
+    transition_yaw: f32,
     transition_hop: f32,
     base_heading: f32,
+    /// 首屏滑向“橘猫”时的走动驱动（由滑动进度控制，停住时自然切回待机）。
+    scroll_walk_active: bool,
+    scroll_walk_phase: f32,
     time: f32,
+    /// 首帧对齐静态图用：第一帧直接以 t=0、heading=-1.12 静止姿态对齐，无跳动。
+    first_frame_pending: bool,
 }
 
 impl StagePet {
     fn new(c: &Character) -> Self {
         let mut state = State::default();
-        state.heading = -1.35;
+        state.heading = -1.12;
         state.play(Act::Idle, false);
         let mut puppet = Puppet::new(c);
         puppet.snap(&state);
@@ -64,10 +70,13 @@ impl StagePet {
             state,
             rng: Rng::new(0xD35C_9A01),
             idle_move: Some(IdleMove::Sway),
-            transition_spin: 0.0,
+            transition_yaw: 0.0,
             transition_hop: 0.0,
-            base_heading: -1.35,
+            base_heading: -1.12,
+            scroll_walk_active: false,
+            scroll_walk_phase: 0.0,
             time: 0.0,
+            first_frame_pending: true,
         }
     }
 
@@ -118,16 +127,17 @@ impl CursorPet {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub struct DeskPawEngine {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    renderer: Renderer,
+    renderer: WebRigRenderer,
     backend_name: String,
+    shader_compile_ms: f64,
     characters: Vec<Character>,
-    skins: HashMap<String, Skin>,
     stage: StagePet,
     cursor: CursorPet,
     /// 当前画布逻辑尺寸（CSS 像素）和设备像素比。
@@ -153,9 +163,10 @@ pub struct DeskPawEngine {
     reduced_motion: bool,
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 impl DeskPawEngine {
-    /// 初始化单个共享 WebGPU / WebGL2 上下文并准备内置角色。
+    /// 初始化单个共享 WebGL2 / WebGPU 上下文并只编译四足角色的一条着色器管线。
     #[wasm_bindgen]
     pub async fn create(canvas: HtmlCanvasElement) -> Result<DeskPawEngine, JsValue> {
         let characters = cat_core::builtins();
@@ -163,8 +174,6 @@ impl DeskPawEngine {
             return Err(JsValue::from_str("没有找到内置角色"));
         }
 
-        // 先尝试 WebGL2（兼容性最好、单上下文稳定），若不可用再试 WebGPU。
-        // 注：后续可在两者间自动回退。
         let (instance, surface, adapter) = Self::pick_adapter(&canvas)
             .await
             .map_err(|e| JsValue::from_str(&e))?;
@@ -189,7 +198,6 @@ impl DeskPawEngine {
         }));
 
         let caps = surface.get_capabilities(&adapter);
-        // 与桌面端一致：使用非 sRGB 格式，颜色不经二次伽马转换。
         let format = caps
             .formats
             .iter()
@@ -226,12 +234,11 @@ impl DeskPawEngine {
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
 
-        let renderer = Renderer::new(&device, &queue, format);
-        let mut skins = HashMap::new();
-        let initial = characters.iter().find(|c| c.id == "marmalade").unwrap_or(&characters[0]);
-        let skin = renderer.load(initial).map_err(|e| JsValue::from_str(&e))?;
-        skins.insert(initial.id.clone(), skin);
+        let t0 = js_sys::Date::now();
+        let renderer = WebRigRenderer::new(&device, &queue, format);
+        let shader_compile_ms = (js_sys::Date::now() - t0).max(0.0);
 
+        let initial = characters.iter().find(|c| c.id == "marmalade").unwrap_or(&characters[0]);
         let stage = StagePet::new(initial);
         let cursor = CursorPet::new(initial);
         let _ = instance;
@@ -243,8 +250,8 @@ impl DeskPawEngine {
             queue,
             renderer,
             backend_name,
+            shader_compile_ms,
             characters,
-            skins,
             stage,
             cursor,
             css_w: width as f32,
@@ -272,7 +279,6 @@ impl DeskPawEngine {
         canvas: &HtmlCanvasElement,
     ) -> Result<(wgpu::Instance, wgpu::Surface<'static>, wgpu::Adapter), String> {
         let mut errors = Vec::new();
-        // 先试 WebGL2（各浏览器透明合成最一致、启动快），再试 WebGPU。
         for (label, backends) in [("WebGL2", wgpu::Backends::GL), ("WebGPU", wgpu::Backends::BROWSER_WEBGPU)] {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends,
@@ -305,6 +311,11 @@ impl DeskPawEngine {
     #[wasm_bindgen]
     pub fn backend_info(&self) -> String {
         self.backend_name.clone()
+    }
+
+    #[wasm_bindgen]
+    pub fn shader_compile_ms(&self) -> f64 {
+        self.shader_compile_ms
     }
 
     #[wasm_bindgen]
@@ -342,11 +353,14 @@ impl DeskPawEngine {
         self.stage_clip_top = clip_top.max(0.0);
     }
 
+    /// 首屏滑向“橘猫”时的连续走动状态：由滚动进度直接驱动步态相位，停住时自然待机。
+    #[wasm_bindgen]
+    pub fn set_stage_walk(&mut self, active: bool, walk_phase: f32) {
+        self.stage.scroll_walk_active = active;
+        self.stage.scroll_walk_phase = walk_phase.rem_euclid(1.0);
+    }
+
     /// 切换当前动物（舞台角色与光标宠物同步切换），并接收滚动驱动的过渡姿态参数。
-    /// - `idle_move_id`: 展示用闲置动作（`sway`/`hop`/`nod`/`pounce`/`spin`/`loaf`/空）
-    /// - `transition_yaw`: 换动物过渡侧身偏转角（弧度），始终保持在正面/侧面半球，不转到正背面
-    /// - `transition_hop`: 换动物过渡起跳高度（0..1），前后滚动可逆
-    /// - `base_heading`: 基础朝向（弧度，默认约 -1.12 略朝右前或 -2.02 略朝左前）
     #[wasm_bindgen]
     pub fn set_showcase_state(
         &mut self,
@@ -360,24 +374,18 @@ impl DeskPawEngine {
             return false;
         };
         let c = self.characters[idx].clone();
-        if !self.skins.contains_key(&c.id) {
-            if let Ok(skin) = self.renderer.load(&c) {
-                self.skins.insert(c.id.clone(), skin);
-            }
-        }
         // 严格限制在正面/侧身半球 [-π + 0.24, -0.24]，交接发生在侧身起跳时，绝不露出无特征正背面。
         let target_heading = (base_heading + transition_yaw).clamp(-std::f32::consts::PI + 0.24, -0.24);
         let in_scroll_arc = transition_hop > 0.05;
         self.stage.switch_character(&c, target_heading);
         self.cursor.switch_character(&c, in_scroll_arc);
         self.stage.idle_move = IdleMove::from_id(idle_move_id);
-        self.stage.transition_spin = transition_yaw;
+        self.stage.transition_yaw = transition_yaw;
         self.stage.transition_hop = transition_hop.clamp(0.0, 1.0);
         self.stage.base_heading = base_heading;
         true
     }
 
-    /// 直接触发一次舞台角色动作（如点击按钮试看蹦跳或拍打）。
     #[wasm_bindgen]
     pub fn trigger_stage_hop(&mut self) {
         self.stage.state.play(Act::Idle, true);
@@ -391,7 +399,6 @@ impl DeskPawEngine {
         self.over_text = over_text;
         if !self.cursor.initialized {
             self.cursor.initialized = true;
-            // 首次出现时先停在指针左后方，避免从 (400, 400) 瞬移过来。
             let start = p2(f64::from(x) - 34.0, f64::from(self.css_h - y) - 10.0);
             self.cursor.follower.jump(start);
         }
@@ -418,19 +425,17 @@ impl DeskPawEngine {
 
     #[wasm_bindgen]
     pub fn wheel(&mut self, delta_y: f32) {
-        // 换算成类似桌面端的滚轮刻度，供 Follower 触发打滚。
         let steps = (f64::from(delta_y) / 100.0).clamp(-6.0, 6.0);
         self.scroll_accum += steps;
     }
 
-    /// 触屏点击：把目标点放到点击位置，宠物跑过去并轻拍一下。
     #[wasm_bindgen]
     pub fn touch_tap(&mut self, x: f32, y: f32) {
         self.pointer_move(x, y, false);
         self.left_clicks = self.left_clicks.saturating_add(1);
     }
 
-    /// 推进一帧逻辑并绘制到共享画布。返回本次渲染是否成功提交。
+    /// 推进一帧逻辑并绘制到共享画布。
     #[wasm_bindgen]
     pub fn frame(&mut self, dt_secs: f32) -> Result<bool, JsValue> {
         let dt = dt_secs.clamp(0.001, 0.05);
@@ -459,8 +464,7 @@ impl DeskPawEngine {
         let mut drew_any = false;
 
         if self.stage_visible {
-            if let Some(skin) = self.skins.get(&self.stage.character_id) {
-                let drawing = self.stage.puppet.draw(&self.stage.state);
+            if let Drawing::Rig(rig) = self.stage.puppet.draw(&self.stage.state) {
                 let char_scale = self
                     .characters
                     .iter()
@@ -473,17 +477,15 @@ impl DeskPawEngine {
                     self.stage_scale * char_scale,
                 );
                 let clip_top_px = (self.stage_clip_top * self.dpr).round().max(0.0) as u32;
-                self.renderer.draw_clipped(&drawing, skin, &target, view, clip_top_px);
+                self.renderer.draw_clipped(&rig, &target, view, clip_top_px);
                 drew_any = true;
             }
         }
 
         if self.cursor_enabled && self.cursor.initialized {
-            if let Some(skin) = self.skins.get(&self.cursor.character_id) {
-                let drawing = self.cursor.puppet.draw(&self.cursor.follower.state);
+            if let Drawing::Rig(rig) = self.cursor.puppet.draw(&self.cursor.follower.state) {
                 let feet_x = self.cursor.follower.pos.x as f32;
                 let feet_y = self.css_h - self.cursor.follower.pos.y as f32;
-                // 与舞台大角色同步过渡：切换窗口内跟着轻跳并带弹性缩放，不改变 Follower 轨迹与跟随。
                 let pulse_arc = if self.reduced_motion {
                     0.0
                 } else {
@@ -495,9 +497,9 @@ impl DeskPawEngine {
                 let hop_lift_px = pulse_arc * 18.0 * base_scale;
                 let view = self.make_view(feet_x, feet_y - hop_lift_px, scale);
                 if drew_any {
-                    self.renderer.draw_over(&drawing, skin, &target, view);
+                    self.renderer.draw_over(&rig, &target, view);
                 } else {
-                    self.renderer.draw(&drawing, skin, &target, view);
+                    self.renderer.draw_clipped(&rig, &target, view, 0);
                 }
                 drew_any = true;
             }
@@ -515,18 +517,28 @@ impl DeskPawEngine {
         let scale = (scale_css * self.dpr).max(0.1);
         let feet_px_x = feet_css_x * self.dpr;
         let feet_px_y_up = (self.css_h - feet_css_y) * self.dpr;
-        // 画布里脚底在 ORIGIN，贴图左下角对应的画布坐标为 ORIGIN - feet_px / scale。
         let origin = [ORIGIN.0 - feet_px_x / scale, ORIGIN.1 - feet_px_y_up / scale];
         View { scale, origin, height: self.config.height }
     }
 
     fn step_stage(&mut self, dt: f32) {
-        self.stage.time += dt;
         let s = &mut self.stage;
-
-        // 目标朝向始终限制在正面/侧身半球 [-π + 0.24, -0.24]，过渡交接绝不转到正背面。
-        let yaw = if self.reduced_motion { 0.0 } else { s.transition_spin };
+        let yaw = if self.reduced_motion { 0.0 } else { s.transition_yaw };
         let desired_heading = (s.base_heading + yaw).clamp(-std::f32::consts::PI + 0.24, -0.24);
+
+        // 第一帧与静态占位图严格逐像素对齐（Act::Idle, t=0, 无偏移），避免切换瞬间跳动。
+        if s.first_frame_pending {
+            s.first_frame_pending = false;
+            s.state.heading = desired_heading;
+            s.state.turn_rate = 0.0;
+            s.state.gaze = Gaze::default();
+            s.state.idle_move = None;
+            s.state.play(Act::Idle, false);
+            s.puppet.snap(&s.state);
+            return;
+        }
+
+        s.time += dt;
         if self.reduced_motion {
             s.state.heading = desired_heading;
             s.state.turn_rate = 0.0;
@@ -537,13 +549,11 @@ impl DeskPawEngine {
             return;
         }
 
-        // 沿正面弧平滑转向（直接插值而非 wrap 到背面），保证脸和耳朵始终可见。
         let diff = desired_heading - s.state.heading;
         let step_turn = diff * (1.0 - (-18.0 * dt).exp());
         s.state.heading = (s.state.heading + step_turn).clamp(-std::f32::consts::PI + 0.20, -0.20);
         s.state.turn_rate = (step_turn / dt).clamp(-10.0, 10.0);
 
-        // 根据鼠标相对舞台角色的位置计算轻柔的转头视线。
         let dx = (self.pointer_x - self.stage_cx) / self.css_w.max(320.0);
         let dy = (self.stage_feet_y - 90.0 - self.pointer_y) / self.css_h.max(320.0);
         let gaze_w = (1.0 - s.transition_hop * 1.4).clamp(0.0, 1.0) * 0.65;
@@ -553,12 +563,20 @@ impl DeskPawEngine {
             weight: gaze_w,
         };
 
-        // 滚动过渡中段用蹦跳/小跑衔接；稳定停留时循环该动物的代表闲置小动作。
         if s.transition_hop > 0.08 {
             if s.state.act != Act::Run {
                 s.state.play(Act::Run, false);
             }
             s.state.gait = 2.6;
+            s.state.step(dt, &mut s.rng);
+        } else if s.scroll_walk_active {
+            // 首屏滑向“橘猫”中途：由滑动进度驱动轻快走动步态，往回滑同样可逆。
+            if s.state.act != Act::Walk {
+                s.state.play(Act::Walk, false);
+            }
+            s.state.gait = 0.0;
+            s.state.step(dt, &mut s.rng);
+            s.state.phase = s.scroll_walk_phase;
         } else {
             if s.state.act != Act::Idle {
                 s.state.play(Act::Idle, false);
@@ -569,9 +587,8 @@ impl DeskPawEngine {
                     s.state.idle_move = Some(mv);
                 }
             }
+            s.state.step(dt, &mut s.rng);
         }
-
-        s.state.step(dt, &mut s.rng);
         s.puppet.tick(&s.state, dt);
     }
 
@@ -595,12 +612,14 @@ impl DeskPawEngine {
         self.cursor.follower.step(f64::from(dt), &sample, &mut self.cursor.puppet);
     }
 
-    /// 供调试和自动化验证读取当前两处角色状态。
+    /// 供调试和自动化验证读取当前两处角色状态及屏幕位置。
     #[wasm_bindgen]
     pub fn debug_state_json(&self) -> String {
         let counts = self.renderer.counts();
+        let hop_lift_px = self.stage.transition_hop * 38.0 * self.stage_scale;
         json!({
             "backend": self.backend_name,
+            "shader_compile_ms": self.shader_compile_ms,
             "counts": {
                 "submits": counts.submits,
                 "draws": counts.draws,
@@ -611,6 +630,9 @@ impl DeskPawEngine {
                 "act": format!("{:?}", self.stage.state.act),
                 "heading": self.stage.state.heading,
                 "visible": self.stage_visible,
+                "cx": self.stage_cx,
+                "feet_y": self.stage_feet_y - hop_lift_px,
+                "scale": self.stage_scale,
             },
             "cursor": {
                 "character": self.cursor.character_id,

@@ -183,7 +183,8 @@ async function buildSingleFile(outPath) {
   }
 
   const inlineScripts = [
-    `<script>window.__DESKPAW_INLINE_WASM_B64__=${JSON.stringify(wasmB64)};window.__DESKPAW_FALLBACKS__=${JSON.stringify(fallbackMap)};</script>`,
+    `<script>window.__DESKPAW_FALLBACKS__=${JSON.stringify(fallbackMap)};</script>`,
+    `<script type="text/plain" id="deskpaw-wasm-b64">${wasmB64}</script>`,
     `<script>${jsCode}</script>`,
   ].join('\n');
   html = html.replace('<script type="module" src="./main.js"></script>', inlineScripts);
