@@ -45,6 +45,45 @@ pub struct Paint {
     pub range: [f32; 4],
 }
 
+/// 头部染色（头套、头巾、头盔）：按头部前/左/上方向留出脸部开口，其余整片上色。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct HoodPaint {
+    pub color: [f32; 4],
+    pub trim: [f32; 4],
+    /// 脸部开口椭圆 [cx_l, cy_u, rx, ry]。
+    pub open: [f32; 4],
+    /// [min_front, 0, 0, 0]
+    pub extra: [f32; 4],
+}
+
+/// 连续躯干空间染色（上衣、围裙等）。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct CoatPaint {
+    /// 主色与模式（w: 0 关，1 连续上衣，2 围裙前片+肩带+360°腰带）。
+    pub color: [f32; 4],
+    /// 辅色与饰边宽度。
+    pub trim: [f32; 4],
+    /// [from_along, to_along, up_min, up_max]
+    pub range: [f32; 4],
+}
+
+/// 解析 3D 圆台垂坠面（百褶裙摆、披风或半围裙）。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Drape {
+    pub top: [f32; 4],
+    pub bot: [f32; 4],
+    pub fwd: [f32; 4],
+    pub left: [f32; 4],
+    pub color: [f32; 4],
+    pub trim: [f32; 4],
+    /// [scallop_amp, collar_close, collar_trim, clasp_size]
+    pub style: [f32; 4],
+    pub sh: [f32; 4],
+}
+
 /// 着色器要的其他数据。布局与 `cat.wgsl` 里的 `U` 一致。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -84,6 +123,12 @@ pub struct Uniforms {
     pub butt_d2: [f32; 4],
     /// 衣服的染色，按部位编号排列；后 7 个是鞋子的，盖在衣服上面。
     pub paint: [Paint; 14],
+    /// 头部整片头套染色。
+    pub hood: HoodPaint,
+    /// [0] body 槽连续上衣染色，[1] back 槽叠层围裙染色。
+    pub coat: [CoatPaint; 2],
+    /// [0] body 槽裙摆，[1] back 槽披风或半围裙。
+    pub drapes: [Drape; 2],
 }
 
 /// 部位编号，与着色器一致。
@@ -177,7 +222,13 @@ impl Rig<'_> {
         q.z = q.z * (1.0 + squash) + self.pose.lift;
         self.turn(q)
     }
-    fn view_dir(&self, d: V3) -> V3 {
+    pub(super) fn project_pt(&self, w: V3) -> V3 {
+        project(self.world(w))
+    }
+    pub(super) fn project_ground(&self, w: V3) -> V2 {
+        ground(self.world(w))
+    }
+    pub(super) fn view_dir(&self, d: V3) -> V3 {
         let w = self.turn(self.rot(d));
         v3(w.x, w.y * CAM_SIN + w.z * CAM_COS, -w.y * CAM_COS + w.z * CAM_SIN)
     }
@@ -554,7 +605,7 @@ pub(super) fn build(
     r.leg(pose.hip + v3(-1.0, 7.0, -3.0), pose.hl, false, spec.leg_length, spec.leg_fluff);
     r.leg(pose.hip + v3(-1.0, -7.0, -3.0), pose.hr, false, spec.leg_length, spec.leg_fluff);
     r.tail(&spec.tail, tail_upright, hip_r, time);
-    let paint = r.dress(worn, spec, hip_r, chest_r, time);
+    let dressed_out = r.dress(worn, spec, hip_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
 
     // 脸的方位、颜色和开关
@@ -603,7 +654,10 @@ pub(super) fn build(
         butt: butt_f.with(butt_arm),
         butt_d1: butt_d1.with(0.0),
         butt_d2: butt_d2.with(0.0),
-        paint,
+        paint: dressed_out.paint,
+        hood: dressed_out.hood,
+        coat: dressed_out.coat,
+        drapes: dressed_out.drapes,
     };
     let tips = [13.0, -13.0].map(|l| r.flat(r.on_head(-4.0, l, 38.0)).y);
     let lead = ((pose.fr.x - pose.fl.x) / 12.0 + 0.5).clamp(0.0, 1.0);

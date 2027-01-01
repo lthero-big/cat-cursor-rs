@@ -1,10 +1,19 @@
 //! 把服装拼到四足骨骼上。
 
 use super::{
-    rig::{rgb, Extra, Paint, Part, Rig, UP},
+    rig::{rgb, CoatPaint, Drape, Extra, HoodPaint, Paint, Part, Rig, UP},
     QuadrupedSpec, Rgb,
 };
-use crate::{math::*, Facing, Garment, Limb, Shape, Slot};
+use crate::{math::*, CoatMode, DrapeAnchor, Facing, Garment, Limb, Shape, Slot};
+
+/// `dress` 返回的着装着色参数（染色、头套、连续上衣、解析垂坠面）。
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct DressedOut {
+    pub paint: [Paint; 14],
+    pub hood: HoodPaint,
+    pub coat: [CoatPaint; 2],
+    pub drapes: [Drape; 2],
+}
 
 /// 身上的服装和选定的颜色，按部位的顺序排列。
 #[derive(Clone, Debug, Default)]
@@ -53,8 +62,15 @@ impl Mount {
 }
 
 impl Rig<'_> {
-    pub fn dress(&mut self, worn: &Dressed, spec: &QuadrupedSpec, hip_r: f32, chest_r: f32, time: f32) -> [Paint; 14] {
-        let mut paint = [Paint::default(); 14];
+    pub fn dress(
+        &mut self,
+        worn: &Dressed,
+        spec: &QuadrupedSpec,
+        hip_r: f32,
+        chest_r: f32,
+        time: f32,
+    ) -> DressedOut {
+        let mut out = DressedOut::default();
         for (slot, shapes, colors, hides_ears) in &worn.0 {
             for m in self.mounts(*slot, *hides_ears, spec, hip_r, chest_r) {
                 for s in shapes {
@@ -62,23 +78,166 @@ impl Rig<'_> {
                 }
             }
             for s in shapes {
-                let Shape::Paint { on, from, to, stripes, color } = *s else { continue };
-                let part = match on {
-                    Limb::Torso => Part::Body,
-                    Limb::Neck => Part::Neck,
-                    Limb::UpperArm => Part::Foreleg,
-                    Limb::Forearm => Part::Forelow,
-                    Limb::Thigh => Part::Hindleg,
-                    Limb::Shin => Part::Hindlow,
-                };
-                paint[part as usize + if *slot == Slot::Feet { 7 } else { 0 }] = Paint {
-                    color: rgb(colors[color], 1.0),
-                    stripe: rgb(colors[1], stripes),
-                    range: [from, to, 0.0, 0.0],
-                };
+                match *s {
+                    Shape::Paint { on, from, to, stripes, color } => {
+                        let part = match on {
+                            Limb::Torso => Part::Body,
+                            Limb::Neck => Part::Neck,
+                            Limb::UpperArm => Part::Foreleg,
+                            Limb::Forearm => Part::Forelow,
+                            Limb::Thigh => Part::Hindleg,
+                            Limb::Shin => Part::Hindlow,
+                        };
+                        out.paint[part as usize + if *slot == Slot::Feet { 7 } else { 0 }] = Paint {
+                            color: rgb(colors[color], 1.0),
+                            stripe: rgb(colors[1], stripes),
+                            range: [from, to, 0.0, 0.0],
+                        };
+                    }
+                    Shape::Hood { face_center, face_size, min_front, trim_width, color } => {
+                        out.hood = HoodPaint {
+                            color: rgb(colors[color], 1.0),
+                            trim: rgb(colors[1 - color], trim_width),
+                            open: [face_center[0], face_center[1], face_size[0], face_size[1]],
+                            extra: [min_front, 0.0, 0.0, 0.0],
+                        };
+                    }
+                    Shape::Coat { mode, from, to, up_range, trim_width, color } => {
+                        let idx = if *slot == Slot::Back { 1 } else { 0 };
+                        let mode_w = match mode {
+                            CoatMode::Tunic => 1.0,
+                            CoatMode::Apron => 2.0,
+                        };
+                        out.coat[idx] = CoatPaint {
+                            color: rgb(colors[color], mode_w),
+                            trim: rgb(colors[1 - color], trim_width),
+                            range: [from, to, up_range[0], up_range[1]],
+                        };
+                    }
+                    Shape::Drape {
+                        anchor,
+                        top,
+                        bot,
+                        radii,
+                        aspect,
+                        open,
+                        pleats,
+                        scallop,
+                        trim_width,
+                        collar_close,
+                        collar_trim,
+                        clasp_size,
+                        sway,
+                        color,
+                    } => {
+                        let idx = if *slot == Slot::Back { 1 } else { 0 };
+                        out.drapes[idx] = self.build_drape(
+                            anchor,
+                            top,
+                            bot,
+                            radii,
+                            aspect,
+                            open,
+                            pleats,
+                            scallop,
+                            trim_width,
+                            collar_close,
+                            collar_trim,
+                            clasp_size,
+                            sway,
+                            colors,
+                            color,
+                            spec,
+                            hip_r,
+                            chest_r,
+                            time,
+                        );
+                    }
+                    Shape::Capsule { .. } | Shape::Ring { .. } => {}
+                }
             }
         }
-        paint
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_drape(
+        &self,
+        anchor: DrapeAnchor,
+        top: [f32; 3],
+        bot: [f32; 3],
+        radii: [f32; 2],
+        aspect: f32,
+        open: f32,
+        pleats: f32,
+        scallop: f32,
+        trim_width: f32,
+        collar_close: f32,
+        collar_trim: f32,
+        clasp_size: f32,
+        sway: f32,
+        colors: &[Rgb; 2],
+        color: usize,
+        spec: &QuadrupedSpec,
+        hip_r: f32,
+        chest_r: f32,
+        time: f32,
+    ) -> Drape {
+        let pose = self.pose;
+        let bl = spec.body_length;
+        let chub = spec.chub;
+        let fluff_r = 1.0 + 0.08 * spec.fluff;
+        let sway_y = sin(time * 2.4) * sway;
+        let (top_w, mut bot_w, r_scale) = match anchor {
+            DrapeAnchor::Skirt => {
+                let waist = V3::mix(pose.hip, pose.chest, 0.35);
+                let top_w = waist + v3(top[0] * bl * chub, top[1] * chub, top[2] * chub);
+                let bot_w = waist + v3(bot[0] * bl * chub, bot[1] * chub + sway_y, bot[2] * chub);
+                (top_w, bot_w, chub * fluff_r)
+            }
+            DrapeAnchor::Cloak => {
+                let body_top = (pose.hip.z + hip_r).max(pose.chest.z + chest_r);
+                let upright = ((pose.head.z - pose.chest.z) / 24.0).clamp(0.0, 1.0);
+                let z_off = (-1.8 + (top[2] + 1.8) * upright) * chub;
+                let top_w = v3(
+                    pose.chest.x + top[0] * bl * chub,
+                    top[1] * chub,
+                    body_top + z_off,
+                );
+                let bot_w = v3(
+                    pose.hip.x + bot[0] * bl * chub,
+                    bot[1] * chub + sway_y,
+                    pose.hip.z + bot[2] * chub,
+                );
+                let loft = 0.86 + 0.14 * upright;
+                (top_w, bot_w, chub.max(self.hs) * fluff_r * loft)
+            }
+        };
+        if !self.rolling {
+            bot_w.z = bot_w.z.max(6.0);
+        }
+        // 避免趴伏或翻滚时圆台压扁到零高度导致着色器退化。
+        if top_w.z - bot_w.z < 8.0 {
+            bot_w.z = top_w.z - 8.0;
+        }
+        let eff_aspect = aspect * bl.sqrt();
+        let (r_top, r_bot) = (radii[0] * r_scale, radii[1] * r_scale);
+        let tp = self.project_pt(top_w);
+        let bp = self.project_pt(bot_w);
+        let gt = self.project_ground(top_w);
+        let gb = self.project_ground(bot_w);
+        let fwd = self.view_dir(v3(1.0, 0.0, 0.0));
+        let left = self.view_dir(v3(0.0, 1.0, 0.0));
+        Drape {
+            top: tp.with(r_top),
+            bot: bp.with(r_bot),
+            fwd: fwd.with(eff_aspect),
+            left: left.with(open),
+            color: rgb(colors[color], pleats),
+            trim: rgb(colors[1 - color], trim_width),
+            style: [scallop, collar_close, collar_trim, clasp_size],
+            sh: [gt.x, gt.y, gb.x, gb.y],
+        }
     }
 
     fn mounts(&self, slot: Slot, hides_ears: bool, spec: &QuadrupedSpec, hip_r: f32, chest_r: f32) -> Vec<Mount> {
@@ -229,7 +388,7 @@ impl Rig<'_> {
                     }
                 }
             }
-            Shape::Paint { .. } => {}
+            Shape::Paint { .. } | Shape::Hood { .. } | Shape::Coat { .. } | Shape::Drape { .. } => {}
         }
     }
 }

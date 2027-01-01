@@ -5,12 +5,23 @@
   "slot": "back",
   "colors": ["FBFAF5", "2B2833"],
   "shapes": [
-    { "type": "capsule", "from": [23.8, -5.8, -14.2], "to": [23.8, 5.8, -14.2], "radii": [4.4, 4.4], "blend": 1.6, "color": 1 },
-    { "type": "capsule", "from": [22.8, -6.4, -19.2], "to": [22.8, 6.4, -19.2], "radii": [4.0, 4.0], "blend": 1.6, "color": 1 },
-    { "type": "capsule", "from": [22.0, 6.8, -11.5], "to": [3.0, 10.2, 0.5], "radii": [2.4, 2.4], "blend": 1.2, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [-1.8, 0, 2.4], "to": [-3.0, 16.2, -10.8], "radii": [4.0, 4.6], "blend": 2.0, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [-4.5, 2.0, 3.8], "to": [-7.5, 11.4, 5.2], "radii": [2.6, 5.0], "blend": 1.2, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [-4.8, 0, 4.6], "to": [-4.8, 0, 4.9], "radii": [2.8, 2.8], "color": 2 },
-    { "type": "capsule", "from": [-6.2, 2.4, 3.2], "to": [-13.2, 7.2, -3.2], "radii": [2.2, 1.9], "sway": [0, 0.9], "blend": 0.8, "mirror": true, "color": 2 }
+    { "type": "coat", "mode": "apron", "from": 0.24, "to": 0.46, "up_range": [-0.88, 0.56], "color": 1 },
+    {
+      "type": "drape",
+      "anchor": "skirt",
+      "top": [-0.4, 0.0, 5.2],
+      "bot": [-1.0, 0.0, -9.8],
+      "radii": [15.0, 20.2],
+      "aspect": 1.28,
+      "open": -0.66,
+      "pleats": 12.0,
+      "scallop": 0.10,
+      "trim_width": 0.0,
+      "sway": 0.5,
+      "color": 1
+    },
+    { "type": "capsule", "from": [-4.2, 2.0, 2.2], "to": [-7.4, 11.4, 4.0], "radii": [2.8, 5.2], "blend": 1.2, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [-4.2, 0.0, 3.0], "to": [-4.2, 0.0, 3.4], "radii": [2.8, 2.8], "color": 2 },
+    { "type": "capsule", "from": [-5.8, 2.2, 1.8], "to": [-11.8, 6.4, -3.6], "radii": [2.3, 2.0], "sway": [0, 0.8], "blend": 0.8, "mirror": true, "color": 1 }
   ]
 }

@@ -5,12 +5,21 @@
   "slot": "body",
   "colors": ["2B2833", "FBFAF5"],
   "shapes": [
-    { "type": "paint", "on": "torso", "from": 0.16, "to": 0.95, "color": 1 },
-    { "type": "paint", "on": "neck", "from": 0, "to": 0.24, "color": 1 },
-    { "type": "paint", "on": "upper_arm", "from": 0, "to": 0.92, "color": 1 },
+    { "type": "coat", "mode": "tunic", "from": -0.45, "to": 1.65, "up_range": [-1.15, 1.5], "color": 1 },
     { "type": "paint", "on": "forearm", "from": 0, "to": 0.3, "color": 2 },
-    { "type": "capsule", "from": [2.5, 10.6, -5.8], "to": [-10.8, 16.0, -10.4], "radii": [5.4, 7.2], "blend": 2.6, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [-9.5, 14.8, -8.8], "to": [-13.2, 5.2, -9.2], "radii": [5.8, 4.8], "blend": 2.4, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [3.5, 13.0, -12.6], "to": [-12.5, 19.0, -16.8], "radii": [3.6, 4.2], "blend": 1.8, "mirror": true, "color": 2 }
+    {
+      "type": "drape",
+      "anchor": "skirt",
+      "top": [-1.5, 0.0, 7.6],
+      "bot": [-3.2, 0.0, -18.0],
+      "radii": [14.6, 23.4],
+      "aspect": 1.28,
+      "open": 0.0,
+      "pleats": 16.0,
+      "scallop": 0.11,
+      "trim_width": 0.17,
+      "sway": 0.6,
+      "color": 1
+    }
   ]
 }

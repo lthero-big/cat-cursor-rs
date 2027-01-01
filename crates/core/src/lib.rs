@@ -26,7 +26,9 @@ pub use act::Act;
 pub use character::{builtins, load_dir, Anchor, Character, Look};
 pub use follower::{Ball, Follower, Food, MouseSample, Screen};
 pub use idle::{IdleMove, IdleSpec};
-pub use outfit::{builtin_sets, Facing, Garment, Limb, Outfit, OutfitSet, Shape, Slot, Wardrobe, Worn};
+pub use outfit::{
+    builtin_sets, CoatMode, DrapeAnchor, Facing, Garment, Limb, Outfit, OutfitSet, Shape, Slot, Wardrobe, Worn,
+};
 pub use picture::{PictureFrame, PictureSpec, Placement};
 pub use puppet::{Body, Drawing, Puppet};
 pub use reader::LoadError;

@@ -97,6 +97,24 @@ pub enum Limb {
     Shin,
 }
 
+/// 连续躯干染色的样式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoatMode {
+    /// 连续上衣：躯干、肩与臀共用一条前后衣边。
+    Tunic,
+    /// 女仆围裙：正面胸前围裙片 + 双肩带 + 360° 连续腰带。
+    Apron,
+}
+
+/// 3D 垂坠面（裙摆或披风）的挂载方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrapeAnchor {
+    /// 挂在腰部向下展开的裙摆/围裙半裙。
+    Skirt,
+    /// 从颈部向下向后展开的披风/斗篷。
+    Cloak,
+}
+
 /// 服装的一部分。点的三个数是前、左、上；`color` 从 0 数起。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -131,6 +149,40 @@ pub enum Shape {
         stripes: f32,
         color: usize,
     },
+    /// 给头部表面整片上色并按前/左/上坐标留出脸部开口，不占形状数量。
+    Hood {
+        face_center: [f32; 2],
+        face_size: [f32; 2],
+        min_front: f32,
+        trim_width: f32,
+        color: usize,
+    },
+    /// 按连续躯干脊柱坐标上色（躯干、肩、腿共享连续边缘），不占形状数量。
+    Coat {
+        mode: CoatMode,
+        from: f32,
+        to: f32,
+        up_range: [f32; 2],
+        trim_width: f32,
+        color: usize,
+    },
+    /// 解析 3D 垂坠圆台（百褶裙摆、披风或半围裙），不占 pr[] 形状配额。
+    Drape {
+        anchor: DrapeAnchor,
+        top: [f32; 3],
+        bot: [f32; 3],
+        radii: [f32; 2],
+        aspect: f32,
+        open: f32,
+        pleats: f32,
+        scallop: f32,
+        trim_width: f32,
+        collar_close: f32,
+        collar_trim: f32,
+        clasp_size: f32,
+        sway: f32,
+        color: usize,
+    },
 }
 
 impl Shape {
@@ -139,7 +191,7 @@ impl Shape {
         match *self {
             Shape::Capsule { mirror, .. } => 1 + mirror as usize,
             Shape::Ring { segments, mirror, .. } => segments * (1 + mirror as usize),
-            Shape::Paint { .. } => 0,
+            Shape::Paint { .. } | Shape::Hood { .. } | Shape::Coat { .. } | Shape::Drape { .. } => 0,
         }
     }
 }
@@ -194,7 +246,10 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
         o.problem("color", "用了辅色，但 colors 里只有一种颜色");
     }
     let color = color.saturating_sub(1);
-    match o.choice("type", &[("capsule", 0), ("ring", 1), ("paint", 2)]) {
+    match o.choice(
+        "type",
+        &[("capsule", 0), ("ring", 1), ("paint", 2), ("hood", 3), ("coat", 4), ("drape", 5)],
+    ) {
         0 => Shape::Capsule {
             from: o.nums("from", -FAR, FAR),
             to: o.nums("to", -FAR, FAR),
@@ -219,7 +274,7 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
                 color,
             }
         }
-        _ => {
+        2 => {
             if !matches!(slot, Slot::Body | Slot::Feet) {
                 o.problem("type", "为 paint 时，slot 只能是 body 或 feet");
             }
@@ -243,6 +298,55 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
                 ],
             );
             Shape::Paint { on, from, to, stripes, color }
+        }
+        3 => {
+            if slot != Slot::Head {
+                o.problem("type", "为 hood 时，slot 只能是 head");
+            }
+            let trim_width = o.num_or("trim_width", 0.0, 0.3, 0.0);
+            if trim_width > 0.0 && colors < 2 {
+                o.problem("trim_width", "要用辅色，但 colors 里只有一种颜色");
+            }
+            Shape::Hood {
+                face_center: o.nums_or("face_center", -1.0, 1.0, [0.0, -0.06]),
+                face_size: o.nums_or("face_size", 0.2, 1.2, [0.76, 0.66]),
+                min_front: o.num_or("min_front", -0.5, 0.9, 0.2),
+                trim_width,
+                color,
+            }
+        }
+        4 => {
+            if !matches!(slot, Slot::Body | Slot::Back) {
+                o.problem("type", "为 coat 时，slot 只能是 body 或 back");
+            }
+            let mode = o.choice_or("mode", &[("tunic", CoatMode::Tunic), ("apron", CoatMode::Apron)]);
+            let from = o.num_or("from", -0.5, 1.6, 0.12);
+            let to = o.num_or("to", -0.5, 1.8, 1.32);
+            let up_range = o.nums_or("up_range", -1.5, 1.5, [-1.5, 1.5]);
+            let trim_width = o.num_or("trim_width", 0.0, 0.5, 0.0);
+            Shape::Coat { mode, from, to, up_range, trim_width, color }
+        }
+        _ => {
+            if !matches!(slot, Slot::Body | Slot::Back) {
+                o.problem("type", "为 drape 时，slot 只能是 body 或 back");
+            }
+            let anchor = o.choice_or("anchor", &[("skirt", DrapeAnchor::Skirt), ("cloak", DrapeAnchor::Cloak)]);
+            Shape::Drape {
+                anchor,
+                top: o.nums_or("top", -FAR, FAR, [0.0; 3]),
+                bot: o.nums_or("bot", -FAR, FAR, [0.0, 0.0, -16.0]),
+                radii: o.nums("radii", 2.0, 36.0),
+                aspect: o.num_or("aspect", 0.5, 2.5, 1.0),
+                open: o.num_or("open", -1.0, 1.0, 0.0),
+                pleats: o.num_or("pleats", 0.0, 24.0, 0.0),
+                scallop: o.num_or("scallop", 0.0, 0.25, 0.0),
+                trim_width: o.num_or("trim_width", 0.0, 0.5, 0.0),
+                collar_close: o.num_or("collar_close", 0.0, 1.0, 0.0),
+                collar_trim: o.num_or("collar_trim", 0.0, 0.4, 0.0),
+                clasp_size: o.num_or("clasp_size", 0.0, 0.6, 0.0),
+                sway: o.num_or("sway", 0.0, 8.0, 0.0),
+                color,
+            }
         }
     }
 }

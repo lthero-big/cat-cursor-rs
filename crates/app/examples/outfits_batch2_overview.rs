@@ -439,12 +439,165 @@ fn single(id: &str) -> Outfit {
     o
 }
 
+fn combo(ids: &[&str]) -> Outfit {
+    let wdb = Wardrobe::builtin();
+    let mut o = Outfit::default();
+    for id in ids {
+        let g = wdb.get(id).unwrap_or_else(|| panic!("missing {id}"));
+        o.set(g.slot, Some(Worn::new(&g.id)));
+    }
+    o
+}
+
+fn render_sample_sheet(
+    gpu: &Offscreen,
+    font: &FontSet,
+    all: &[Character],
+    title: &str,
+    rows: &[(&str, &str, Outfit)],
+    out: &Path,
+) {
+    let wdb = Wardrobe::builtin();
+    let cols: [(&str, State); 7] = [
+        ("正面", State::still(Act::Idle, 0.6, -PI / 2.0, 1.6)),
+        ("斜前", State::still(Act::Idle, 0.6, -PI / 2.0 + 0.58, 1.6)),
+        ("侧面", State::still(Act::Idle, 0.6, -0.06, 1.6)),
+        ("背面", State::still(Act::Idle, 0.6, PI / 2.0, 1.6)),
+        ("坐", State::still(Act::Sit, 0.6, -PI / 2.0 + 0.45, 1.6)),
+        ("趴", State::still(Act::Sleep, 1.2, -PI / 2.0 + 0.45, 1.6)),
+        ("跑", State::still(Act::Run, 0.35, -0.18, 1.6)),
+    ];
+    let (scale, tw, th, label_w, header_h, pad) = (2.8f32, 360u32, 360u32, 168u32, 56u32, 8u32);
+    let w = pad + label_w + cols.len() as u32 * (tw + pad);
+    let h = pad + header_h + rows.len() as u32 * (th + pad);
+    let mut sheet = Pixmap::new(w, h).unwrap();
+    sheet.fill(color(BG));
+
+    fill_rect(&mut sheet, pad as f32, pad as f32, (w - 2 * pad) as f32, (header_h - pad) as f32, HEADER_BG);
+    draw_text(
+        &mut sheet,
+        font,
+        pad as f32 + (label_w - pad) as f32 * 0.5,
+        pad as f32 + (header_h - pad) as f32 * 0.5,
+        title,
+        20.0,
+        FG,
+    );
+    for (ci, (cname, _)) in cols.iter().enumerate() {
+        let x = pad + label_w + ci as u32 * (tw + pad);
+        draw_text(
+            &mut sheet,
+            font,
+            x as f32 + tw as f32 * 0.5,
+            pad as f32 + (header_h - pad) as f32 * 0.5,
+            cname,
+            22.0,
+            FG,
+        );
+    }
+
+    for (ri, (label, pet_id, outfit)) in rows.iter().enumerate() {
+        let c = all.iter().find(|c| c.id == *pet_id).unwrap();
+        let y = pad + header_h + ri as u32 * (th + pad);
+        fill_rect(&mut sheet, pad as f32, y as f32, (label_w - pad) as f32, th as f32, ROW_BG);
+        draw_text(
+            &mut sheet,
+            font,
+            pad as f32 + (label_w - pad) as f32 * 0.5,
+            y as f32 + th as f32 * 0.5,
+            label,
+            22.0,
+            FG,
+        );
+        for (ci, (_, st)) in cols.iter().enumerate() {
+            let x = pad + label_w + ci as u32 * (tw + pad);
+            fill_rect(&mut sheet, x as f32, y as f32, tw as f32, th as f32, TILE_BG);
+            let (tile, probs) = gpu.dressed(c, outfit, wdb, st, scale).unwrap();
+            assert!(probs.is_empty(), "{label}: {probs:?}");
+            blit_fit(&mut sheet, &tile, x as f32, y as f32, tw as f32, th as f32);
+        }
+    }
+    sheet.save_png(out).unwrap();
+    println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
+}
+
 fn main() {
-    let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "batch2-preview".into()));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let samples_only = args.iter().any(|a| a == "--samples");
+    let dir = PathBuf::from(
+        args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| "batch2-preview".into()),
+    );
     std::fs::create_dir_all(&dir).unwrap();
     let gpu = Offscreen::new().unwrap();
     let font = load_font();
     let all = builtins();
+    if samples_only {
+        let pets = [("猫", "marmalade"), ("兔", "bunny"), ("柯基", "corgi"), ("萨摩耶", "samoyed")];
+        let bear_rows: Vec<_> = pets.iter().map(|(n, id)| (*n, *id, single("bear-hood"))).collect();
+        render_sample_sheet(&gpu, &font, &all, "小熊头套", &bear_rows, &dir.join("sample_bear_hood.png"));
+
+        let mut cloak_rows: Vec<_> = pets.iter().map(|(n, id)| (*n, *id, single("grand-cloak"))).collect();
+        cloak_rows.push(("普通披风(对照)", "marmalade", single("cape")));
+        render_sample_sheet(&gpu, &font, &all, "大披风", &cloak_rows, &dir.join("sample_grand_cloak.png"));
+
+        let mut maid_rows: Vec<_> =
+            pets.iter().map(|(n, id)| (*n, *id, combo(&["maid-dress", "maid-apron"]))).collect();
+        maid_rows.push(("仅连衣裙(猫)", "marmalade", single("maid-dress")));
+        render_sample_sheet(
+            &gpu,
+            &font,
+            &all,
+            "女仆连衣裙+围裙",
+            &maid_rows,
+            &dir.join("sample_maid_dress_apron.png"),
+        );
+
+        let apron_rows: Vec<_> = pets.iter().map(|(n, id)| (*n, *id, single("maid-apron"))).collect();
+        render_sample_sheet(
+            &gpu,
+            &font,
+            &all,
+            "女仆围裙（单穿）",
+            &apron_rows,
+            &dir.join("sample_maid_apron_solo.png"),
+        );
+
+        // 统计样品的形状数和裁剪面积（scale=1.0，与 culling.rs 口径一致）
+        let wdb = Wardrobe::builtin();
+        let whole = 240.0 * 220.0;
+        let sample_sets: [(&str, Outfit); 5] = [
+            ("小熊头套", single("bear-hood")),
+            ("大披风", single("grand-cloak")),
+            ("女仆连衣裙", single("maid-dress")),
+            ("女仆围裙", single("maid-apron")),
+            ("女仆连衣裙+围裙", combo(&["maid-dress", "maid-apron"])),
+        ];
+        for (name, outfit) in &sample_sets {
+            let mut max_prims = 0usize;
+            let mut areas = Vec::new();
+            for (_, pid) in &pets {
+                let c = all.iter().find(|c| c.id == *pid).unwrap();
+                let skin = gpu.load(c).unwrap();
+                for act in Act::ALL {
+                    let st = State::still(act, 0.6, -0.8, 1.6);
+                    let mut p = cat_core::Puppet::new(c);
+                    p.wear(outfit, wdb);
+                    p.snap(&st);
+                    let dr = p.draw(&st);
+                    if let cat_core::Drawing::Rig(r) = &dr {
+                        max_prims = max_prims.max(r.prims.len());
+                    }
+                    gpu.renderer().counts();
+                    gpu.image(&dr, &skin, 1.0).unwrap();
+                    areas.push(gpu.renderer().counts().shaded as f64 / whole);
+                }
+            }
+            let mean = areas.iter().sum::<f64>() / areas.len() as f64;
+            let most = areas.iter().cloned().fold(0.0, f64::max);
+            println!("STATS {name}: max_prims={max_prims}, mean_area={mean:.3}, max_area={most:.3}");
+        }
+        return;
+    }
     render_items_sheet(&gpu, &font, &all, "头饰单品 (13)", &HEAD_ITEMS, &dir.join("batch2_head_overview.png"));
     render_items_sheet(&gpu, &font, &all, "其余单品 (13)", &OTHER_ITEMS, &dir.join("batch2_other_items_overview.png"));
     render_sets_sheet(&gpu, &font, &all, &dir.join("batch2_sets_overview.png"));

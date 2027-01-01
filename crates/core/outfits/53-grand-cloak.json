@@ -5,11 +5,21 @@
   "slot": "back",
   "colors": ["B52B36", "F0C850"],
   "shapes": [
-    { "type": "capsule", "from": [15.5, 0, 3.2], "to": [-29.0, 0, -10.5], "radii": [5.4, 7.0], "sway": [0, 1.4], "blend": 2.2, "color": 1 },
-    { "type": "capsule", "from": [15.5, 5.4, 1.5], "to": [-28.0, 9.8, -12.5], "radii": [5.2, 6.6], "sway": [0, 1.4], "blend": 2.2, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [15.5, 10.4, -1.8], "to": [-26.2, 17.6, -15.0], "radii": [4.8, 6.0], "sway": [0, 1.4], "blend": 2.2, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [15.8, 13.4, -5.8], "to": [-22.5, 21.5, -17.2], "radii": [4.4, 5.0], "sway": [0, 1.2], "blend": 1.8, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [14.5, 11.6, -1.2], "to": [24.8, 0.0, -14.8], "radii": [3.0, 3.8], "blend": 1.2, "mirror": true, "color": 2 },
-    { "type": "capsule", "from": [-30.0, 0, -11.5], "to": [-23.2, 21.8, -18.0], "radii": [3.0, 3.0], "sway": [1.4, 1.2], "mirror": true, "color": 2 }
+    {
+      "type": "drape",
+      "anchor": "cloak",
+      "top": [-3.0, 0.0, 1.8],
+      "bot": [-6.0, 0.0, -19.5],
+      "radii": [17.8, 28.5],
+      "aspect": 1.44,
+      "open": 0.60,
+      "pleats": 12.0,
+      "trim_width": 0.12,
+      "collar_close": 0.48,
+      "collar_trim": 0.14,
+      "clasp_size": 0.46,
+      "sway": 1.4,
+      "color": 1
+    }
   ]
 }

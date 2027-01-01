@@ -317,6 +317,17 @@ impl Renderer {
         u.view = [v.scale, v.height as f32, prims.len() as f32, u.view[3]];
         u.head_c[0] -= ox;
         u.head_c[1] -= oy;
+        for d in &mut u.drapes {
+            if d.top[3] > 0.0 {
+                d.top[0] -= ox;
+                d.top[1] -= oy;
+                d.bot[0] -= ox;
+                d.bot[1] -= oy;
+                for i in 0..4 {
+                    d.sh[i] -= v.origin[i % 2];
+                }
+            }
+        }
         self.queue.write_buffer(&self.rig_uniforms, 0, bytemuck::bytes_of(&u));
         self.queue.write_buffer(&self.rig_prims, 0, bytemuck::cast_slice(&prims));
     }
