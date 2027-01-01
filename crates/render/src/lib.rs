@@ -120,9 +120,9 @@ impl Renderer {
         };
         let wgsl = |text: &'static str| wgpu::ShaderSource::Wgsl(text.into());
         let constants = [("CULL", f64::from(u8::from(cull)))];
-        let rig = pipeline("cat", wgsl(include_str!("cat.wgsl")), None, &constants);
-        let picture = pipeline("picture", wgsl(include_str!("picture.wgsl")), None, &[]);
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let rig = pipeline("cat", wgsl(include_str!("cat.wgsl")), over, &constants);
+        let picture = pipeline("picture", wgsl(include_str!("picture.wgsl")), over, &[]);
         // 垫在已经画好的角色下面，与先画小图再画角色的效果相同。
         let under = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
@@ -231,21 +231,58 @@ impl Renderer {
         self.draw_with(drawing, skin, target, view, &Layers::default());
     }
 
+    /// 保留 `target` 已有画面，把角色按预乘透明度叠画在上面。用于同一绘图上下文中画多个角色。
+    pub fn draw_over(&self, drawing: &Drawing, skin: &Skin, target: &wgpu::TextureView, view: View) {
+        self.draw_mode(drawing, skin, target, view, &Layers::default(), false);
+    }
+
+    /// 清空 `target` 为全透明。
+    pub fn clear(&self, target: &wgpu::TextureView) {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
     /// 与 [`Renderer::draw`] 相同，并在同一次提交里画上 `layers`。
     pub fn draw_with(&self, drawing: &Drawing, skin: &Skin, target: &wgpu::TextureView, view: View, layers: &Layers) {
+        self.draw_mode(drawing, skin, target, view, layers, true);
+    }
+
+    fn draw_mode(
+        &self,
+        drawing: &Drawing,
+        skin: &Skin,
+        target: &wgpu::TextureView,
+        view: View,
+        layers: &Layers,
+        clear: bool,
+    ) {
         let size = target.texture().size();
         match drawing {
             Drawing::Rig(f) => {
                 self.write_rig(f, view);
                 let area = if self.cull { clip::bounds(f, view, size) } else { [0, 0, size.width, size.height] };
-                self.pass(target, &self.rig, &[&self.rig_group], area, layers);
+                self.pass(target, &self.rig, &[&self.rig_group], area, layers, clear);
             }
             Drawing::Picture(f) => {
                 self.write_picture(f, view);
                 let art = skin.0.as_ref().expect("图片角色要用自己的 Skin");
                 let area =
                     if self.cull { clip::picture_bounds(f, view, size) } else { [0, 0, size.width, size.height] };
-                self.pass(target, &self.picture, &[&self.picture_group, art], area, layers);
+                self.pass(target, &self.picture, &[&self.picture_group, art], area, layers, clear);
             }
         }
     }
@@ -258,18 +295,17 @@ impl Renderer {
         groups: &[&wgpu::BindGroup],
         area: [u32; 4],
         layers: &Layers,
+        clear: bool,
     ) {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
+            let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 timestamp_writes: self.timer.as_ref().and_then(timer::Timer::writes),
                 ..Default::default()
@@ -283,7 +319,11 @@ impl Renderer {
                 pass.set_scissor_rect(x, y, w, h);
                 pass.draw(0..3, 0..1);
             }
-            layers.draw(self, &mut pass, target.texture().size());
+            let target_size = target.texture().size();
+            layers.draw(self, &mut pass, target_size);
+            // WebGL2 的 present 通过 blitFramebuffer 复制到画布，且受当前裁剪框影响；
+            // 结束前把裁剪框还原为全画布，避免最后一次局部裁剪挡住整幅输出。
+            pass.set_scissor_rect(0, 0, target_size.width, target_size.height);
         }
         self.count(|c| {
             c.submits += 1;
