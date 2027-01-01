@@ -1657,7 +1657,13 @@ async function boot(): Promise<void> {
     pgPet.setTransform(`translate3d(${(pgX - w * 0.5).toFixed(1)}px, ${(pgY - h * 0.74).toFixed(1)}px, 0) scale(1, 1)`);
   }
 
-  // Pre-warm the tiny 17 KB thumbnail atlas only after Hero settles (never blocks first paint or mid-scroll)
+  // Pre-warm lazy @font-face weights (500 Regular) & tiny 17 KB thumbnail atlas after Hero paints
+  // so Windows DirectWrite never stalls mid-scroll when #playground first enters the viewport.
+  if (document.fonts && typeof document.fonts.load === 'function') {
+    void document.fonts.load('500 16px "DeskPaw Sans"', 'A网');
+    void document.fonts.load('700 16px "DeskPaw Sans"', 'A网');
+    void document.fonts.load('900 48px "DeskPaw Display"', 'A换');
+  }
   window.setTimeout(() => {
     if (!document.hidden) ensureThumbAtlas();
   }, 1400);
