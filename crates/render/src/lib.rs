@@ -121,8 +121,10 @@ impl Renderer {
         let wgsl = |text: &'static str| wgpu::ShaderSource::Wgsl(text.into());
         let constants = [("CULL", f64::from(u8::from(cull)))];
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let rig = pipeline("cat", wgsl(include_str!("cat.wgsl")), over, &constants);
-        let picture = pipeline("picture", wgsl(include_str!("picture.wgsl")), over, &[]);
+        // 桌面端保持原有无混合管线；网页端需在同一画布上叠画舞台角色与光标宠物，仅对 wasm32 启用预乘混合。
+        let rig_blend = if cfg!(target_arch = "wasm32") { over } else { None };
+        let rig = pipeline("cat", wgsl(include_str!("cat.wgsl")), rig_blend, &constants);
+        let picture = pipeline("picture", wgsl(include_str!("picture.wgsl")), rig_blend, &[]);
         // 垫在已经画好的角色下面，与先画小图再画角色的效果相同。
         let under = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
@@ -231,12 +233,27 @@ impl Renderer {
         self.draw_with(drawing, skin, target, view, &Layers::default());
     }
 
-    /// 保留 `target` 已有画面，把角色按预乘透明度叠画在上面。用于同一绘图上下文中画多个角色。
-    pub fn draw_over(&self, drawing: &Drawing, skin: &Skin, target: &wgpu::TextureView, view: View) {
-        self.draw_mode(drawing, skin, target, view, &Layers::default(), false);
+    /// 网页端：清空 `target` 并画出角色，同时将裁剪框顶部限制在 `clip_top` 像素以下（避免滚出视口时盖住顶栏）。
+    #[cfg(target_arch = "wasm32")]
+    pub fn draw_clipped(
+        &self,
+        drawing: &Drawing,
+        skin: &Skin,
+        target: &wgpu::TextureView,
+        view: View,
+        clip_top: u32,
+    ) {
+        self.draw_mode(drawing, skin, target, view, &Layers::default(), true, clip_top);
     }
 
-    /// 清空 `target` 为全透明。
+    /// 网页端：保留 `target` 已有画面，把角色按预乘透明度叠画在上面。用于同一绘图上下文中画多个角色。
+    #[cfg(target_arch = "wasm32")]
+    pub fn draw_over(&self, drawing: &Drawing, skin: &Skin, target: &wgpu::TextureView, view: View) {
+        self.draw_mode(drawing, skin, target, view, &Layers::default(), false, 0);
+    }
+
+    /// 网页端：清空 `target` 为全透明。
+    #[cfg(target_arch = "wasm32")]
     pub fn clear(&self, target: &wgpu::TextureView) {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -258,7 +275,7 @@ impl Renderer {
 
     /// 与 [`Renderer::draw`] 相同，并在同一次提交里画上 `layers`。
     pub fn draw_with(&self, drawing: &Drawing, skin: &Skin, target: &wgpu::TextureView, view: View, layers: &Layers) {
-        self.draw_mode(drawing, skin, target, view, layers, true);
+        self.draw_mode(drawing, skin, target, view, layers, true, 0);
     }
 
     fn draw_mode(
@@ -269,20 +286,29 @@ impl Renderer {
         view: View,
         layers: &Layers,
         clear: bool,
+        clip_top: u32,
     ) {
         let size = target.texture().size();
+        let apply_clip = |mut area: [u32; 4]| {
+            if clip_top > area[1] {
+                let cut = (clip_top - area[1]).min(area[3]);
+                area[1] += cut;
+                area[3] -= cut;
+            }
+            area
+        };
         match drawing {
             Drawing::Rig(f) => {
                 self.write_rig(f, view);
                 let area = if self.cull { clip::bounds(f, view, size) } else { [0, 0, size.width, size.height] };
-                self.pass(target, &self.rig, &[&self.rig_group], area, layers, clear);
+                self.pass(target, &self.rig, &[&self.rig_group], apply_clip(area), layers, clear);
             }
             Drawing::Picture(f) => {
                 self.write_picture(f, view);
                 let art = skin.0.as_ref().expect("图片角色要用自己的 Skin");
                 let area =
                     if self.cull { clip::picture_bounds(f, view, size) } else { [0, 0, size.width, size.height] };
-                self.pass(target, &self.picture, &[&self.picture_group, art], area, layers, clear);
+                self.pass(target, &self.picture, &[&self.picture_group, art], apply_clip(area), layers, clear);
             }
         }
     }
@@ -322,7 +348,8 @@ impl Renderer {
             let target_size = target.texture().size();
             layers.draw(self, &mut pass, target_size);
             // WebGL2 的 present 通过 blitFramebuffer 复制到画布，且受当前裁剪框影响；
-            // 结束前把裁剪框还原为全画布，避免最后一次局部裁剪挡住整幅输出。
+            // 仅在 wasm32 上于通道结束前还原全画布裁剪框，不影响桌面端命令流。
+            #[cfg(target_arch = "wasm32")]
             pass.set_scissor_rect(0, 0, target_size.width, target_size.height);
         }
         self.count(|c| {

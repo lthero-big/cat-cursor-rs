@@ -167,7 +167,7 @@ jobs:
         with:
           workspaces: site/wasm
       - run: npm --prefix site ci
-      - run: npm --prefix site run typecheck
       - run: npm --prefix site run build
+      - run: npm --prefix site run typecheck
       - name: Verify built assets
         run: test -s site/dist/index.html && test -s site/dist/main.js && test -s site/dist/style.css && test -s site/dist/pkg/deskpaw_web_bg.wasm

@@ -316,16 +316,16 @@ export const COPY: Record<Lang, CopyBundle> = {
     footerTitle: '轻巧留在桌面，不打扰手头的事。',
     footerStats: (c) =>
       `数据直接读取自核心代码：${c.characters} 个内置角色 · ${c.outfits} 件可搭配服饰 · ${c.idleMoves} 种闲置小动作 · ${c.acts} 种状态动作。`,
-    footerPrivacy: '仅在主动检查与下载更新时联网；本页不加载第三方脚本、字体或统计跟踪。',
+    footerPrivacy: '只在检查和下载更新时联网，不上传任何数据；本页不加载第三方脚本、字体或统计跟踪。',
     footerNoticeHeading: '参考与移植来源（NOTICE.md）',
     footerNoticeBody:
       '本项目参考并移植自 brocketdesign/cat-cursor（v1.4，提交 f4417f81）。上游未声明许可证，相关权利归原作者所有，对应关系见仓库 docs/porting.md 与 NOTICE.md。',
-    footerLicenseHeading: '开源许可',
+    footerLicenseHeading: '许可',
     footerLicenseBody:
       'DeskPaw 自己编写的部分采用 MITNC-1.1 许可公开，不包括上述上游移植内容。',
     footerFontsHeading: '随站字体',
     footerFontsBody:
-      'Rubik、JetBrains Mono 与思源黑体（Source Han Sans SC / Noto Sans CJK SC）均按 SIL OFL 1.1 随站裁剪分发。',
+      'Rubik、JetBrains Mono、Noto Sans CJK SC 与基于思源黑体 Heavy 裁剪改名的 DeskPaw Display SC，均按 SIL OFL 1.1 随站分发。',
     footerRepoLink: '查看 GitHub 仓库',
   },
   en: {
@@ -354,7 +354,8 @@ export const COPY: Record<Lang, CopyBundle> = {
     footerTitle: 'Lightweight company for your desktop, never in the way.',
     footerStats: (c) =>
       `Read live from cat-core: ${c.characters} built-in characters · ${c.outfits} outfit pieces · ${c.idleMoves} idle moves · ${c.acts} animation states.`,
-    footerPrivacy: 'Offline by default except manual update checks. Zero analytics, trackers, or third-party requests.',
+    footerPrivacy:
+      'Connects to the internet only to check for and download updates, and never uploads any data. Zero analytics, trackers, or third-party requests.',
     footerNoticeHeading: 'Attribution & Porting (NOTICE.md)',
     footerNoticeBody:
       'References and ports portions of brocketdesign/cat-cursor (v1.4, commit f4417f81). Upstream declares no license; all rights remain with its original author. See NOTICE.md and docs/porting.md.',
@@ -363,7 +364,7 @@ export const COPY: Record<Lang, CopyBundle> = {
       'Original code written for DeskPaw is licensed under MITNC-1.1, excluding upstream-ported portions.',
     footerFontsHeading: 'Bundled Fonts',
     footerFontsBody:
-      'Rubik, JetBrains Mono, and Source Han Sans SC / Noto Sans CJK SC are self-hosted and subsetted under SIL OFL 1.1.',
+      'Rubik, JetBrains Mono, Noto Sans CJK SC, and DeskPaw Display SC (renamed subset derived from Source Han Sans SC Heavy) are self-hosted under SIL OFL 1.1.',
     footerRepoLink: 'View on GitHub',
   },
 };

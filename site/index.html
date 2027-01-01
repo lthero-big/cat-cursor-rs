@@ -17,8 +17,9 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <!-- Full-viewport smooth color backdrop that interpolates per animal -->
+    <!-- Dual-layer crisp color-block backdrop: new animal color expands cleanly as a circle from the pet's feet -->
     <div id="color-backdrop" aria-hidden="true"></div>
+    <div id="color-backdrop-wipe" aria-hidden="true"></div>
 
     <!-- Single shared WebGL2/WebGPU canvas rendering both stage character & full-page cursor pet -->
     <canvas id="pet-canvas" aria-hidden="true"></canvas>
@@ -137,6 +138,9 @@
             <h2 class="poster-title showcase-display" id="showcase-title" aria-live="polite">
               橘猫
             </h2>
+            <div class="poster-title showcase-display showcase-display-wipe" id="showcase-title-wipe" aria-hidden="true">
+              橘猫
+            </div>
 
             <div class="stage-anchor showcase-anchor" id="showcase-stage-anchor" aria-hidden="true">
               <img
@@ -182,7 +186,7 @@
             数据直接读取自核心代码：20 个内置角色 · 20 件可搭配服饰 · 6 种闲置小动作 · 22 种状态动作。
           </p>
           <p class="footer-privacy" id="footer-privacy">
-            仅在主动检查与下载更新时联网；本页不加载第三方脚本、字体或统计跟踪。
+            只在检查和下载更新时联网，不上传任何数据；本页不加载第三方脚本、字体或统计跟踪。
           </p>
         </div>
 
@@ -195,7 +199,7 @@
           </div>
 
           <div class="footer-col">
-            <h3 id="footer-license-heading">开源许可</h3>
+            <h3 id="footer-license-heading">许可</h3>
             <p id="footer-license-body">
               DeskPaw 自己编写的部分采用 MITNC-1.1 许可公开，不包括上述上游移植内容。
             </p>
@@ -204,7 +208,7 @@
           <div class="footer-col">
             <h3 id="footer-fonts-heading">随站字体</h3>
             <p id="footer-fonts-body">
-              Rubik、JetBrains Mono 与思源黑体（Source Han Sans SC / Noto Sans CJK SC）均按 SIL OFL 1.1 随站裁剪分发。
+              Rubik、JetBrains Mono、Noto Sans CJK SC 与基于思源黑体 Heavy 裁剪改名的 DeskPaw Display SC，均按 SIL OFL 1.1 随站分发。
             </p>
           </div>
         </div>

@@ -2,16 +2,18 @@
 """Subset self-hosted SIL OFL 1.1 fonts for DeskPaw's landing page.
 
 Generates compact WOFF2 files in `site/public/fonts/`:
-  - rubik-black.woff2         (Rubik 900, Latin display)
-  - rubik-bold.woff2          (Rubik 700, Latin UI / buttons)
-  - rubik-medium.woff2        (Rubik 500, Latin body)
-  - jetbrains-mono-bold.woff2 (JetBrains Mono 700, catalog indices)
-  - shs-sc-heavy.woff2        (Source Han Sans SC Heavy 900, Chinese display subset)
-  - noto-sc-bold.woff2        (Noto Sans CJK SC Bold 700, Chinese UI/buttons subset)
-  - noto-sc-regular.woff2     (Noto Sans CJK SC Regular 400, Chinese body subset)
+  - rubik-black.woff2              (Rubik 900, Latin display)
+  - rubik-bold.woff2               (Rubik 700, Latin UI / buttons)
+  - rubik-medium.woff2             (Rubik 500, Latin body)
+  - jetbrains-mono-bold.woff2      (JetBrains Mono 700, catalog indices)
+  - deskpaw-display-sc-heavy.woff2 (Renamed subset derived from Source Han Sans SC Heavy 900)
+  - noto-sc-bold.woff2             (Noto Sans CJK SC Bold 700, Chinese UI/buttons subset)
+  - noto-sc-regular.woff2          (Noto Sans CJK SC Regular 400, Chinese body subset)
 
 Chinese subsets are automatically derived from all characters used in
 `site/src/data.ts` and `site/index.html` (plus digits & CJK punctuation).
+Per SIL OFL 1.1, the modified subset derived from Source Han Sans SC is renamed
+so it does not contain Adobe's Reserved Font Name "Source".
 """
 
 from __future__ import annotations
@@ -40,6 +42,54 @@ def collect_site_chars() -> str:
     return "".join(sorted(chars))
 
 
+def rename_font_tables(font: TTFont, family: str, style: str, ps_name: str) -> None:
+    """Replace internal name & CFF strings so modified subsets obey OFL Reserved Font Name rules."""
+    full_name = f"{family} {style}"
+    name_table = font["name"]
+    replacements = {
+        1: family,
+        2: style,
+        3: f"1.000;DESKPAW;{ps_name}",
+        4: full_name,
+        6: ps_name,
+        16: family,
+        17: style,
+    }
+    for rec in list(name_table.names):
+        if rec.nameID in replacements:
+            name_table.setName(
+                replacements[rec.nameID],
+                rec.nameID,
+                rec.platformID,
+                rec.platEncID,
+                rec.langID,
+            )
+        else:
+            try:
+                text = rec.toUnicode()
+            except UnicodeDecodeError:
+                continue
+            if "source" in text.lower():
+                cleaned = (
+                    text.replace("Source Han Sans SC", family)
+                    .replace("SourceHanSansSC", ps_name.split("-")[0])
+                    .replace("Source", "DeskPaw")
+                    .replace("SOURCE", "DESKPAW")
+                )
+                name_table.setName(cleaned, rec.nameID, rec.platformID, rec.platEncID, rec.langID)
+    if "CFF " in font:
+        cff = font["CFF "].cff
+        cff.fontNames = [ps_name]
+        td = cff.topDictIndex[0]
+        td.FullName = full_name
+        td.FamilyName = family
+        if hasattr(td, "Notice") and td.Notice and "source" in td.Notice.lower():
+            td.Notice = "Derived under SIL OFL 1.1; renamed to DeskPaw Display SC."
+        if hasattr(td, "ROS"):
+            # Clear Adobe Source references in Registry/Ordering only if needed; keep Identity-0 valid.
+            pass
+
+
 def subset_to_woff2(
     src: Path,
     dst: Path,
@@ -48,6 +98,7 @@ def subset_to_woff2(
     wght: int | None = None,
     font_number: int = -1,
     only_non_ascii: bool = False,
+    rename: tuple[str, str, str] | None = None,
 ) -> None:
     if font_number >= 0:
         font = TTFont(src, fontNumber=font_number)
@@ -65,6 +116,8 @@ def subset_to_woff2(
     subsetter = Subsetter(options=options)
     subsetter.populate(text=text)
     subsetter.subset(font)
+    if rename is not None:
+        rename_font_tables(font, *rename)
     dst.parent.mkdir(parents=True, exist_ok=True)
     font.save(dst)
     size_kb = dst.stat().st_size / 1024
@@ -89,9 +142,18 @@ def main() -> None:
     subset_to_woff2(args.src_dir / "Rubik-VF.ttf", OUT_DIR / "rubik-medium.woff2", latin_text, wght=500)
     subset_to_woff2(args.src_dir / "JetBrainsMono-VF.ttf", OUT_DIR / "jetbrains-mono-bold.woff2", mono_text, wght=700)
 
-    # Chinese display (weight 900 Heavy) + UI bold (700) + body regular (400).
+    # Chinese display (weight 900 Heavy, renamed per OFL Reserved Font Name 'Source') + UI bold (700) + body regular (400).
     # Face index 2 in NotoSansCJK-*.ttc is Noto Sans CJK SC (Simplified Chinese).
-    subset_to_woff2(args.src_dir / "SourceHanSansSC-Heavy.otf", OUT_DIR / "shs-sc-heavy.woff2", all_text, only_non_ascii=True)
+    subset_to_woff2(
+        args.src_dir / "SourceHanSansSC-Heavy.otf",
+        OUT_DIR / "deskpaw-display-sc-heavy.woff2",
+        all_text,
+        only_non_ascii=True,
+        rename=("DeskPaw Display SC", "Heavy", "DeskPawDisplaySC-Heavy"),
+    )
+    old_shs = OUT_DIR / "shs-sc-heavy.woff2"
+    if old_shs.exists():
+        old_shs.unlink()
     subset_to_woff2(args.noto_bold_ttc, OUT_DIR / "noto-sc-bold.woff2", all_text, font_number=2, only_non_ascii=True)
     subset_to_woff2(args.noto_reg_ttc, OUT_DIR / "noto-sc-regular.woff2", all_text, font_number=2, only_non_ascii=True)
 

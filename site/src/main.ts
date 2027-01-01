@@ -9,27 +9,6 @@ declare global {
   }
 }
 
-interface HexRgb {
-  r: number;
-  g: number;
-  b: number;
-}
-
-function parseHex(hex: string): HexRgb {
-  const n = parseInt(hex.slice(1), 16);
-  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
-}
-
-function mixHex(a: string, b: string, t: number): string {
-  const u = Math.max(0, Math.min(1, t));
-  const ca = parseHex(a);
-  const cb = parseHex(b);
-  const r = Math.round(ca.r + (cb.r - ca.r) * u);
-  const g = Math.round(ca.g + (cb.g - ca.g) * u);
-  const bl = Math.round(ca.b + (cb.b - ca.b) * u);
-  return `rgb(${r}, ${g}, ${bl})`;
-}
-
 function smoothstep(x: number): number {
   const t = Math.max(0, Math.min(1, x));
   return t * t * (3 - 2 * t);
@@ -67,6 +46,11 @@ function fallbackUrl(id: string): string {
   return `./fallbacks/${id}.png`;
 }
 
+/** Nearest lively side-profile heading in the front hemisphere (never turns back-facing). */
+function sideProfileHeading(baseHeading: number): number {
+  return baseHeading > -Math.PI * 0.5 ? -0.38 : -Math.PI + 0.38;
+}
+
 class LandingApp {
   private lang: Lang = 'zh';
   private counts: CatalogCounts = { ...DEFAULT_COUNTS };
@@ -77,12 +61,12 @@ class LandingApp {
   private reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   private reducedMotion = this.reducedMotionQuery.matches;
 
+  /** Single source of truth for the active animal index (title, blurb, counter, active pill, stage & cursor pet). */
   private activeIndex = 0;
-  private lastAppliedThemeIndex = -1;
   private lastScrollY = -1;
   private smoothStageX = window.innerWidth * 0.5;
   private smoothStageY = window.innerHeight * 0.55;
-  private smoothStageScale = 1.6;
+  private smoothStageScale = 1.8;
   private stageLayoutReady = false;
 
   private rafId: number | null = null;
@@ -92,12 +76,17 @@ class LandingApp {
   private frameTimes: number[] = [];
 
   private readonly canvas = document.getElementById('pet-canvas') as HTMLCanvasElement;
+  private readonly backdropWipe = document.getElementById('color-backdrop-wipe') as HTMLDivElement;
   private readonly pointerDot = document.getElementById('pointer-dot') as HTMLDivElement;
   private readonly themeMeta = document.getElementById('theme-color-meta') as HTMLMetaElement;
+  private readonly topBar = document.querySelector('.top-bar') as HTMLElement;
   private readonly heroAnchor = document.getElementById('hero-stage-anchor') as HTMLDivElement;
   private readonly showcaseAnchor = document.getElementById('showcase-stage-anchor') as HTMLDivElement;
+  private readonly showcaseStageWrap = document.querySelector('.showcase-stage-wrap') as HTMLDivElement;
+  private readonly showcaseTop = document.querySelector('.showcase-top') as HTMLDivElement;
   private readonly showcaseTrack = document.getElementById('animals') as HTMLElement;
   private readonly showcaseTitle = document.getElementById('showcase-title') as HTMLHeadingElement;
+  private readonly showcaseTitleWipe = document.getElementById('showcase-title-wipe') as HTMLDivElement;
   private readonly animalPills = document.getElementById('animal-pills') as HTMLElement;
   private readonly cursorToggle = document.getElementById('cursor-toggle') as HTMLButtonElement;
   private readonly langToggle = document.getElementById('lang-toggle') as HTMLButtonElement;
@@ -118,7 +107,7 @@ class LandingApp {
   async start(): Promise<void> {
     this.buildAnimalPills();
     this.applyLanguage();
-    this.applyAnimalTheme(ANIMALS[0], ANIMALS[0], 0, 0);
+    this.applyWipeState(0, 0, 0, 0);
     this.applyCursorClass();
     this.applyReducedMotionState();
     this.bindEvents();
@@ -152,10 +141,10 @@ class LandingApp {
       this.engine.set_cursor_enabled(this.cursorEnabled);
       this.updateShowcaseFromScroll(true);
 
-      // Seed initial cursor pet gently beside top-right of hero stage so it's alive immediately.
+      // Seed initial cursor pet beside top-right of hero stage so it's alive immediately.
       if (!this.isCoarsePointer) {
-        const ix = Math.min(window.innerWidth - 96, window.innerWidth * 0.72);
-        const iy = Math.max(120, window.innerHeight * 0.36);
+        const ix = Math.min(window.innerWidth - 96, window.innerWidth * 0.74);
+        const iy = Math.max(110, window.innerHeight * 0.36);
         this.engine.pointer_move(ix, iy, false);
       }
 
@@ -186,8 +175,9 @@ class LandingApp {
       btn.type = 'button';
       btn.className = 'animal-pill';
       btn.dataset.index = String(idx);
-      btn.setAttribute('aria-current', idx === this.activeIndex ? 'true' : 'false');
-      btn.classList.toggle('is-active', idx === this.activeIndex);
+      const isCurrent = idx === this.activeIndex;
+      btn.setAttribute('aria-current', isCurrent ? 'true' : 'false');
+      btn.classList.toggle('is-active', isCurrent);
       btn.innerHTML = `<span class="pill-num">${animal.indexLabel}</span><span class="pill-name">${animal[this.lang].name}</span>`;
       btn.addEventListener('click', () => this.selectAnimal(idx));
       this.animalPills.appendChild(btn);
@@ -197,9 +187,8 @@ class LandingApp {
   private selectAnimal(index: number): void {
     const clamped = Math.max(0, Math.min(ANIMALS.length - 1, index));
     if (this.reducedMotion) {
-      this.activeIndex = clamped;
+      this.applyWipeState(clamped, clamped, 0, clamped);
       const animal = ANIMALS[clamped];
-      this.applyAnimalTheme(animal, animal, 0, clamped);
       this.engine?.set_showcase_state(animal.id, '', 0, 0, animal.heading);
       return;
     }
@@ -222,6 +211,7 @@ class LandingApp {
       this.lang = this.lang === 'zh' ? 'en' : 'zh';
       safeStorageSet('deskpaw-lang', this.lang);
       this.applyLanguage();
+      this.updateShowcaseFromScroll(false);
     });
 
     this.hopBtn.addEventListener('click', () => {
@@ -237,6 +227,7 @@ class LandingApp {
     window.addEventListener(
       'scroll',
       () => {
+        this.lastScrollY = window.scrollY;
         this.updateShowcaseFromScroll(false);
       },
       { passive: true },
@@ -275,7 +266,8 @@ class LandingApp {
         this.pointerDot.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0)`;
         this.pointerDot.classList.toggle('is-hovering', overInteractive);
         document.body.classList.add('pointer-visible');
-        this.engine?.pointer_move(e.clientX, e.clientY, overText);
+        // Shrink gently when hovering text or buttons so button labels stay crystal clear while pet stays visible above.
+        this.engine?.pointer_move(e.clientX, e.clientY, overText || overInteractive);
       },
       { passive: true },
     );
@@ -288,7 +280,8 @@ class LandingApp {
         return;
       }
       this.pointerDot.classList.add('is-pressing');
-      this.engine?.pointer_move(e.clientX, e.clientY, this.isOverSelectableText(e.target));
+      const small = this.isOverSelectableText(e.target) || this.isOverInteractive(e.target);
+      this.engine?.pointer_move(e.clientX, e.clientY, small);
       this.engine?.pointer_button(e.button, true);
     });
 
@@ -389,7 +382,6 @@ class LandingApp {
     setText('footer-fonts-body', t.footerFontsBody);
     setText('footer-repo-link', t.footerRepoLink);
 
-    // Refresh pill names & active animal labels.
     this.animalPills.querySelectorAll<HTMLButtonElement>('.animal-pill').forEach((btn) => {
       const idx = Number(btn.dataset.index);
       const nameSpan = btn.querySelector('.pill-name');
@@ -398,15 +390,20 @@ class LandingApp {
       }
     });
 
-    this.updateAnimalCopy(this.activeIndex);
+    this.syncActiveAnimalUi(this.activeIndex);
     this.updateNotices();
   }
 
-  private updateAnimalCopy(index: number): void {
+  /**
+   * Single source of truth: atomically updates active index, counter, metadata, blurb,
+   * fallback image, and highlighted pill button so title & pill can NEVER desync.
+   */
+  private syncActiveAnimalUi(index: number): void {
+    this.activeIndex = index;
     const animal = ANIMALS[index] ?? ANIMALS[0];
     const loc = animal[this.lang];
     const t = COPY[this.lang];
-    this.showcaseTitle.textContent = loc.poster;
+
     const setText = (id: string, text: string) => {
       const el = document.getElementById(id);
       if (el) el.textContent = text;
@@ -415,6 +412,7 @@ class LandingApp {
     setText('animal-species', loc.species);
     setText('animal-move', loc.moveLabel);
     setText('animal-blurb', loc.blurb);
+
     if (this.webglFailed) {
       this.showcaseFallbackImg.src = fallbackUrl(animal.id);
     }
@@ -427,50 +425,93 @@ class LandingApp {
     });
   }
 
-  private applyAnimalTheme(from: AnimalChapter, to: AnimalChapter, mixT: number, activeIdx: number): void {
-    const bg = mixHex(from.bg, to.bg, mixT);
-    document.documentElement.style.setProperty('--stage-bg', bg);
-    this.themeMeta.content = mixT < 0.5 ? from.bg : to.bg;
+  /**
+   * Applies crisp dual-layer circular color-block wipe expanding outward from under the pet's feet.
+   * Zero RGB color mixing => zero muddy gray/brown mid-tones, 100% WCAG AA contrast at every scroll position.
+   */
+  private applyWipeState(loIdx: number, hiIdx: number, wipeT: number, activeIdx: number): void {
+    const lo: AnimalChapter = ANIMALS[loIdx] ?? ANIMALS[0];
+    const hi: AnimalChapter = ANIMALS[hiIdx] ?? lo;
+    const active: AnimalChapter = ANIMALS[activeIdx] ?? lo;
 
-    if (this.lastAppliedThemeIndex !== activeIdx) {
-      this.lastAppliedThemeIndex = activeIdx;
-      const cur = ANIMALS[activeIdx] ?? ANIMALS[0];
-      const root = document.documentElement.style;
-      root.setProperty('--stage-display', cur.display);
-      root.setProperty('--stage-ink', cur.ink);
-      root.setProperty('--stage-ink-soft', cur.inkSoft);
-      root.setProperty('--stage-pill-bg', cur.pillBg);
-      root.setProperty('--stage-pill-fg', cur.pillFg);
-      root.setProperty('--stage-shadow', cur.shadow);
-      root.setProperty('--stage-chip-bg', cur.darkBg ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.34)');
-      root.setProperty('--stage-chip-border', cur.darkBg ? 'rgba(255, 255, 255, 0.42)' : 'rgba(7, 32, 61, 0.28)');
-      this.updateAnimalCopy(activeIdx);
+    const root = document.documentElement.style;
+    root.setProperty('--stage-bg', lo.bg);
+    root.setProperty('--stage-wipe-bg', hi.bg);
+    root.setProperty('--stage-display', lo.display);
+    root.setProperty('--stage-wipe-display', hi.display);
+
+    // Base giant title shows outgoing animal on lo.bg; wipe layer reveals incoming animal on hi.bg inside exact same circle.
+    this.showcaseTitle.textContent = lo[this.lang].poster;
+    this.showcaseTitleWipe.textContent = hi[this.lang].poster;
+
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    const stage = this.computeStageAnchor();
+    const cx = stage.cx;
+    const cy = stage.feetY;
+    const maxR = Math.hypot(Math.max(cx, vw - cx), Math.max(cy, vh - cy)) + 16;
+    const r = wipeT <= 0.001 ? 0 : wipeT >= 0.999 ? maxR : wipeT * maxR;
+
+    if (r <= 0.5 || loIdx === hiIdx) {
+      this.backdropWipe.style.clipPath = `circle(0px at ${cx.toFixed(1)}px ${cy.toFixed(1)}px)`;
+      this.showcaseTitleWipe.style.clipPath = 'circle(0px at 50% 50%)';
+      this.showcaseTitle.style.maskImage = 'none';
+      this.showcaseTitle.style.webkitMaskImage = 'none';
+    } else {
+      this.backdropWipe.style.clipPath = `circle(${r.toFixed(1)}px at ${cx.toFixed(1)}px ${cy.toFixed(1)}px)`;
+      const wrapRect = this.showcaseStageWrap.getBoundingClientRect();
+      const localX = cx - wrapRect.left;
+      const localY = cy - wrapRect.top;
+      this.showcaseTitleWipe.style.clipPath = `circle(${r.toFixed(1)}px at ${localX.toFixed(1)}px ${localY.toFixed(1)}px)`;
+      const cutout = `radial-gradient(circle at ${localX.toFixed(1)}px ${localY.toFixed(1)}px, transparent ${r.toFixed(1)}px, #000 ${r.toFixed(1)}px)`;
+      this.showcaseTitle.style.maskImage = cutout;
+      this.showcaseTitle.style.webkitMaskImage = cutout;
     }
+
+    // Match top eyebrow ink to whichever crisp color block is currently behind the top corners!
+    const topRect = this.showcaseTop.getBoundingClientRect();
+    const distToTopEdge = Math.hypot(Math.max(cx - topRect.left, topRect.right - cx) * 0.72, Math.max(0, cy - (topRect.top + topRect.height * 0.5)));
+    const topTheme = r >= distToTopEdge && loIdx !== hiIdx ? hi : lo;
+    this.showcaseTop.style.setProperty('--stage-ink', topTheme.ink);
+
+    // Match main UI / bottom blurb ink to whichever crisp color block is currently behind the bottom text!
+    const bottomTheme = r >= vh * 0.28 && loIdx !== hiIdx ? hi : lo;
+    root.setProperty('--stage-ink', bottomTheme.ink);
+    root.setProperty('--stage-ink-soft', bottomTheme.inkSoft);
+    root.setProperty('--stage-pill-bg', active.pillBg);
+    root.setProperty('--stage-pill-fg', active.pillFg);
+    root.setProperty('--stage-shadow', active.shadow);
+    root.setProperty('--stage-chip-bg', bottomTheme.darkBg ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.34)');
+    root.setProperty('--stage-chip-border', bottomTheme.darkBg ? 'rgba(255, 255, 255, 0.42)' : 'rgba(7, 32, 61, 0.28)');
+
+    this.themeMeta.content = topTheme.bg;
+    this.syncActiveAnimalUi(activeIdx);
   }
 
-  private computeStageAnchor(): { visible: boolean; cx: number; feetY: number; scale: number } {
+  private computeStageAnchor(): { visible: boolean; cx: number; feetY: number; scale: number; clipTop: number } {
     const vh = window.innerHeight || 1;
     const heroRect = this.heroAnchor.getBoundingClientRect();
     const showRect = this.showcaseAnchor.getBoundingClientRect();
     const trackRect = this.showcaseTrack.getBoundingClientRect();
 
-    // Pick whichever stage anchor is currently occupying the viewport cleanly.
     const inShowcase = trackRect.top <= vh * 0.45 && trackRect.bottom > vh * 0.12;
     const rect = inShowcase ? showRect : heroRect;
     const visible = rect.bottom > -40 && rect.top < vh + 40;
     const cx = rect.left + rect.width * 0.5;
-    // Feet sit around 76% down inside the 12:11 stage anchor box.
     const feetY = rect.top + rect.height * 0.76;
-    const scale = Math.max(0.85, Math.min(2.65, rect.width / 160));
-    return { visible, cx, feetY, scale };
+    // Scale proportionally with stage anchor box (scales up heroically on 1920x1080, stays compact on 1366x650 & 360px).
+    const scale = Math.max(0.85, Math.min(3.6, rect.width / 138));
+    // Clip only the stage pet beneath the top bar when it scrolls out the top (e.g. entering footer);
+    // cursor pet is NOT clipped so it remains 100% visible above all buttons & top bar.
+    const topBarBottom = this.topBar ? this.topBar.getBoundingClientRect().bottom + 4 : 0;
+    const clipTop = rect.top < topBarBottom ? topBarBottom : 0;
+    return { visible, cx, feetY, scale, clipTop };
   }
 
   private updateShowcaseFromScroll(immediate: boolean): void {
     if (this.reducedMotion) {
       const animal = ANIMALS[this.activeIndex];
-      this.applyAnimalTheme(animal, animal, 0, this.activeIndex);
-      this.showcaseTitle.style.opacity = '1';
-      this.showcaseTitle.style.transform = 'none';
+      this.applyWipeState(this.activeIndex, this.activeIndex, 0, this.activeIndex);
       this.engine?.set_showcase_state(animal.id, '', 0, 0, animal.heading);
       return;
     }
@@ -485,36 +526,30 @@ class LandingApp {
     const hi = Math.min(ANIMALS.length - 1, lo + 1);
     const frac = Math.max(0, Math.min(1, progress - lo));
 
-    // Smooth color interpolation across transition window [0.28, 0.72]
-    const colorT = smoothstep((frac - 0.28) / 0.44);
+    // Circular color-block wipe expands smoothly from pet's feet over [0.18, 0.82] (100% reversible!).
+    const wipeT = smoothstep((frac - 0.18) / 0.64);
     const activeIdx = frac < 0.5 ? lo : hi;
-    this.activeIndex = activeIdx;
-    this.applyAnimalTheme(ANIMALS[lo], ANIMALS[hi], colorT, activeIdx);
+    this.applyWipeState(lo, hi, wipeT, activeIdx);
 
-    // Reversible spin + hop arc centered at frac = 0.50 (scroll down or up smoothly reverses!)
-    let spin = 0;
+    // Lively side-profile leap handoff centered at frac = 0.50:
+    // Animal turns gently toward its nearest side profile (NEVER back-facing!) while leaping up,
+    // swaps cleanly at the peak of the leap as the color wipe bursts out beneath its paws, and lands smoothly.
+    let transitionYaw = 0;
     let hop = 0;
-    let titleOpacity = 1;
-    let titleShift = 0;
-    if (frac > 0.26 && frac < 0.5) {
-      const u = (frac - 0.26) / 0.24;
-      spin = smoothstep(u) * Math.PI;
+    const active = ANIMALS[activeIdx];
+    if (frac > 0.22 && frac < 0.5) {
+      const u = (frac - 0.22) / 0.28;
+      const side = sideProfileHeading(ANIMALS[lo].heading);
+      transitionYaw = (side - ANIMALS[lo].heading) * smoothstep(u);
       hop = Math.sin(u * Math.PI * 0.5);
-      titleOpacity = 1 - smoothstep(u) * 0.85;
-      titleShift = -smoothstep(u) * 28;
-    } else if (frac >= 0.5 && frac < 0.74) {
-      const v = (frac - 0.5) / 0.24;
-      spin = -(1 - smoothstep(v)) * Math.PI;
+    } else if (frac >= 0.5 && frac < 0.78) {
+      const v = (frac - 0.5) / 0.28;
+      const side = sideProfileHeading(ANIMALS[hi].heading);
+      transitionYaw = (side - ANIMALS[hi].heading) * (1 - smoothstep(v));
       hop = Math.cos(v * Math.PI * 0.5);
-      titleOpacity = 0.15 + smoothstep(v) * 0.85;
-      titleShift = (1 - smoothstep(v)) * 28;
     }
 
-    this.showcaseTitle.style.opacity = String(titleOpacity);
-    this.showcaseTitle.style.transform = `translate3d(0, ${titleShift.toFixed(1)}px, 0)`;
-
-    const active = ANIMALS[activeIdx];
-    this.engine?.set_showcase_state(active.id, active.idleMove, spin, hop, active.heading);
+    this.engine?.set_showcase_state(active.id, active.idleMove, transitionYaw, hop, active.heading);
 
     if (immediate) {
       const layout = this.computeStageAnchor();
@@ -522,7 +557,7 @@ class LandingApp {
       this.smoothStageY = layout.feetY;
       this.smoothStageScale = layout.scale;
       this.stageLayoutReady = true;
-      this.engine?.set_stage_layout(layout.visible, layout.cx, layout.feetY, layout.scale);
+      this.engine?.set_stage_layout(layout.visible, layout.cx, layout.feetY, layout.scale, layout.clipTop);
     }
   }
 
@@ -566,7 +601,7 @@ class LandingApp {
       this.smoothStageY += (target.feetY - this.smoothStageY) * k;
       this.smoothStageScale += (target.scale - this.smoothStageScale) * k;
     }
-    this.engine.set_stage_layout(target.visible, this.smoothStageX, this.smoothStageY, this.smoothStageScale);
+    this.engine.set_stage_layout(target.visible, this.smoothStageX, this.smoothStageY, this.smoothStageScale, target.clipTop);
 
     const frameStart = performance.now();
     const ok = this.engine.frame(dt);

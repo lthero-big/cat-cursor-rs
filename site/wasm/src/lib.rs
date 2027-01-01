@@ -1,7 +1,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
 
 use cat_core::{
-    math::{p2, wrap_angle},
+    math::p2,
     Act, Body, Character, Follower, Gaze, IdleMove, MouseSample, Puppet, Rng, State, Wardrobe, ORIGIN,
 };
 use cat_render::{Renderer, Skin, View};
@@ -134,11 +134,12 @@ pub struct DeskPawEngine {
     css_w: f32,
     css_h: f32,
     dpr: f32,
-    /// 舞台角色摆放位置（CSS 像素，y 向下）与骨骼缩放。
+    /// 舞台角色摆放位置（CSS 像素，y 向下）、骨骼缩放与顶栏裁剪上界。
     stage_visible: bool,
     stage_cx: f32,
     stage_feet_y: f32,
     stage_scale: f32,
+    stage_clip_top: f32,
     /// 光标宠物开关与最新指针采样。
     cursor_enabled: bool,
     pointer_x: f32,
@@ -188,10 +189,6 @@ impl DeskPawEngine {
         }));
 
         let caps = surface.get_capabilities(&adapter);
-        web_sys::console::log_1(&JsValue::from_str(&format!(
-            "WGPU CAPS: formats={:?} alpha={:?} present={:?}",
-            caps.formats, caps.alpha_modes, caps.present_modes
-        )));
         // 与桌面端一致：使用非 sRGB 格式，颜色不经二次伽马转换。
         let format = caps
             .formats
@@ -257,6 +254,7 @@ impl DeskPawEngine {
             stage_cx: width as f32 * 0.5,
             stage_feet_y: height as f32 * 0.62,
             stage_scale: 1.4,
+            stage_clip_top: 0.0,
             cursor_enabled: true,
             pointer_x: width as f32 * 0.5,
             pointer_y: height as f32 * 0.5,
@@ -336,24 +334,25 @@ impl DeskPawEngine {
     }
 
     #[wasm_bindgen]
-    pub fn set_stage_layout(&mut self, visible: bool, cx: f32, feet_y: f32, scale: f32) {
+    pub fn set_stage_layout(&mut self, visible: bool, cx: f32, feet_y: f32, scale: f32, clip_top: f32) {
         self.stage_visible = visible;
         self.stage_cx = cx;
         self.stage_feet_y = feet_y;
-        self.stage_scale = scale.clamp(0.3, 4.0);
+        self.stage_scale = scale.clamp(0.3, 4.5);
+        self.stage_clip_top = clip_top.max(0.0);
     }
 
     /// 切换当前动物（舞台角色与光标宠物同步切换），并接收滚动驱动的过渡姿态参数。
     /// - `idle_move_id`: 展示用闲置动作（`sway`/`hop`/`nod`/`pounce`/`spin`/`loaf`/空）
-    /// - `transition_spin`: 换动物过渡旋转角（弧度），前后滚动可逆
-    /// - `transition_hop`: 换动物过渡弹跳高度（0..1），前后滚动可逆
-    /// - `base_heading`: 基础朝向（弧度，默认约 -1.35 略朝右前或 -1.78 略朝左前）
+    /// - `transition_yaw`: 换动物过渡侧身偏转角（弧度），始终保持在正面/侧面半球，不转到正背面
+    /// - `transition_hop`: 换动物过渡起跳高度（0..1），前后滚动可逆
+    /// - `base_heading`: 基础朝向（弧度，默认约 -1.12 略朝右前或 -2.02 略朝左前）
     #[wasm_bindgen]
     pub fn set_showcase_state(
         &mut self,
         character_id: &str,
         idle_move_id: &str,
-        transition_spin: f32,
+        transition_yaw: f32,
         transition_hop: f32,
         base_heading: f32,
     ) -> bool {
@@ -366,12 +365,13 @@ impl DeskPawEngine {
                 self.skins.insert(c.id.clone(), skin);
             }
         }
-        let target_heading = wrap_angle(base_heading + transition_spin);
+        // 严格限制在正面/侧身半球 [-π + 0.24, -0.24]，交接发生在侧身起跳时，绝不露出无特征正背面。
+        let target_heading = (base_heading + transition_yaw).clamp(-std::f32::consts::PI + 0.24, -0.24);
         let in_scroll_arc = transition_hop > 0.05;
         self.stage.switch_character(&c, target_heading);
         self.cursor.switch_character(&c, in_scroll_arc);
         self.stage.idle_move = IdleMove::from_id(idle_move_id);
-        self.stage.transition_spin = transition_spin;
+        self.stage.transition_spin = transition_yaw;
         self.stage.transition_hop = transition_hop.clamp(0.0, 1.0);
         self.stage.base_heading = base_heading;
         true
@@ -466,13 +466,14 @@ impl DeskPawEngine {
                     .iter()
                     .find(|c| c.id == self.stage.character_id)
                     .map_or(1.0, |c| c.anchor.scale);
-                let hop_lift_px = self.stage.transition_hop * 34.0 * self.stage_scale;
+                let hop_lift_px = self.stage.transition_hop * 38.0 * self.stage_scale;
                 let view = self.make_view(
                     self.stage_cx,
                     self.stage_feet_y - hop_lift_px,
                     self.stage_scale * char_scale,
                 );
-                self.renderer.draw(&drawing, skin, &target, view);
+                let clip_top_px = (self.stage_clip_top * self.dpr).round().max(0.0) as u32;
+                self.renderer.draw_clipped(&drawing, skin, &target, view, clip_top_px);
                 drew_any = true;
             }
         }
@@ -523,9 +524,9 @@ impl DeskPawEngine {
         self.stage.time += dt;
         let s = &mut self.stage;
 
-        // 目标朝向 = 基础朝向 + 滚动过渡旋转（在减少动态效果模式下不做过渡旋转）。
-        let spin = if self.reduced_motion { 0.0 } else { s.transition_spin };
-        let desired_heading = wrap_angle(s.base_heading + spin);
+        // 目标朝向始终限制在正面/侧身半球 [-π + 0.24, -0.24]，过渡交接绝不转到正背面。
+        let yaw = if self.reduced_motion { 0.0 } else { s.transition_spin };
+        let desired_heading = (s.base_heading + yaw).clamp(-std::f32::consts::PI + 0.24, -0.24);
         if self.reduced_motion {
             s.state.heading = desired_heading;
             s.state.turn_rate = 0.0;
@@ -536,10 +537,10 @@ impl DeskPawEngine {
             return;
         }
 
-        // 舞台角色跟随滚动平滑转向，停稳后朝向指针微微转头。
-        let diff = wrap_angle(desired_heading - s.state.heading);
-        let step_turn = diff * (1.0 - (-16.0 * dt).exp());
-        s.state.heading = wrap_angle(s.state.heading + step_turn);
+        // 沿正面弧平滑转向（直接插值而非 wrap 到背面），保证脸和耳朵始终可见。
+        let diff = desired_heading - s.state.heading;
+        let step_turn = diff * (1.0 - (-18.0 * dt).exp());
+        s.state.heading = (s.state.heading + step_turn).clamp(-std::f32::consts::PI + 0.20, -0.20);
         s.state.turn_rate = (step_turn / dt).clamp(-10.0, 10.0);
 
         // 根据鼠标相对舞台角色的位置计算轻柔的转头视线。

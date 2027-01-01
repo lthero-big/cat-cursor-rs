@@ -9,7 +9,7 @@
 
 @font-face {
   font-family: 'DeskPaw Display';
-  src: url('./fonts/shs-sc-heavy.woff2') format('woff2');
+  src: url('./fonts/deskpaw-display-sc-heavy.woff2') format('woff2');
   font-weight: 900;
   font-style: normal;
   font-display: swap;
@@ -60,7 +60,9 @@
 
 :root {
   --stage-bg: #3AA8FF;
+  --stage-wipe-bg: #3AA8FF;
   --stage-display: #07203D;
+  --stage-wipe-display: #07203D;
   --stage-ink: #07203D;
   --stage-ink-soft: #0D2F57;
   --stage-pill-bg: #FFFFFF;
@@ -121,23 +123,36 @@ body.pet-cursor-active [contenteditable='true'] {
   cursor: text;
 }
 
-/* Full-bleed color field smoothly updated by JS */
-#color-backdrop {
+/* Dual-layer crisp color-block fields: no muddy mid-blend!
+   The incoming color expands cleanly as a circle from beneath the pet's feet. */
+#color-backdrop,
+#color-backdrop-wipe {
   position: fixed;
   inset: 0;
   z-index: 0;
-  background-color: var(--stage-bg);
   pointer-events: none;
 }
 
+#color-backdrop {
+  background-color: var(--stage-bg);
+}
+
+#color-backdrop-wipe {
+  background-color: var(--stage-wipe-bg);
+  clip-path: circle(0px at 50% 58%);
+  will-change: clip-path;
+}
+
 /* Single shared WebGL2/WebGPU canvas for both stage pet & cursor pet.
-   z-index 20 sits IN FRONT of giant display titles (z-index 1) and BEHIND interactive controls (z-index 30). */
+   z-index 60 ensures the cursor pet is ALWAYS visible above every button & top bar,
+   while pointer-events: none ensures clicks, links, text selection & keyboard never get blocked.
+   The stage pet's top edge is clipped below the top bar inside wasm when scrolling offscreen. */
 #pet-canvas {
   position: fixed;
   inset: 0;
   width: 100vw;
   height: 100vh;
-  z-index: 20;
+  z-index: 60;
   pointer-events: none;
   user-select: none;
   display: block;
@@ -329,13 +344,14 @@ body.pet-cursor-active.pointer-visible #pointer-dot {
   text-wrap: balance;
 }
 
-/* Stage anchor: holds exact bounding box for live WebGL pet & fallback static PNG */
+/* Stage anchor: holds exact bounding box for live WebGL pet & fallback static PNG.
+   Scales with BOTH viewport width and height so 1366x650 stays compact and 1920x1080 feels commanding. */
 .stage-anchor {
   position: absolute;
   left: 50%;
   top: 52%;
   transform: translate(-50%, -50%);
-  width: clamp(240px, 38vmin, 420px);
+  width: clamp(200px, min(36vw, 40svh), 460px);
   aspect-ratio: 12 / 11;
   pointer-events: none;
   z-index: 15;
@@ -368,7 +384,7 @@ body.webgl-fallback #pet-canvas {
   display: flex;
   align-items: stretch;
   justify-content: center;
-  padding: 76px clamp(14px, 3.5vw, 48px) 36px;
+  padding: clamp(58px, 8.5svh, 78px) clamp(14px, 3.5vw, 48px) clamp(16px, 3svh, 36px);
 }
 
 .hero-inner {
@@ -378,7 +394,7 @@ body.webgl-fallback #pet-canvas {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  gap: clamp(14px, 2.2vh, 26px);
+  gap: clamp(8px, 1.8svh, 24px);
 }
 
 .hero-stage-wrap {
@@ -388,7 +404,7 @@ body.webgl-fallback #pet-canvas {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: clamp(250px, 48vh, 560px);
+  min-height: clamp(170px, 38svh, 540px);
 }
 
 .hero-display {
@@ -396,14 +412,14 @@ body.webgl-fallback #pet-canvas {
   flex-direction: column;
   align-items: center;
   width: 100%;
-  line-height: 0.92;
+  line-height: 0.90;
   letter-spacing: -0.02em;
-  font-size: clamp(54px, 12.6vw, 188px);
+  font-size: clamp(44px, min(12.4vw, 16.8svh), 192px);
 }
 
 html[data-lang='en'] .hero-display {
-  font-size: clamp(44px, 10.6vw, 168px);
-  line-height: 0.86;
+  font-size: clamp(34px, min(10.2vw, 14.8svh), 168px);
+  line-height: 0.85;
   letter-spacing: -0.03em;
 }
 
@@ -417,7 +433,7 @@ html[data-lang='en'] .hero-display {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: clamp(8px, 1.5svh, 14px);
   width: 100%;
   max-width: 720px;
   text-align: center;
@@ -426,8 +442,8 @@ html[data-lang='en'] .hero-display {
 .hero-lead {
   margin: 0;
   max-width: 58ch;
-  font-size: clamp(15px, 1.4vw, 19px);
-  line-height: 1.5;
+  font-size: clamp(14px, min(1.35vw, 2.1svh), 19px);
+  line-height: 1.46;
   font-weight: 700;
   color: var(--stage-ink);
   text-wrap: pretty;
@@ -438,7 +454,7 @@ html[data-lang='en'] .hero-display {
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 10px 12px;
   margin-top: 2px;
 }
 
@@ -447,8 +463,8 @@ html[data-lang='en'] .hero-display {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 48px;
-  padding: 0 24px;
+  min-height: clamp(42px, 6.2svh, 48px);
+  padding: 0 22px;
   border-radius: var(--radius-pill);
   border: 2.5px solid var(--stage-shadow);
   box-shadow: 0 4px 0 var(--stage-shadow);
@@ -530,8 +546,8 @@ html[data-lang='en'] .hero-display {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding: 74px clamp(14px, 3.5vw, 48px) 24px;
-  gap: 10px;
+  padding: clamp(58px, 7.8svh, 74px) clamp(14px, 3.5vw, 48px) clamp(16px, 2.6svh, 28px);
+  gap: clamp(6px, 1.2svh, 12px);
 }
 
 .showcase-top {
@@ -559,29 +575,44 @@ html[data-lang='en'] .hero-display {
 .showcase-stage-wrap {
   position: relative;
   width: 100%;
-  max-width: 1560px;
+  max-width: 1640px;
   flex: 1 1 auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: clamp(230px, 46vh, 540px);
+  min-height: clamp(190px, 44svh, 620px);
 }
 
 .showcase-display {
-  font-size: clamp(76px, 20vw, 290px);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: clamp(72px, min(20vw, 31svh), 320px);
   line-height: 0.88;
   letter-spacing: -0.02em;
-  will-change: transform, opacity;
 }
 
 html[data-lang='en'] .showcase-display {
-  font-size: clamp(54px, 15.5vw, 240px);
+  font-size: clamp(52px, min(15.2vw, 25svh), 260px);
   letter-spacing: -0.03em;
 }
 
+/* Incoming animal giant poster title: shares the exact inset: 0 box with .showcase-display
+   so mask-image cutout on base and clip-path on wipe align sub-pixel identically. */
+.showcase-display-wipe {
+  color: var(--stage-wipe-display);
+  z-index: 2;
+  pointer-events: none;
+  user-select: none;
+  clip-path: circle(0px at 50% 58%);
+  will-change: clip-path;
+}
+
 .showcase-anchor {
-  width: clamp(230px, 37vmin, 420px);
-  top: 54%;
+  width: clamp(210px, min(42vw, 49svh), 520px);
+  top: 55%;
 }
 
 .showcase-bottom {
@@ -678,7 +709,8 @@ html[data-lang='en'] .showcase-display {
   font-weight: 700;
   letter-spacing: 0.015em;
   white-space: nowrap;
-  transition: transform 110ms ease, box-shadow 110ms ease, background-color 140ms ease, color 140ms ease;
+  /* Keep color/bg state switch instant so rapid scroll never desyncs pill highlight from title */
+  transition: transform 90ms ease, box-shadow 90ms ease;
 }
 
 .animal-pill .pill-num {
@@ -848,6 +880,41 @@ body.reduced-motion .showcase-sticky {
   position: relative;
   height: auto;
   min-height: 100svh;
+}
+
+/* Short laptop screens (e.g. 1366x650, 1280x600): ensure entire hero & buttons fit cleanly above the fold */
+@media (max-height: 680px) and (min-width: 561px) {
+  .top-bar {
+    top: 10px;
+  }
+
+  .brand-pill,
+  .utility-pill {
+    min-height: 36px;
+    font-size: 13px;
+  }
+
+  .hero-section {
+    padding-top: 56px;
+    padding-bottom: 14px;
+  }
+
+  .hero-display {
+    font-size: clamp(42px, min(11.6vw, 15.6svh), 120px);
+  }
+
+  html[data-lang='en'] .hero-display {
+    font-size: clamp(32px, min(9.6vw, 14.0svh), 108px);
+  }
+
+  .hero-lead {
+    font-size: 14px;
+    line-height: 1.4;
+  }
+
+  .micro-note {
+    font-size: 12px;
+  }
 }
 
 /* Tablet breakpoint (<= 900px) */
