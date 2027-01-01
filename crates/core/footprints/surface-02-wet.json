@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "kind": "surface",
+  "id": "wet",
+  "name": "湿",
+  "default_seconds": 4,
+  "dry_steps": 8,
+  "dry_shrink": 0.045,
+  "layers": [
+    { "scale": 1.13, "dy": 0.0, "color": "1E3C4E", "alpha": 130 },
+    { "scale": 1.0, "dy": 0.55, "color": "D9FAFF", "alpha": 205 },
+    { "scale": 0.94, "dy": -0.28, "color": "4F869E", "alpha": 105 },
+    { "scale": 0.79, "dy": 0.0, "color": "1E3C4E", "alpha": 130 }
+  ]
+}

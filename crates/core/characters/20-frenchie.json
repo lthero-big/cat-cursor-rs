@@ -6,6 +6,8 @@
   "id": "frenchie",
   "name": "Frenchie",
   "word": "WOOF!",
+  "voice": "dog-small",
+  "purr": "purr",
   "accent": "E29A72",
   "anchor": { "reach": 33, "scale": 0.96 },
   "body": { "chub": 1.24, "head": 1.08, "body_length": 0.84, "leg_length": 0.72, "head_width": 1.32 },

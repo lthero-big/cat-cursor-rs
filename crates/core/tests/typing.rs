@@ -67,6 +67,8 @@ fn run_disabled_trace(char_id: &str, desktop: bool, frames: usize) -> (u64, u32,
             name: "Picture".into(),
             category: Category::Custom,
             word: "POP!".into(),
+            voice: None,
+            purr: None,
             accent: [0.9, 0.7, 0.2],
             anchor: Anchor { reach: 33.0, scale: 1.0 },
             look: Look::Picture(PictureSpec {

@@ -194,6 +194,7 @@ version = "0.1.0"
 dependencies = [
  "hound",
  "rodio",
+ "serde_json",
 ]
 
 [[package]]
@@ -264,6 +265,7 @@ dependencies = [
 name = "cat-update"
 version = "0.1.0"
 dependencies = [
+ "cat-audio",
  "cat-core",
  "ed25519-dalek",
  "image",

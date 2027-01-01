@@ -71,6 +71,10 @@ pub struct Character {
     pub category: Category,
     /// 说话时气泡里的字。
     pub word: String,
+    /// 说话/叫声使用的声音组 ID；省略时该角色叫声不发声。
+    pub voice: Option<String>,
+    /// 抚摸呼噜使用的声音组 ID；省略时该角色呼噜不发声。
+    pub purr: Option<String>,
     /// 爱心、星星等特效的颜色。
     pub accent: Rgb,
     pub anchor: Anchor,
@@ -137,6 +141,8 @@ impl Character {
                 name: o.text("name"),
                 category,
                 word: o.text("word"),
+                voice: o.maybe_id("voice"),
+                purr: o.maybe_id("purr"),
                 accent: o.color("accent"),
                 anchor: o
                     .group("anchor", |o| Anchor { reach: o.num("reach", 0.0, 100.0), scale: o.num("scale", 0.2, 3.0) }),
@@ -216,6 +222,12 @@ impl Character {
             "accent": hex(self.accent),
             "anchor": { "reach": number(self.anchor.reach), "scale": number(self.anchor.scale) },
         });
+        if let Some(voice) = &self.voice {
+            v["voice"] = voice.clone().into();
+        }
+        if let Some(purr) = &self.purr {
+            v["purr"] = purr.clone().into();
+        }
         if !self.outfit.is_empty() {
             v["outfit"] = self.outfit.slots_json().into();
         }
@@ -267,19 +279,9 @@ fn name_of<T: PartialEq>(names: &[(&'static str, T)], value: T) -> &'static str 
     names.iter().find(|n| n.1 == value).expect("每个选项都有名字").0
 }
 
-const FOOTPRINTS: &[(&str, Footprint)] = &[
-    ("cat", Footprint::Cat),
-    ("dog", Footprint::Dog),
-    ("fox", Footprint::Fox),
-    ("rabbit", Footprint::Rabbit),
-    ("bear", Footprint::Bear),
-    ("hamster", Footprint::Hamster),
-    ("web", Footprint::Web),
-    ("dot", Footprint::Dot),
-];
 fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
     v["kind"] = "quadruped".into();
-    v["footprint"] = name_of(FOOTPRINTS, s.footprint).into();
+    v["footprint"] = s.footprint.clone().into();
     let mut body = json!({ "chub": number(s.chub), "head": number(s.head) });
     if (s.body_length - 1.0).abs() > 1e-6 {
         body["body_length"] = number(s.body_length);
@@ -421,7 +423,7 @@ fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
 
 fn biped_json(s: &BipedSpec, v: &mut Value) {
     v["kind"] = "biped".into();
-    v["footprint"] = name_of(&FOOTPRINTS, s.footprint).into();
+    v["footprint"] = s.footprint.clone().into();
     let mut body = json!({ "chub": number(s.chub), "head": number(s.head) });
     if (s.belly - 1.0).abs() > 1e-6 {
         body["belly"] = number(s.belly);
@@ -531,7 +533,7 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
     });
     let (outline, outline_width) = o.group("outline", |o| (o.color("color"), o.num("width", 0.0, 4.0)));
     Look::Quadruped(Box::new(QuadrupedSpec {
-        footprint: o.choice_or("footprint", FOOTPRINTS),
+        footprint: o.maybe_id("footprint").unwrap_or_else(|| "cat".into()),
         chub,
         head,
         body_length,
@@ -661,7 +663,7 @@ fn biped(o: &Obj, _: ImageSource) -> Look {
             }
         }
     });
-    let footprint = o.choice_or("footprint", FOOTPRINTS);
+    let footprint = o.maybe_id("footprint").unwrap_or_else(|| "cat".into());
     Look::Biped(Box::new(BipedSpec {
         footprint,
         chub,

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "maid",
+  "name": "女仆",
+  "outfit": {
+    "head": { "item": "maid-headband" },
+    "neck": { "item": "maid-collar" },
+    "body": { "item": "maid-dress" },
+    "back": { "item": "maid-apron" },
+    "feet": { "item": "maid-shoes" }
+  }
+}

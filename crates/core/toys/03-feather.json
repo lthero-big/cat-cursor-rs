@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "feather",
+  "name": "羽毛",
+  "behavior": "dangle",
+  "shadow_width": 19.0,
+  "rope": { "color": "8A6A5A", "width": 1.3 },
+  "icon": { "x": 96.0, "y": 36.0, "scale": 4.8 },
+  "parts": [
+    {
+      "type": "path",
+      "commands": [
+        { "op": "move", "to": [0.0, 0.0] },
+        { "op": "cubic", "c1": [-6.5, -5.25], "c2": [-4.0, -13.5], "to": [0.0, -15.0] },
+        { "op": "cubic", "c1": [4.0, -13.5], "c2": [6.5, -5.25], "to": [0.0, 0.0] },
+        { "op": "close" }
+      ],
+      "rotate": { "base": -0.62, "wave": "sin", "freq": 11.0, "amp": -0.06 },
+      "halo": true,
+      "fill": "37A6A0",
+      "outline": true
+    },
+    {
+      "type": "path",
+      "commands": [
+        { "op": "move", "to": [0.0, 0.0] },
+        { "op": "cubic", "c1": [-6.5, -5.25], "c2": [-4.0, -13.5], "to": [0.0, -15.0] },
+        { "op": "cubic", "c1": [4.0, -13.5], "c2": [6.5, -5.25], "to": [0.0, 0.0] },
+        { "op": "close" }
+      ],
+      "rotate": { "base": 0.62, "wave": "sin", "freq": 11.0, "amp": 0.06 },
+      "halo": true,
+      "fill": "F0A33A",
+      "outline": true
+    },
+    {
+      "type": "path",
+      "commands": [
+        { "op": "move", "to": [0.0, 0.0] },
+        { "op": "cubic", "c1": [-6.5, -6.65], "c2": [-4.0, -17.1], "to": [0.0, -19.0] },
+        { "op": "cubic", "c1": [4.0, -17.1], "c2": [6.5, -6.65], "to": [0.0, 0.0] },
+        { "op": "close" }
+      ],
+      "halo": true,
+      "fill": "E0567A",
+      "outline": true
+    },
+    {
+      "type": "line",
+      "from": [0.0, 0.0],
+      "to": [0.0, -11.0],
+      "rotate": { "base": -0.62, "wave": "sin", "freq": 11.0, "amp": -0.06 },
+      "stroke": { "color": "FFFFFF", "width": 0.9, "alpha": 0.7 }
+    },
+    {
+      "type": "line",
+      "from": [0.0, 0.0],
+      "to": [0.0, -11.0],
+      "rotate": { "base": 0.62, "wave": "sin", "freq": 11.0, "amp": 0.06 },
+      "stroke": { "color": "FFFFFF", "width": 0.9, "alpha": 0.7 }
+    },
+    {
+      "type": "line",
+      "from": [0.0, 0.0],
+      "to": [0.0, -11.0],
+      "stroke": { "color": "FFFFFF", "width": 0.9, "alpha": 0.7 }
+    },
+    {
+      "type": "oval",
+      "center": [0.0, 0.0],
+      "radii": [2.8, 2.8],
+      "halo": true,
+      "fill": "7A4B2E",
+      "outline": true
+    }
+  ]
+}

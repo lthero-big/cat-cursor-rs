@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "wizard",
+  "name": "巫师",
+  "outfit": {
+    "head": { "item": "wizard-hat" },
+    "back": { "item": "wizard-cloak" }
+  }
+}

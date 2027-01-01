@@ -6,6 +6,8 @@
   "id": "shiba",
   "name": "Shiba",
   "word": "WOOF!",
+  "voice": "dog-small",
+  "purr": "purr",
   "accent": "E89B48",
   "anchor": { "reach": 33, "scale": 1 },
   "body": { "chub": 1.04, "head": 1.04, "fluff": 0.25 },

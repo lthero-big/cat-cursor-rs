@@ -29,22 +29,35 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
     ("启动", &[(Autostart, "开机自动启动"), (Startup, "启动时打开设置")]),
     ("更新", &[(AutoUpdate, "自动更新"), (Version, "版本与状态")]),
 ];
-fn row_span(f: Field) -> i32 {
-    if matches!(f, Tracks | Version) { 2 } else { 1 }
+fn track_rows(footprints: &cat_core::FootprintLibrary) -> i32 {
+    (1 + footprints.surfaces().len()).div_ceil(6).max(1) as i32
 }
-pub fn overflow() -> i32 {
+fn row_span(f: Field, footprints: &cat_core::FootprintLibrary) -> i32 {
+    match f {
+        Tracks => 2 * track_rows(footprints),
+        Version => 2,
+        _ => 1,
+    }
+}
+pub fn overflow(footprints: &cat_core::FootprintLibrary) -> i32 {
     let total: i32 = GROUPS
         .iter()
-        .map(|(_, rows)| 1 + rows.iter().map(|(f, _)| row_span(*f)).sum::<i32>())
+        .map(|(_, rows)| 1 + rows.iter().map(|(f, _)| row_span(*f, footprints)).sum::<i32>())
         .sum();
     (total - 10).max(0)
 }
-pub fn field_enabled(f: Field, c: &Character, s: &Settings, info: &crate::update::UpdateInfo) -> bool {
+pub fn field_enabled(
+    f: Field,
+    c: &Character,
+    s: &Settings,
+    info: &crate::update::UpdateInfo,
+    footprints: &cat_core::FootprintLibrary,
+) -> bool {
     let dressable = !matches!(c.look, Look::Picture(_));
     match f {
         AutoUpdate => info.enabled(),
         Dot => s.hide_pointer,
-        TrackTime => s.track_seconds().is_some(),
+        TrackTime => s.track != cat_settings::Track::Off && footprints.has_surface(s.track.as_str()),
         Volume | ClickSound => s.sounds,
         OutlineWidth => dressable,
         OutlineColor => dressable && s.outline_width > 0.,
@@ -52,7 +65,7 @@ pub fn field_enabled(f: Field, c: &Character, s: &Settings, info: &crate::update
     }
 }
 /// 返回设置项在列表中的逻辑行号，用于 Tab 跳转时自动滚动到可见范围。
-pub fn field_row(target: Field) -> Option<i32> {
+pub fn field_row(target: Field, footprints: &cat_core::FootprintLibrary) -> Option<i32> {
     let mut row = 0;
     for &(_, fields) in GROUPS {
         row += 1;
@@ -60,17 +73,22 @@ pub fn field_row(target: Field) -> Option<i32> {
             if f == target {
                 return Some(row);
             }
-            row += row_span(f);
+            row += row_span(f, footprints);
         }
     }
     None
 }
 /// 按界面显示顺序返回所有当前可用的数值输入项（滑动条与步进器）。
-pub fn numeric_fields(c: &Character, s: &Settings, info: &crate::update::UpdateInfo) -> Vec<Field> {
+pub fn numeric_fields(
+    c: &Character,
+    s: &Settings,
+    info: &crate::update::UpdateInfo,
+    footprints: &cat_core::FootprintLibrary,
+) -> Vec<Field> {
     GROUPS
         .iter()
         .flat_map(|(_, fields)| fields.iter().map(|(f, _)| *f))
-        .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, info))
+        .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, info, footprints))
         .collect()
 }
 pub const CHAR_TOP: i32 = 286;
@@ -225,7 +243,7 @@ impl Studio {
             wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
         } else if self.page == PAGE_WARDROBE && dressable {
             // 滚动的内容先画，再用标题栏盖住
-            let max = wardrobe::paint(p, c, &self.wardrobe, s, o, self.slot, self.head_group, &mut self.scroll);
+            let max = wardrobe::paint(p, c, &self.wardrobe, &self.sets, s, o, self.slot, self.head_group, &mut self.scroll);
             p.cover(320, wardrobe::TOP);
             wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
         } else if self.page == PAGE_ACTIONS {
@@ -236,6 +254,7 @@ impl Studio {
                 c,
                 &self.wardrobe,
                 &self.moves,
+                &self.toys,
                 s,
                 o,
                 &coat,
@@ -361,7 +380,16 @@ impl Studio {
                 };
                 p.text_fit(408, 115, 520, &summary, 14, MUTED, false);
             }
-            _ => preferences(p, c, s, self.scroll, &self.update, &self.autostart, self.numeric_edit.as_mut()),
+            _ => preferences(
+                p,
+                c,
+                s,
+                &self.footprints,
+                self.scroll,
+                &self.update,
+                &self.autostart,
+                self.numeric_edit.as_mut(),
+            ),
         }
         match self.popup {
             Some(a) => wardrobe::popup(
@@ -428,10 +456,12 @@ fn preview(p: &mut Canvas, c: &Character, follow: bool) {
     p.line(&pointer, brown);
     p.text(-180, 567, if follow { "跟随光标" } else { "桌面宠物" }, 14, brown, true)
 }
+#[allow(clippy::too_many_arguments)]
 fn preferences(
     p: &mut Canvas,
     c: &Character,
     s: &Settings,
+    footprints: &cat_core::FootprintLibrary,
     scroll: i32,
     info: &crate::update::UpdateInfo,
     autostart: &crate::autostart::AutostartState,
@@ -447,7 +477,7 @@ fn preferences(
         p.text(-x - 60, 114, label, 15, if on { RED } else { MUTED }, true);
         p.hit(x, 97, 121, 34, Follow(j == 0))
     }
-    wardrobe::bar(p, 150, 460, scroll * 46, overflow() * 46);
+    wardrobe::bar(p, 150, 460, scroll * 46, overflow(footprints) * 46);
     let mut row = -scroll;
     for &(group, fields) in GROUPS {
         if (0..10).contains(&row) {
@@ -456,10 +486,11 @@ fn preferences(
         row += 1;
         for &(f, label) in fields {
             let y = 172 + row * 46;
-            let tall = row_span(f) == 2;
-            // 两行高的卡片只在完整可见时接受点击。
-            row += row_span(f);
-            if tall && y > 563 {
+            let span = row_span(f, footprints);
+            let tall = span >= 2;
+            // 多行高的卡片只在完整可见时接受点击。
+            row += span;
+            if tall && y + (span - 2) * 46 > 563 {
                 continue;
             }
             if !(150..610).contains(&y) {
@@ -468,10 +499,10 @@ fn preferences(
             let enabled = if f == Autostart {
                 autostart.supported
             } else {
-                field_enabled(f, c, s, info)
+                field_enabled(f, c, s, info, footprints)
             };
             let col = if enabled { INK } else { 0xb6aca5 };
-            let card_h = if tall { 90 } else { 44 };
+            let card_h = span * 46 - 2;
             let label_y = if tall { y + 23 } else { y };
             p.rect(344, y - 22, 592, card_h, 10, WHITE);
             if f != Version {
@@ -479,7 +510,7 @@ fn preferences(
             }
             match f {
                 Size | Opacity | OutlineWidth | Volume | TrackTime => {
-                    input::slider_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
+                    input::slider_row(p, y, input::numeric_spec(f).unwrap(), s, footprints, enabled, active.as_deref_mut());
                 }
                 OutlineColor => {
                     const OUTLINE_COLORS: [u32; 8] =
@@ -525,7 +556,7 @@ fn preferences(
                     }
                 }
                 Speed | SleepWait | FallWait => {
-                    input::stepper_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
+                    input::stepper_row(p, y, input::numeric_spec(f).unwrap(), s, footprints, enabled, active.as_deref_mut());
                 }
                 Chase => {
                     p.rect(755, y - 17, 161, 34, 10, EDGE);
@@ -540,23 +571,31 @@ fn preferences(
                     }
                 }
                 Tracks => {
-                    use cat_settings::Track::*;
-                    for (i, (mode, name)) in
-                        [(Off, "关闭"), (Snow, "雪地"), (Wet, "湿"), (Mud, "泥")].into_iter().enumerate()
-                    {
-                        let x = 454 + 78 * i as i32;
-                        let on = s.track == mode;
-                        p.panel(x, y - 16, 72, 78, on);
-                        if mode == Off {
-                            p.none(x + 36, y + 11, 14)
+                    let total = 1 + footprints.surfaces().len();
+                    for i in 0..total {
+                        let col = (i % 6) as i32;
+                        let trow = (i / 6) as i32;
+                        let x = 454 + 78 * col;
+                        let cy = y - 16 + trow * 86;
+                        let (name, on) = if i == 0 {
+                            ("关闭", s.track == cat_settings::Track::Off)
                         } else {
-                            p.track(mode, x + 36, y + 11)
+                            let surf = &footprints.surfaces()[i - 1];
+                            (surf.name.as_str(), s.track.as_str() == surf.id)
+                        };
+                        p.panel(x, cy, 72, 78, on);
+                        if i == 0 {
+                            p.none(x + 36, cy + 27, 14);
+                        } else {
+                            p.track(&footprints.surfaces()[i - 1], footprints, x + 36, cy + 27);
                         }
-                        p.text(-x - 36, y + 45, name, 13, if on { RED } else { INK }, on);
+                        let wide = p.measure(name, 13, on);
+                        let font_size = if wide > 64. { ((13. * 64. / wide).floor() as i32).max(10) } else { 13 };
+                        p.text(-x - 36, cy + 61, name, font_size, if on { RED } else { INK }, on);
                         if on {
-                            p.check(x + 63, y - 7)
+                            p.check(x + 63, cy + 9);
                         }
-                        p.hit(x, y - 16, 72, 78, TrackPick(mode));
+                        p.hit(x, cy, 72, 78, TrackPick(i));
                     }
                 }
                 Version => {

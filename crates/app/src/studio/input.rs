@@ -339,14 +339,23 @@ pub fn numeric_spec(field: Field) -> Option<&'static NumericSpec> {
 }
 
 impl NumericSpec {
-    /// 读取用户界面上显示的数值。
+    /// 读取用户界面上显示的数值（脚印保留时间按地面样式默认值兜底）。
     pub fn read(&self, s: &Settings) -> f64 {
+        self.read_with(s, cat_core::FootprintLibrary::builtin())
+    }
+
+    pub fn read_with(&self, s: &Settings, footprints: &cat_core::FootprintLibrary) -> f64 {
         match self.field {
             Field::Size => s.size,
             Field::Opacity => (s.opacity * 100.).round(),
             Field::OutlineWidth => (s.outline_width * 100.).round(),
             Field::Speed => s.follow_speed,
-            Field::TrackTime => s.track_seconds().map_or(self.min, f64::from),
+            Field::TrackTime => match &s.track {
+                cat_settings::Track::Off => self.min,
+                other => footprints
+                    .surface(other.as_str())
+                    .map_or(self.min, |surf| f64::from(s.track_seconds_for(&surf.id, surf.default_seconds))),
+            },
             Field::SleepWait => s.sleep_wait,
             Field::FallWait => s.fall_wait,
             Field::Volume => (s.sound_volume * 100.).round(),
@@ -379,7 +388,11 @@ impl NumericSpec {
     }
 
     pub fn fraction(&self, s: &Settings) -> f64 {
-        ((self.read(s) - self.min) / (self.max - self.min)).clamp(0., 1.)
+        self.fraction_with(s, cat_core::FootprintLibrary::builtin())
+    }
+
+    pub fn fraction_with(&self, s: &Settings, footprints: &cat_core::FootprintLibrary) -> f64 {
+        ((self.read_with(s, footprints) - self.min) / (self.max - self.min)).clamp(0., 1.)
     }
 
     pub fn from_fraction(&self, u: f64) -> f64 {
@@ -445,8 +458,8 @@ pub struct NumericEdit {
 }
 
 impl NumericEdit {
-    pub fn open(spec: &NumericSpec, s: &Settings) -> Self {
-        let initial = spec.format(spec.read(s));
+    pub fn open(spec: &NumericSpec, s: &Settings, footprints: &cat_core::FootprintLibrary) -> Self {
+        let initial = spec.format(spec.read_with(s, footprints));
         Self {
             field: spec.field,
             input: TextInput::new(initial, 14, true),
@@ -461,6 +474,7 @@ pub fn value_box(
     r: Rect,
     spec: &NumericSpec,
     s: &Settings,
+    footprints: &cat_core::FootprintLibrary,
     enabled: bool,
     active: Option<&mut NumericEdit>,
 ) {
@@ -474,7 +488,11 @@ pub fn value_box(
         }
     }
     p.panel(r.x, r.y, r.w, r.h, false);
-    let text = if spec.field == Field::TrackTime && !enabled { "—".into() } else { spec.format(spec.read(s)) };
+    let text = if spec.field == Field::TrackTime && !enabled {
+        "—".into()
+    } else {
+        spec.format(spec.read_with(s, footprints))
+    };
     p.text(-r.x - r.w / 2, r.y + r.h / 2, &text, 15, col, true);
     if enabled {
         p.hit(r.x, r.y, r.w, r.h, Action::EditNumber(spec.field));
@@ -487,10 +505,11 @@ pub fn slider_row(
     y: i32,
     spec: &NumericSpec,
     s: &Settings,
+    footprints: &cat_core::FootprintLibrary,
     enabled: bool,
     active: Option<&mut NumericEdit>,
 ) {
-    let v = if spec.field == Field::TrackTime && !enabled { 0. } else { spec.fraction(s) };
+    let v = if spec.field == Field::TrackTime && !enabled { 0. } else { spec.fraction_with(s, footprints) };
     let x = 565 + (242. * v).round() as i32;
     let color = if enabled { RED } else { EDGE };
     p.rect(556, y - 3, 260, 6, 3, EDGE);
@@ -500,7 +519,7 @@ pub fn slider_row(
     if enabled {
         p.hit(556, y - 21, 260, 42, Action::Slide(spec.field));
     }
-    value_box(p, Rect { x: 846, y: y - 16, w: 70, h: 32 }, spec, s, enabled, active);
+    value_box(p, Rect { x: 846, y: y - 16, w: 70, h: 32 }, spec, s, footprints, enabled, active);
 }
 
 /// 共用的步进器控件：减号按钮、中间可点击输入的数值框、加号按钮。
@@ -509,10 +528,11 @@ pub fn stepper_row(
     y: i32,
     spec: &NumericSpec,
     s: &Settings,
+    footprints: &cat_core::FootprintLibrary,
     enabled: bool,
     active: Option<&mut NumericEdit>,
 ) {
     p.button(764, y - 17, 36, "−", Action::Step(spec.field, -1), false);
-    value_box(p, Rect { x: 806, y: y - 16, w: 68, h: 32 }, spec, s, enabled, active);
+    value_box(p, Rect { x: 806, y: y - 16, w: 68, h: 32 }, spec, s, footprints, enabled, active);
     p.button(880, y - 17, 36, "＋", Action::Step(spec.field, 1), false);
 }

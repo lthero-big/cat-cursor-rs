@@ -152,6 +152,8 @@ fn test_picture() -> Character {
         name: "Sticker".into(),
         category: Category::Custom,
         word: "POP!".into(),
+        voice: None,
+        purr: None,
         accent: [230.0 / 255.0, 179.0 / 255.0, 51.0 / 255.0],
         anchor: Anchor { reach: 33.0, scale: 1.0 },
         look: Look::Picture(PictureSpec {
@@ -709,7 +711,7 @@ fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
 #[test]
 fn builtin_sets_are_complete_and_valid() {
     let sets = builtin_sets();
-    let ids: Vec<_> = sets.iter().map(|s| s.id).collect();
+    let ids: Vec<_> = sets.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["maid", "wizard", "pirate", "musketeer", "knight", "merchant"]);
     let w = Wardrobe::builtin();
     for set in sets {

@@ -237,7 +237,7 @@ fn render_sets_sheet(gpu: &Offscreen, font: &FontSet, all: &[Character], out: &P
             font,
             pad as f32 + (label_w - pad) as f32 * 0.5,
             y as f32 + th as f32 * 0.5,
-            set.name,
+            &set.name,
             20.0,
             FG,
         );
