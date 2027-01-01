@@ -18,6 +18,8 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
             (Speed, "跟随速度"),
             (Nap, "离开时打盹"),
             (Toy, "闲置玩具"),
+            (Tracks, "脚印"),
+            (TrackTime, "脚印保留时间"),
             (Keys, "键盘互动"),
             (Bat, "闲时扒拉光标"),
             (IdleMoves, "闲置小动作"),
@@ -32,13 +34,14 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
 ];
 const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
 pub fn overflow() -> i32 {
-    (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() + 1 - 10).max(0)
+    (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() + 2 - 10).max(0)
 }
 pub fn field_enabled(f: Field, c: &Character, s: &Settings, status: &crate::update::Status) -> bool {
     let dressable = !matches!(c.look, Look::Picture(_));
     match f {
         AutoUpdate => *status != crate::update::Status::Off,
         Dot => s.hide_pointer,
+        TrackTime => s.track_seconds().is_some(),
         Volume | ClickSound => s.sounds,
         OutlineWidth => dressable,
         OutlineColor => dressable && s.outline_width > 0.,
@@ -54,7 +57,7 @@ pub fn field_row(target: Field) -> Option<i32> {
             if f == target {
                 return Some(row);
             }
-            row += if f == Toy { 2 } else { 1 };
+            row += if matches!(f, Toy | Tracks) { 2 } else { 1 };
         }
     }
     None
@@ -268,8 +271,8 @@ fn preferences(
         for &(f, label) in fields {
             let y = 172 + row * 46;
             // 玩具卡片占两行，只在完整可见时接受点击。
-            row += if f == Toy { 2 } else { 1 };
-            if f == Toy && y > 563 {
+            row += if matches!(f, Toy | Tracks) { 2 } else { 1 };
+            if matches!(f, Toy | Tracks) && y > 563 {
                 continue;
             }
             if !(150..610).contains(&y) {
@@ -278,14 +281,14 @@ fn preferences(
             let enabled = field_enabled(f, c, s, status);
             let fail_reason = (f == Version).then(|| status.short_reason()).flatten();
             let col = if enabled { INK } else { 0xb6aca5 };
-            let card_h = if f == Toy {
+            let card_h = if matches!(f, Toy | Tracks) {
                 90
             } else if fail_reason.is_some() {
                 60
             } else {
                 44
             };
-            let label_y = if f == Toy {
+            let label_y = if matches!(f, Toy | Tracks) {
                 y + 23
             } else if fail_reason.is_some() {
                 y - 2
@@ -295,7 +298,7 @@ fn preferences(
             p.rect(344, y - 22, 592, card_h, 10, WHITE);
             p.text(365, label_y, label, 15, col, false);
             match f {
-                Size | Opacity | OutlineWidth | Volume => {
+                Size | Opacity | OutlineWidth | Volume | TrackTime => {
                     input::slider_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
                 }
                 OutlineColor => {
@@ -354,6 +357,26 @@ fn preferences(
                         }
                         p.text(-x - 25, y, label, 14, if on { RED } else { MUTED }, true);
                         p.hit(x, y - 14, 51, 28, Limit(i))
+                    }
+                }
+                Tracks => {
+                    use cat_settings::Track::*;
+                    for (i, (mode, name)) in
+                        [(Off, "关闭"), (Snow, "雪地"), (Wet, "湿"), (Mud, "泥")].into_iter().enumerate()
+                    {
+                        let x = 454 + 78 * i as i32;
+                        let on = s.track == mode;
+                        p.panel(x, y - 16, 72, 78, on);
+                        if mode == Off {
+                            p.none(x + 36, y + 11, 14)
+                        } else {
+                            p.track(mode, x + 36, y + 11)
+                        }
+                        p.text(-x - 36, y + 45, name, 13, if on { RED } else { INK }, on);
+                        if on {
+                            p.check(x + 63, y - 7)
+                        }
+                        p.hit(x, y - 16, 72, 78, TrackPick(mode));
                     }
                 }
                 Toy => {

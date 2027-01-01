@@ -129,8 +129,19 @@ fn name_of<T: PartialEq>(names: &[(&'static str, T)], value: T) -> &'static str 
     names.iter().find(|n| n.1 == value).expect("每个选项都有名字").0
 }
 
+const FOOTPRINTS: &[(&str, Footprint)] = &[
+    ("cat", Footprint::Cat),
+    ("dog", Footprint::Dog),
+    ("fox", Footprint::Fox),
+    ("rabbit", Footprint::Rabbit),
+    ("bear", Footprint::Bear),
+    ("hamster", Footprint::Hamster),
+    ("web", Footprint::Web),
+    ("dot", Footprint::Dot),
+];
 fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
     v["kind"] = "quadruped".into();
+    v["footprint"] = name_of(FOOTPRINTS, s.footprint).into();
     let mut body = json!({ "chub": number(s.chub), "head": number(s.head) });
     if (s.body_length - 1.0).abs() > 1e-6 {
         body["body_length"] = number(s.body_length);
@@ -231,6 +242,7 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
     });
     let (outline, outline_width) = o.group("outline", |o| (o.color("color"), o.num("width", 0.0, 4.0)));
     Look::Quadruped(Box::new(QuadrupedSpec {
+        footprint: o.choice_or("footprint", FOOTPRINTS),
         chub,
         head,
         body_length,

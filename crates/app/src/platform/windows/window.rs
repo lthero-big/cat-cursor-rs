@@ -67,6 +67,23 @@ impl Overlay {
     pub fn new(display: Display, (width, height): (u32, u32)) -> Result<Self> {
         Self::create(display, width, height, CLASS, false)
     }
+    pub fn stamp() -> Result<Self> {
+        Self::create(Display::Layered, 1, 1, w!("DeskPawTrack"), false)
+    }
+    pub fn below(&self, pet: &Self) -> Result<()> {
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(pet.hwnd),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?
+        };
+        Ok(())
+    }
     pub fn ball() -> Result<Self> {
         Self::create(Display::Layered, 64, 64, w!("DeskPawYarn"), true)
     }
@@ -104,7 +121,9 @@ impl Overlay {
                 lpszClassName: name,
                 ..Default::default()
             };
-            if RegisterClassW(&class) == 0 {
+            if RegisterClassW(&class) == 0
+                && windows::Win32::Foundation::GetLastError() != windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS
+            {
                 return Err(windows::core::Error::from_thread().into());
             }
             let hwnd = CreateWindowExW(

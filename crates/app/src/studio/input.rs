@@ -328,6 +328,7 @@ pub const NUMERIC_SPECS: &[NumericSpec] = &[
     NumericSpec { field: Field::Opacity, min: 30., max: 100., step: 1., suffix: "%", units: &["%", "％"] },
     NumericSpec { field: Field::OutlineWidth, min: 0., max: 200., step: 1., suffix: "%", units: &["%", "％"] },
     NumericSpec { field: Field::Speed, min: 1., max: 120., step: 1., suffix: "", units: &[] },
+    NumericSpec { field: Field::TrackTime, min: 2., max: 30., step: 1., suffix: " 秒", units: &["秒", "sec", "s"] },
     NumericSpec { field: Field::SleepWait, min: 0., max: 5., step: 0.5, suffix: " 秒", units: &["秒", "sec", "s"] },
     NumericSpec { field: Field::FallWait, min: 0., max: 5., step: 0.5, suffix: " 秒", units: &["秒", "sec", "s"] },
     NumericSpec { field: Field::Volume, min: 5., max: 100., step: 1., suffix: "%", units: &["%", "％"] },
@@ -345,6 +346,7 @@ impl NumericSpec {
             Field::Opacity => (s.opacity * 100.).round(),
             Field::OutlineWidth => (s.outline_width * 100.).round(),
             Field::Speed => s.follow_speed,
+            Field::TrackTime => s.track_seconds().map_or(self.min, f64::from),
             Field::SleepWait => s.sleep_wait,
             Field::FallWait => s.fall_wait,
             Field::Volume => (s.sound_volume * 100.).round(),
@@ -360,6 +362,7 @@ impl NumericSpec {
             Field::Opacity => s.opacity = v / 100.,
             Field::OutlineWidth => s.outline_width = v / 100.,
             Field::Speed => s.follow_speed = v,
+            Field::TrackTime => s.set_track_seconds(v.round() as u8),
             Field::SleepWait => s.sleep_wait = v,
             Field::FallWait => s.fall_wait = v,
             Field::Volume => s.sound_volume = v / 100.,
@@ -471,7 +474,7 @@ pub fn value_box(
         }
     }
     p.panel(r.x, r.y, r.w, r.h, false);
-    let text = spec.format(spec.read(s));
+    let text = if spec.field == Field::TrackTime && !enabled { "—".into() } else { spec.format(spec.read(s)) };
     p.text(-r.x - r.w / 2, r.y + r.h / 2, &text, 15, col, true);
     if enabled {
         p.hit(r.x, r.y, r.w, r.h, Action::EditNumber(spec.field));
@@ -487,7 +490,7 @@ pub fn slider_row(
     enabled: bool,
     active: Option<&mut NumericEdit>,
 ) {
-    let v = spec.fraction(s);
+    let v = if spec.field == Field::TrackTime && !enabled { 0. } else { spec.fraction(s) };
     let x = 565 + (242. * v).round() as i32;
     let color = if enabled { RED } else { EDGE };
     p.rect(556, y - 3, 260, 6, 3, EDGE);

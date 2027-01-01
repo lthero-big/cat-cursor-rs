@@ -96,6 +96,8 @@ pub enum Field {
     Keys,
     Speed,
     Toy,
+    Tracks,
+    TrackTime,
     AutoUpdate,
     Version,
     Bat,
@@ -127,6 +129,7 @@ pub enum Action {
     CheckUpdate,
     InstallUpdate,
     ToyPick(usize),
+    TrackPick(cat_settings::Track),
     /// 换装页切换部位。
     Tab(usize),
     Wear(Slot, Option<usize>),
@@ -169,6 +172,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Slide(f) if input::numeric_spec(f).is_some() => {
             let allowed = match f {
                 Volume => s.sounds,
+                TrackTime => s.track_seconds().is_some(),
                 OutlineWidth => !matches!(c.look, Look::Picture(_)),
                 _ => true,
             };
@@ -180,6 +184,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         SetNumber(f) if input::numeric_spec(f).is_some() => {
             let allowed = match f {
                 Volume => s.sounds,
+                TrackTime => s.track_seconds().is_some(),
                 OutlineWidth => !matches!(c.look, Look::Picture(_)),
                 _ => true,
             };
@@ -198,6 +203,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Step(FallWait, d) => s.fall_wait = (s.fall_wait + d as f64 / 2.).clamp(0., 5.),
         Limit(i) => s.chase_limit = LIMITS[i],
         ToyPick(i) => s.toy = Plaything::ALL[i],
+        TrackPick(mode) => s.track = mode,
         _ if matches!(c.look, Look::Picture(_)) => (),
         OutlineColorPick(color) if s.outline_width > 0. => {
             s.outline_color = color.map(|n| format!("{n:06X}"));
@@ -914,6 +920,7 @@ mod tests {
             Toggle(Keys),
             Toggle(Nap),
             ToyPick(3),
+            TrackPick(cat_settings::Track::Mud),
             Toggle(Dot),
             Toggle(Hide),
             Step(Speed, 1),
@@ -935,6 +942,12 @@ mod tests {
         ] {
             apply(a, 0.)
         }
+        apply(Slide(TrackTime), 1.);
+        apply(TrackPick(cat_settings::Track::Snow), 0.);
+        apply(Slide(TrackTime), 0.);
+        apply(TrackPick(cat_settings::Track::Wet), 0.);
+        apply(Slide(TrackTime), 0.5);
+        apply(TrackPick(cat_settings::Track::Mud), 0.);
         apply(Slide(Size), 2.);
         apply(Slide(Opacity), -1.);
         apply(Slide(OutlineWidth), 0.75);
@@ -955,6 +968,8 @@ mod tests {
         );
         assert!(!s.open_settings_on_start && !s.auto_update);
         assert_eq!(s.toy, Plaything::Mouse);
+        assert_eq!(s.track, cat_settings::Track::Mud);
+        assert_eq!(s.track_seconds, [2, 16, 30]);
         assert_eq!(s.selected, "marmalade");
         assert_eq!(s.presets.len(), 1);
         let (name, look) = preset(&s.presets[0]).unwrap();
@@ -1180,6 +1195,15 @@ mod tests {
             press(&mut ui, ToyPick(i));
             assert_eq!((ui.settings.toy, ui.popup), (toy, None));
         }
+        ui.wheel(2);
+        ui.frame(0.6);
+        for mode in
+            [cat_settings::Track::Mud, cat_settings::Track::Wet, cat_settings::Track::Snow, cat_settings::Track::Off]
+        {
+            press(&mut ui, TrackPick(mode));
+            assert_eq!(ui.settings.track, mode);
+            assert_eq!(ui.canvas.hits.iter().any(|(_, a)| *a == Slide(TrackTime)), mode != cat_settings::Track::Off);
+        }
         ui.wheel(100);
         for (status, enabled) in [
             (Status::Off, false),
@@ -1404,6 +1428,23 @@ mod tests {
         ui.frame(0.6);
         press(&mut ui, Toggle(Audio));
         assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == EditNumber(Volume)));
+
+        // 新增的脚印保留时间滑动条自动具备同样数值输入能力
+        ui.wheel(-100);
+        ui.frame(0.6);
+        ui.wheel(5);
+        ui.frame(0.6);
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == EditNumber(TrackTime)));
+        press(&mut ui, TrackPick(cat_settings::Track::Snow));
+        press(&mut ui, EditNumber(TrackTime));
+        type_str(&mut ui, "15 秒");
+        assert!(matches!(ui.key(Key::Enter), Some((SetNumber(TrackTime), v, _)) if (v - 15.).abs() < 1e-6));
+        assert_eq!(ui.settings.track_seconds(), Some(15));
+        ui.frame(0.6);
+        press(&mut ui, EditNumber(TrackTime));
+        type_str(&mut ui, "99");
+        ui.key(Key::Enter);
+        assert_eq!(ui.settings.track_seconds(), Some(30));
     }
     #[test]
     fn color_hex_input_controls() {
@@ -1585,6 +1626,10 @@ mod tests {
             ui.frame(0.6);
             press(&mut ui, ToyPick(3));
             shot(&mut ui, "13-toys");
+            ui.wheel(2);
+            ui.frame(0.6);
+            press(&mut ui, TrackPick(cat_settings::Track::Snow));
+            shot(&mut ui, "16-tracks");
             ui.update_status(crate::update::Status::UpToDate);
             ui.wheel(100);
             shot(&mut ui, "14-update");
@@ -1604,7 +1649,7 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(14);
+            ui.wheel(17);
             shot(&mut ui, "11-sound");
             click(&mut ui, 890, 402);
             assert!(!ui.settings.sounds);

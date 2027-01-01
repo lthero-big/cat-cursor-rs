@@ -471,6 +471,40 @@ fn scaled_pose(pose: &Pose, spec: &QuadrupedSpec, state: &State) -> Pose {
     p
 }
 
+fn skeleton<'a>(pose: &'a Pose, spec: &QuadrupedSpec, state: &State) -> Rig<'a> {
+    // 头的三个方向
+    let ((syaw, cyaw), (sp, cp), (sr, cr)) =
+        (sin_cos(pose.head_yaw), sin_cos(pose.head_pitch), sin_cos(pose.head_roll));
+    let f = v3(cyaw * cp, syaw * cp, sp);
+    let l0 = v3(-syaw, cyaw, 0.0);
+    let u0 = V3::cross(f, l0);
+    let hs = spec.head * 1.1;
+    Rig {
+        pose,
+        heading: sin_cos(state.heading + state.spin()),
+        roll_x: sin_cos(pose.roll_x),
+        roll_y: sin_cos(pose.roll_y),
+        rolling: pose.roll_x.abs() > 0.01 || pose.roll_y.abs() > 0.01,
+        f,
+        l: l0 * cr + u0 * sr,
+        u: u0 * cr - l0 * sr,
+        hs,
+        prims: Vec::new(),
+    }
+}
+
+impl super::Quadruped {
+    /// Front left/right, hind left/right. Canvas offsets from ORIGIN and height above ground.
+    pub fn contacts(&self, state: &State) -> [[f32; 3]; 4] {
+        let p = scaled_pose(&self.pose, &self.spec, state);
+        let r = skeleton(&p, &self.spec, state);
+        [p.fl, p.fr, p.hl, p.hr].map(|paw| {
+            let w = r.world(paw + v3(1.6 * (0.8 + 0.2 * self.spec.leg_length.clamp(0.5, 1.)), 0., 0.));
+            [w.x, w.y * CAM_SIN, w.z - 6.]
+        })
+    }
+}
+
 pub(super) fn build(
     pose: &Pose,
     tail_upright: f32,
@@ -481,25 +515,9 @@ pub(super) fn build(
 ) -> RigFrame {
     let time = state.time;
     let pose = &scaled_pose(pose, spec, state);
-    // 头的三个方向
-    let ((syaw, cyaw), (sp, cp), (sr, cr)) =
-        (sin_cos(pose.head_yaw), sin_cos(pose.head_pitch), sin_cos(pose.head_roll));
-    let f = v3(cyaw * cp, syaw * cp, sp);
-    let l0 = v3(-syaw, cyaw, 0.0);
-    let u0 = V3::cross(f, l0);
-    let hs = spec.head * 1.1;
-    let mut r = Rig {
-        pose,
-        heading: sin_cos(state.heading + state.spin()),
-        roll_x: sin_cos(pose.roll_x),
-        roll_y: sin_cos(pose.roll_y),
-        rolling: pose.roll_x.abs() > 0.01 || pose.roll_y.abs() > 0.01,
-        f,
-        l: l0 * cr + u0 * sr,
-        u: u0 * cr - l0 * sr,
-        hs,
-        prims: Vec::with_capacity(MAX_PRIMS),
-    };
+    let mut r = skeleton(pose, spec, state);
+    r.prims.reserve_exact(MAX_PRIMS);
+    let hs = r.hs;
 
     // 躯干和头
     let fl = spec.fluff;
