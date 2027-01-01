@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#3AA8FF" id="theme-color-meta" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%233AA8FF'/%3E%3Ccircle cx='7' cy='9.5' r='2.2' fill='%2307203D'/%3E%3Ccircle cx='12' cy='7.2' r='2.3' fill='%2307203D'/%3E%3Ccircle cx='17' cy='9.5' r='2.2' fill='%2307203D'/%3E%3Cpath fill='%2307203D' d='M12 11.2c-3.1 0-5.4 2.1-5.4 4.5 0 1.8 1.5 3.1 3.3 3.1 1 0 1.5-.3 2.1-.3s1.1.3 2.1.3c1.8 0 3.3-1.3 3.3-3.1 0-2.4-2.3-4.5-5.4-4.5z'/%3E%3C/svg%3E"
+    />
+    <title>DeskPaw 桌爪 — 跟着光标跑的桌面宠物</title>
+    <meta
+      name="description"
+      content="DeskPaw（桌爪）是用 Rust 与 wgpu 编写的桌面宠物，打开即跟着光标奔跑、互动，首版面向 Windows 10/11。"
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <!-- Dual-layer crisp color-block backdrop: new animal color expands cleanly as a circle from the pet's feet -->
+    <div id="color-backdrop" aria-hidden="true"></div>
+    <div id="color-backdrop-wipe" aria-hidden="true"></div>
+
+    <!-- Single shared WebGL2/WebGPU canvas rendering both stage character & full-page cursor pet -->
+    <canvas id="pet-canvas" aria-hidden="true"></canvas>
+
+    <!-- High-contrast exact click-point reticle when pet cursor is active -->
+    <div id="pointer-dot" aria-hidden="true">
+      <span class="pointer-ring"></span>
+      <span class="pointer-core"></span>
+    </div>
+
+    <a class="skip-link" href="#hero-main" id="skip-link">跳到主要内容</a>
+
+    <!-- Floating compact top utility bar -->
+    <header class="top-bar" role="banner">
+      <a class="brand-pill" href="#hero" id="brand-link">
+        <svg class="paw-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="7" cy="9.5" r="2.2" />
+          <circle cx="12" cy="7.2" r="2.3" />
+          <circle cx="17" cy="9.5" r="2.2" />
+          <path d="M12 11.2c-3.1 0-5.4 2.1-5.4 4.5 0 1.8 1.5 3.1 3.3 3.1 1 0 1.5-.3 2.1-.3s1.1.3 2.1.3c1.8 0 3.3-1.3 3.3-3.1 0-2.4-2.3-4.5-5.4-4.5z" />
+        </svg>
+        <span id="brand-text">桌爪 DESKPAW</span>
+      </a>
+
+      <div class="top-controls">
+        <button
+          type="button"
+          id="cursor-toggle"
+          class="utility-pill cursor-pill"
+          role="switch"
+          aria-checked="true"
+          aria-label="切换整页宠物光标开关"
+        >
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="cursor-toggle-text">宠物光标：开</span>
+        </button>
+
+        <button
+          type="button"
+          id="lang-toggle"
+          class="utility-pill lang-pill"
+          aria-label="Switch language to English / 切换语言"
+        >
+          EN
+        </button>
+      </div>
+    </header>
+
+    <main id="hero-main">
+      <!-- CHAPTER 1: HERO -->
+      <section class="hero-section" id="hero" data-chapter="hero" aria-labelledby="hero-title">
+        <div class="hero-inner">
+          <p class="eyebrow" id="hero-eyebrow">RUST + WGPU 实时渲染 · 就在此页运行</p>
+
+          <div class="hero-stage-wrap">
+            <h1 class="poster-title hero-display" id="hero-title">
+              <span class="title-line" id="hero-line-1">一只小宠</span>
+              <span class="title-line" id="hero-line-2">跟着光标</span>
+              <span class="title-line" id="hero-line-3">住进桌面</span>
+            </h1>
+
+            <!-- Live WebGL stage character tracks this anchor; static still paints immediately before engine boots -->
+            <div class="stage-anchor hero-anchor" id="hero-stage-anchor" aria-hidden="true">
+              <img
+                class="hero-still-pet"
+                id="hero-fallback-img"
+                src="./fallbacks/marmalade.png"
+                alt="橘猫桌面宠物预览图"
+                width="480"
+                height="440"
+                fetchpriority="high"
+                decoding="async"
+              />
+            </div>
+          </div>
+
+          <div class="hero-bottom">
+            <p class="hero-lead" id="hero-lead">
+              这只追着你鼠标跑的小家伙不是视频，而是真正的 DeskPaw 引擎。内置 __DESKPAW_CHARACTER_COUNT__ 只动物、__DESKPAW_OUTFIT_COUNT__ 件服饰与 __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作，首版面向 Windows 10/11。
+            </p>
+
+            <div class="hero-actions">
+              <button
+                type="button"
+                class="pill-btn primary-btn"
+                id="download-btn"
+                disabled
+                aria-disabled="true"
+                aria-describedby="download-note"
+              >
+                <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 3v11m0 0-4-4m4 4 4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span id="download-btn-text">Windows 版 · 即将发布</span>
+              </button>
+
+              <a class="pill-btn secondary-btn" href="#animals" id="explore-btn">
+                <span id="explore-btn-text">往下滑换动物</span>
+                <span class="arrow-icon" aria-hidden="true">↓</span>
+              </a>
+            </div>
+
+            <p class="micro-note" id="download-note">首个正式版发布前暂不开放下载</p>
+            <p class="status-banner" id="mode-notice" role="status" hidden></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 2: SCROLL-DRIVEN CONTINUOUS ANIMAL SHOWCASE -->
+      <section class="showcase-track" id="animals" data-chapter="animals" aria-labelledby="showcase-title">
+        <div class="showcase-sticky">
+          <div class="showcase-top">
+            <p class="eyebrow" id="showcase-eyebrow">向下滚动 · 连续切换角色</p>
+            <p class="mono-meta" id="showcase-counter">展示 01 / 07 · 共内置 __DESKPAW_CHARACTER_COUNT__ 只</p>
+          </div>
+
+          <div class="showcase-stage-wrap">
+            <h2 class="poster-title showcase-display" id="showcase-title" aria-live="polite">
+              橘猫
+            </h2>
+            <div class="poster-title showcase-display showcase-display-wipe" id="showcase-title-wipe" aria-hidden="true">
+              橘猫
+            </div>
+
+            <div class="stage-anchor showcase-anchor" id="showcase-stage-anchor" aria-hidden="true">
+              <img
+                class="fallback-pet"
+                id="showcase-fallback-img"
+                alt="当前展示的动物角色"
+                width="480"
+                height="440"
+                decoding="async"
+              />
+            </div>
+          </div>
+
+          <div class="showcase-bottom">
+            <div class="animal-meta-row">
+              <span class="meta-chip" id="animal-species">猫 · 虎斑</span>
+              <span class="meta-chip" id="animal-move">左右扭动</span>
+              <button type="button" class="hop-chip" id="hop-btn">
+                <span id="hop-btn-text">蹦一下</span>
+              </button>
+            </div>
+
+            <p class="animal-blurb" id="animal-blurb">
+              圆润虎斑纹加一双圆眼，追光标、拍爪子、停下来揣手趴着都顺手。
+            </p>
+
+            <nav class="animal-pills" id="animal-pills" aria-label="选择展示的动物"></nav>
+
+            <p class="micro-note" id="showcase-hint">
+              往下滑转身换下一只，往回滑原路倒回；光标旁的小宠同步变身
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- FOOTER WITH REAL METADATA & NOTICE.md ATTRIBUTION -->
+    <footer class="site-footer" id="about" role="contentinfo">
+      <div class="footer-inner">
+        <div class="footer-head">
+          <p class="footer-title" id="footer-title">轻巧留在桌面，不打扰手头的事。</p>
+          <p class="footer-stats" id="footer-stats">
+            数据直接读取自核心代码：__DESKPAW_CHARACTER_COUNT__ 个内置角色 · __DESKPAW_OUTFIT_COUNT__ 件可搭配服饰 · __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作 · __DESKPAW_ACT_COUNT__ 种状态动作。
+          </p>
+          <p class="footer-privacy" id="footer-privacy">
+            只在检查和下载更新时联网，不上传任何数据；本页不加载第三方脚本、字体或统计跟踪。
+          </p>
+        </div>
+
+        <div class="footer-grid">
+          <div class="footer-col">
+            <h3 id="footer-notice-heading">参考与移植来源（NOTICE.md）</h3>
+            <p id="footer-notice-body">
+              本项目参考并移植自 brocketdesign/cat-cursor（v1.4，提交 f4417f81）。上游未声明许可证，相关权利归原作者所有，对应关系见仓库 docs/porting.md 与 NOTICE.md。
+            </p>
+          </div>
+
+          <div class="footer-col">
+            <h3 id="footer-license-heading">许可</h3>
+            <p id="footer-license-body">
+              DeskPaw 自己编写的部分采用 MITNC-1.1 许可公开，不包括上述上游移植内容。
+            </p>
+          </div>
+
+          <div class="footer-col">
+            <h3 id="footer-fonts-heading">随站字体</h3>
+            <p id="footer-fonts-body">
+              Rubik、JetBrains Mono、Noto Sans CJK SC 与基于思源黑体 Heavy 裁剪改名的 DeskPaw Display SC，均按 SIL OFL 1.1 随站分发。
+            </p>
+          </div>
+        </div>
+
+        <div class="footer-bar">
+          <span class="footer-mark">DeskPaw · Rust + wgpu</span>
+          <a
+            class="footer-link"
+            id="footer-repo-link"
+            href="https://github.com/lthero-big/deskpaw"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            查看 GitHub 仓库
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

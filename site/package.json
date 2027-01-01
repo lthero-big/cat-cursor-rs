@@ -1,0 +1,16 @@
+{
+  "name": "deskpaw-site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:no-wasm": "node scripts/build.mjs --skip-wasm",
+    "typecheck": "tsc --noEmit",
+    "preview": "node scripts/build.mjs --serve"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

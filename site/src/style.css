@@ -1,0 +1,1082 @@
+/* Self-hosted SIL OFL 1.1 fonts (zero third-party network requests) */
+@font-face {
+  font-family: 'DeskPaw Display';
+  src: url('./fonts/rubik-black.woff2') format('woff2');
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'DeskPaw Display';
+  src: url('./fonts/deskpaw-display-sc-heavy.woff2') format('woff2');
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+2000-206F, U+3000-303F, U+4E00-9FFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: 'DeskPaw Sans';
+  src: url('./fonts/rubik-medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'DeskPaw Sans';
+  src: url('./fonts/noto-sc-regular.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+2000-206F, U+3000-303F, U+4E00-9FFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: 'DeskPaw Sans';
+  src: url('./fonts/rubik-bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'DeskPaw Sans';
+  src: url('./fonts/noto-sc-bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+2000-206F, U+3000-303F, U+4E00-9FFF, U+FF00-FFEF;
+}
+
+@font-face {
+  font-family: 'DeskPaw Mono';
+  src: url('./fonts/jetbrains-mono-bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --stage-bg: #3AA8FF;
+  --stage-wipe-bg: #3AA8FF;
+  --stage-display: #07203D;
+  --stage-wipe-display: #07203D;
+  --stage-ink: #07203D;
+  --stage-ink-soft: #0D2F57;
+  --stage-pill-bg: #FFFFFF;
+  --stage-pill-fg: #07203D;
+  --stage-shadow: #07203D;
+  --stage-chip-bg: rgba(255, 255, 255, 0.24);
+  --stage-chip-border: rgba(7, 32, 61, 0.28);
+
+  --chrome-bg: #FFFFFF;
+  --chrome-fg: #0D1520;
+  --chrome-border: #0D1520;
+  --footer-bg: #12151C;
+  --footer-fg: #F5F6F8;
+  --footer-muted: #B6BECE;
+  --footer-border: rgba(245, 246, 248, 0.16);
+
+  --font-display: 'DeskPaw Display', sans-serif;
+  --font-sans: 'DeskPaw Sans', sans-serif;
+  --font-mono: 'DeskPaw Mono', monospace;
+
+  --animal-count: 7;
+  --radius-pill: 999px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--footer-bg);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  color: var(--stage-ink);
+  background: transparent;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Hide native cursor only when custom pet cursor is active on fine-pointer devices,
+   never inside text inputs or contenteditable controls. */
+body.pet-cursor-active,
+body.pet-cursor-active a,
+body.pet-cursor-active button {
+  cursor: none;
+}
+
+body.pet-cursor-active input,
+body.pet-cursor-active textarea,
+body.pet-cursor-active [contenteditable='true'] {
+  cursor: text;
+}
+
+/* Dual-layer crisp color-block fields: no muddy mid-blend!
+   The incoming color expands cleanly as a circle from beneath the pet's feet. */
+#color-backdrop,
+#color-backdrop-wipe {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+#color-backdrop {
+  background-color: var(--stage-bg);
+}
+
+#color-backdrop-wipe {
+  background-color: var(--stage-wipe-bg);
+  clip-path: circle(0px at 50% 58%);
+  will-change: clip-path;
+}
+
+/* Single shared WebGL2/WebGPU canvas for both stage pet & cursor pet.
+   z-index 60 ensures the cursor pet is ALWAYS visible above every button & top bar,
+   while pointer-events: none ensures clicks, links, text selection & keyboard never get blocked.
+   The stage pet's top edge is clipped below the top bar inside wasm when scrolling offscreen. */
+#pet-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 60;
+  pointer-events: none;
+  user-select: none;
+  display: block;
+}
+
+/* Exact click-point indicator so the user always sees the precise click pixel */
+#pointer-dot {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(-100px, -100px, 0);
+  transition: opacity 120ms ease;
+  will-change: transform;
+}
+
+body.pet-cursor-active.pointer-visible #pointer-dot {
+  opacity: 1;
+}
+
+#pointer-dot .pointer-ring {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  top: -11px;
+  left: -11px;
+  border-radius: 50%;
+  border: 2.5px solid #0D1520;
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+  transition: transform 110ms ease;
+}
+
+#pointer-dot .pointer-core {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  top: -3px;
+  left: -3px;
+  border-radius: 50%;
+  background: #0D1520;
+  box-shadow: 0 0 0 1.5px #FFFFFF;
+}
+
+#pointer-dot.is-hovering .pointer-ring {
+  transform: scale(1.32);
+}
+
+#pointer-dot.is-pressing .pointer-ring {
+  transform: scale(0.76);
+}
+
+.skip-link {
+  position: fixed;
+  left: 16px;
+  top: -80px;
+  z-index: 200;
+  padding: 10px 16px;
+  border-radius: var(--radius-pill);
+  background: var(--chrome-bg);
+  color: var(--chrome-fg);
+  border: 2px solid var(--chrome-border);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 16px;
+}
+
+/* Focus visibility for keyboard users */
+:focus-visible {
+  outline: 3px solid #FFFFFF;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px #0D1520;
+}
+
+/* Floating top bar */
+.top-bar {
+  position: fixed;
+  top: 16px;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 clamp(12px, 3vw, 32px);
+  pointer-events: none;
+}
+
+.brand-pill,
+.utility-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 15px;
+  border-radius: var(--radius-pill);
+  background: var(--chrome-bg);
+  color: var(--chrome-fg);
+  border: 2px solid var(--chrome-border);
+  box-shadow: 0 3px 0 var(--chrome-border);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: transform 110ms ease, box-shadow 110ms ease, background-color 140ms ease;
+}
+
+.brand-pill:hover,
+.utility-pill:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 0 var(--chrome-border);
+}
+
+.brand-pill:active,
+.utility-pill:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--chrome-border);
+}
+
+.paw-icon {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  flex-shrink: 0;
+}
+
+.top-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #16A34A;
+  border: 1.5px solid #0D1520;
+  flex-shrink: 0;
+}
+
+.cursor-pill[aria-checked='false'] {
+  background: #E8ECF2;
+  color: #2B3445;
+}
+
+.cursor-pill[aria-checked='false'] .status-dot {
+  background: #94A3B8;
+}
+
+.lang-pill {
+  font-family: var(--font-mono);
+  min-width: 56px;
+  justify-content: center;
+}
+
+/* Shared poster typography */
+.eyebrow {
+  position: relative;
+  z-index: 30;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: clamp(11px, 1.1vw, 13px);
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--stage-ink);
+  text-align: center;
+}
+
+.poster-title {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 900;
+  color: var(--stage-display);
+  text-align: center;
+  user-select: text;
+  text-wrap: balance;
+}
+
+/* Stage anchor: canonical 240x220 (12:11) coordinate box matching both the pre-rendered static PNG
+   and live WebGL Frame 1 pixel-for-pixel (scale = width / 240, feet at 50% x, 162/220 y). */
+.stage-anchor {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  transform: translate(-50%, -50%);
+  width: clamp(340px, min(62vw, 69svh), 780px);
+  aspect-ratio: 12 / 11;
+  pointer-events: none;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hero-still-pet {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 140ms ease;
+}
+
+/* Before live WebGL boots, keep the static pet locked to the exact same viewport
+   coordinates as the live stage character when scrolling so it never disappears or jumps. */
+.hero-still-pet.still-stage-tracked {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 59;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+}
+
+/* Once live WebGL Frame 1 has painted on #pet-canvas right on top of the still, hide the still cleanly with zero flash. */
+body.live-engine-ready .hero-still-pet {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.fallback-pet {
+  display: none;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+body.webgl-fallback .fallback-pet,
+body.webgl-fallback .hero-still-pet {
+  display: block;
+  opacity: 1;
+  visibility: visible;
+}
+
+body.webgl-fallback #pet-canvas {
+  display: none;
+}
+
+/* HERO SECTION */
+.hero-section {
+  position: relative;
+  min-height: 100svh;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: clamp(58px, 8.5svh, 78px) clamp(14px, 3.5vw, 48px) clamp(16px, 3svh, 36px);
+}
+
+.hero-inner {
+  width: 100%;
+  max-width: 1520px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(8px, 1.8svh, 24px);
+}
+
+.hero-stage-wrap {
+  position: relative;
+  width: 100%;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: clamp(170px, 38svh, 540px);
+}
+
+.hero-display {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  line-height: 0.90;
+  letter-spacing: -0.02em;
+  font-size: clamp(44px, min(12.4vw, 16.8svh), 192px);
+}
+
+html[data-lang='en'] .hero-display {
+  font-size: clamp(34px, min(10.2vw, 14.8svh), 168px);
+  line-height: 0.85;
+  letter-spacing: -0.03em;
+}
+
+.title-line {
+  display: block;
+}
+
+.hero-bottom {
+  position: relative;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(8px, 1.5svh, 14px);
+  width: 100%;
+  max-width: 720px;
+  text-align: center;
+}
+
+.hero-lead {
+  margin: 0;
+  max-width: 58ch;
+  font-size: clamp(14px, min(1.35vw, 2.1svh), 19px);
+  line-height: 1.46;
+  font-weight: 700;
+  color: var(--stage-ink);
+  text-wrap: pretty;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 12px;
+  margin-top: 2px;
+}
+
+.pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: clamp(42px, 6.2svh, 48px);
+  padding: 0 22px;
+  border-radius: var(--radius-pill);
+  border: 2.5px solid var(--stage-shadow);
+  box-shadow: 0 4px 0 var(--stage-shadow);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+  transition: transform 110ms ease, box-shadow 110ms ease;
+}
+
+.primary-btn {
+  background: var(--stage-pill-bg);
+  color: var(--stage-pill-fg);
+}
+
+.primary-btn:disabled,
+.primary-btn[aria-disabled='true'] {
+  background: rgba(255, 255, 255, 0.72);
+  color: #1F2A3A;
+  border-color: rgba(13, 21, 32, 0.45);
+  border-style: dashed;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.secondary-btn {
+  background: var(--stage-pill-bg);
+  color: var(--stage-pill-fg);
+}
+
+.secondary-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 0 var(--stage-shadow);
+}
+
+.secondary-btn:active {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 var(--stage-shadow);
+}
+
+.btn-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.micro-note {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.015em;
+  color: var(--stage-ink-soft);
+}
+
+.status-banner {
+  margin: 2px 0 0;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #0D1520;
+  border: 2px solid #0D1520;
+  font-size: 13px;
+  font-weight: 700;
+  max-width: 56ch;
+}
+
+/* CHAPTER 2: CONTINUOUS SCROLL-DRIVEN ANIMAL SHOWCASE */
+.showcase-track {
+  position: relative;
+  height: calc(var(--animal-count) * 95vh);
+}
+
+.showcase-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(58px, 7.8svh, 74px) clamp(14px, 3.5vw, 48px) clamp(16px, 2.6svh, 28px);
+  gap: clamp(6px, 1.2svh, 12px);
+}
+
+.showcase-top {
+  position: relative;
+  z-index: 30;
+  width: 100%;
+  max-width: 1440px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.mono-meta {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: clamp(12px, 1.1vw, 14px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+  color: var(--stage-ink);
+}
+
+.showcase-stage-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 1640px;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: clamp(190px, 44svh, 620px);
+}
+
+.showcase-display {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: clamp(72px, min(20vw, 31svh), 320px);
+  line-height: 0.88;
+  letter-spacing: -0.02em;
+}
+
+html[data-lang='en'] .showcase-display {
+  font-size: clamp(52px, min(15.2vw, 25svh), 260px);
+  letter-spacing: -0.03em;
+}
+
+/* Incoming animal giant poster title: shares the exact inset: 0 box with .showcase-display
+   so mask-image cutout on base and clip-path on wipe align sub-pixel identically. */
+.showcase-display-wipe {
+  color: var(--stage-wipe-display);
+  z-index: 2;
+  pointer-events: none;
+  user-select: none;
+  clip-path: circle(0px at 50% 58%);
+  will-change: clip-path;
+}
+
+.showcase-anchor {
+  width: clamp(360px, min(72vw, 84svh), 860px);
+  top: 55%;
+}
+
+.showcase-bottom {
+  position: relative;
+  z-index: 30;
+  width: 100%;
+  max-width: 980px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.animal-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.meta-chip,
+.hop-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.meta-chip {
+  background: var(--stage-chip-bg);
+  border: 2px solid var(--stage-chip-border);
+  color: var(--stage-ink);
+}
+
+.hop-chip {
+  background: var(--stage-pill-bg);
+  color: var(--stage-pill-fg);
+  border: 2px solid var(--stage-shadow);
+  box-shadow: 0 3px 0 var(--stage-shadow);
+  font-family: var(--font-sans);
+  transition: transform 100ms ease, box-shadow 100ms ease;
+}
+
+.hop-chip:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 0 var(--stage-shadow);
+}
+
+.hop-chip:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--stage-shadow);
+}
+
+.animal-blurb {
+  margin: 0;
+  max-width: 54ch;
+  font-size: clamp(15px, 1.35vw, 18px);
+  line-height: 1.48;
+  font-weight: 700;
+  color: var(--stage-ink);
+  text-wrap: pretty;
+}
+
+/* Tactile rounded animal selector pills */
+.animal-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.animal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.88);
+  color: #0D1520;
+  border: 2px solid #0D1520;
+  box-shadow: 0 3px 0 #0D1520;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.015em;
+  white-space: nowrap;
+  /* Keep color/bg state switch instant so rapid scroll never desyncs pill highlight from title */
+  transition: transform 90ms ease, box-shadow 90ms ease;
+}
+
+.animal-pill .pill-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.animal-pill:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 5px 0 #0D1520;
+}
+
+.animal-pill:active {
+  transform: translateY(1px);
+  box-shadow: 0 2px 0 #0D1520;
+}
+
+.animal-pill[aria-current='true'],
+.animal-pill.is-active {
+  background: #0D1520;
+  color: #FFFFFF;
+  transform: translateY(-2px);
+  box-shadow: 0 5px 0 rgba(255, 255, 255, 0.85);
+}
+
+.animal-pill[aria-current='true'] .pill-num,
+.animal-pill.is-active .pill-num {
+  opacity: 0.9;
+}
+
+/* FOOTER */
+.site-footer {
+  position: relative;
+  z-index: 10;
+  background: var(--footer-bg);
+  color: var(--footer-fg);
+  padding: clamp(48px, 7vh, 84px) clamp(16px, 4vw, 48px) 36px;
+  border-top: 3px solid rgba(255, 255, 255, 0.14);
+}
+
+.footer-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.footer-head {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.footer-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: clamp(26px, 3.8vw, 46px);
+  line-height: 1.08;
+  color: var(--footer-fg);
+  text-wrap: balance;
+}
+
+.footer-stats,
+.footer-privacy {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--footer-muted);
+  max-width: 72ch;
+}
+
+.footer-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  padding-top: 24px;
+  border-top: 1px solid var(--footer-border);
+}
+
+.footer-col h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--footer-fg);
+}
+
+.footer-col p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--footer-muted);
+}
+
+.footer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--footer-border);
+}
+
+.footer-mark {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--footer-muted);
+}
+
+.footer-link {
+  position: relative;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  background: #FFFFFF;
+  color: #0D1520;
+  border: 2px solid #FFFFFF;
+  font-size: 13.5px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.footer-link:hover {
+  background: #E2E8F0;
+}
+
+/* Reduced motion: disable scroll-driven motion and collapse showcase to one clean screen */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .showcase-track {
+    height: auto;
+    min-height: 100svh;
+  }
+
+  .showcase-sticky {
+    position: relative;
+    height: auto;
+    min-height: 100svh;
+  }
+
+  .pill-btn,
+  .utility-pill,
+  .brand-pill,
+  .animal-pill,
+  .hop-chip {
+    transition: none;
+  }
+}
+
+body.reduced-motion .showcase-track {
+  height: auto;
+  min-height: 100svh;
+}
+
+body.reduced-motion .showcase-sticky {
+  position: relative;
+  height: auto;
+  min-height: 100svh;
+}
+
+/* Short laptop screens (e.g. 1366x650, 1280x600): ensure entire hero & buttons fit cleanly above the fold */
+@media (max-height: 680px) and (min-width: 561px) {
+  .top-bar {
+    top: 10px;
+  }
+
+  .brand-pill,
+  .utility-pill {
+    min-height: 36px;
+    font-size: 13px;
+  }
+
+  .hero-section {
+    padding-top: 56px;
+    padding-bottom: 14px;
+  }
+
+  .hero-display {
+    font-size: clamp(42px, min(11.6vw, 15.6svh), 120px);
+  }
+
+  html[data-lang='en'] .hero-display {
+    font-size: clamp(32px, min(9.6vw, 14.0svh), 108px);
+  }
+
+  .hero-lead {
+    font-size: 14px;
+    line-height: 1.4;
+  }
+
+  .micro-note {
+    font-size: 12px;
+  }
+}
+
+/* Tablet breakpoint (<= 900px) */
+@media (max-width: 900px) {
+  .footer-grid {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+
+  .showcase-top {
+    justify-content: center;
+    text-align: center;
+  }
+}
+
+/* Mobile breakpoint (<= 560px, verified at 360px width) */
+@media (max-width: 560px) {
+  .top-bar {
+    top: 10px;
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  .brand-pill,
+  .utility-pill {
+    min-height: 36px;
+    padding: 0 11px;
+    font-size: 12.5px;
+    gap: 5px;
+  }
+
+  .brand-pill #brand-text {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lang-pill {
+    min-width: 44px;
+    padding: 0 9px;
+  }
+
+  .hero-section {
+    padding: 64px 14px 24px;
+  }
+
+  .hero-stage-wrap {
+    min-height: 230px;
+  }
+
+  .hero-display {
+    font-size: clamp(46px, 16vw, 72px);
+  }
+
+  html[data-lang='en'] .hero-display {
+    font-size: clamp(36px, 12.2vw, 56px);
+  }
+
+  .stage-anchor {
+    width: min(86vw, 330px);
+  }
+
+  .showcase-sticky {
+    padding: 60px 12px 18px;
+  }
+
+  .showcase-display {
+    font-size: clamp(58px, 21vw, 96px);
+  }
+
+  html[data-lang='en'] .showcase-display {
+    font-size: clamp(42px, 14.2vw, 72px);
+  }
+
+  .showcase-anchor {
+    width: min(90vw, 350px);
+  }
+
+  .pill-btn {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 18px;
+    font-size: 14px;
+  }
+
+  .hero-actions {
+    width: 100%;
+    gap: 10px;
+  }
+
+  .animal-pills {
+    gap: 6px;
+  }
+
+  .animal-pill {
+    min-height: 34px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .animal-pill .pill-num {
+    display: none;
+  }
+
+  .animal-blurb {
+    font-size: 14px;
+  }
+}
+
+/* Optional ?debug timing overlay (only created when ?debug is in the URL; never shown by default) */
+.debug-panel {
+  position: fixed;
+  left: 10px;
+  bottom: 10px;
+  z-index: 120;
+  max-width: min(310px, calc(100vw - 20px));
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(13, 21, 32, 0.92);
+  color: #F5F6F8;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  font-family: var(--font-mono), var(--font-sans), sans-serif;
+  font-size: 11px;
+  line-height: 1.5;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.debug-panel strong {
+  display: block;
+  margin-bottom: 4px;
+  color: #9BE33D;
+}

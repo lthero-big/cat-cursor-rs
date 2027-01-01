@@ -10,8 +10,13 @@ bytemuck = "1"
 cat-core = { path = "../core" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "1"
-# 不编入 OpenGL：用不到，还会多载入一套驱动
+
+# 桌面端保持原有原生后端，不编入 OpenGL；网页端按编译目标启用 WebGL / WebGPU。
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "webgl", "webgpu"] }
 
 [dev-dependencies]
 cat-effects = { path = "../effects" }
