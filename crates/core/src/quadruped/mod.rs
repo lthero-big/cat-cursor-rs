@@ -7,7 +7,7 @@ mod rig;
 mod spec;
 
 pub use pose::{Pose, Quadruped};
-pub use rig::{Paint, Prim, RigFrame, Uniforms, MAX_PRIMS};
+pub use rig::{CoatPaint, Drape, HoodPaint, Paint, Prim, RigFrame, Uniforms, MAX_PRIMS};
 pub use spec::*;
 
 /// 眼睛画成什么样。数值与着色器一致。

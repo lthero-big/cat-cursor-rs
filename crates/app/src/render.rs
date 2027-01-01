@@ -84,6 +84,11 @@ impl Gpu {
         self.fault.get()
     }
 
+    /// 启动预热线程中开启同步创建扩展管线，回到桌面主线程前再改回异步避免换装卡顿。
+    pub fn set_sync_extras(&mut self, sync: bool) {
+        self.renderer.set_sync_extras(sync);
+    }
+
     /// 新得到的显卡耗时，毫秒。
     pub fn timings(&self) -> Vec<f32> {
         self.renderer.timings()

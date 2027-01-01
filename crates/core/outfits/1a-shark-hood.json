@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "shark-hood",
+  "name": "鲨鱼头套",
+  "slot": "head",
+  "group": "hood",
+  "hides_ears": true,
+  "colors": ["5B86A8", "FBFAF5"],
+  "shapes": [
+    { "type": "hood", "face_center": [0.0, -0.11], "face_size": [0.76, 0.75], "min_front": 0.46, "color": 1 },
+    { "type": "capsule", "from": [-1.5, 0, 20.0], "to": [-8.0, 0, 34.0], "radii": [6.2, 3.4], "blend": 1.8, "color": 1 },
+    { "type": "capsule", "from": [-8.0, 0, 34.0], "to": [-13.5, 0, 35.8], "radii": [3.2, 1.4], "blend": 1.0, "color": 1 },
+    { "type": "capsule", "from": [-4.5, 15.8, 1.5], "to": [-10.5, 24.0, -4.5], "radii": [4.4, 2.2], "blend": 1.2, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [11.4, 0, 14.0], "to": [12.0, 0, 9.4], "radii": [2.3, 0.95], "color": 2 },
+    { "type": "capsule", "from": [10.4, 6.2, 13.6], "to": [11.0, 6.4, 9.2], "radii": [2.2, 0.9], "mirror": true, "color": 2 }
+  ]
+}

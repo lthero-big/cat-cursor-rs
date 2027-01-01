@@ -16,7 +16,11 @@ use cat_core::{
     quadruped::{Prim, RigFrame, Uniforms, MAX_PRIMS},
     Character, Drawing, Look, PictureFrame,
 };
-use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+#[cfg(target_arch = "wasm32")]
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::cell::{Cell, RefCell};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
 /// 画布的哪一部分画到贴图上。
@@ -46,10 +50,22 @@ pub struct Counts {
     pub shaded: u64,
 }
 
+enum ExtrasPipe {
+    Idle,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Building(Receiver<wgpu::RenderPipeline>),
+    Ready(wgpu::RenderPipeline),
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
     rig: wgpu::RenderPipeline,
+    rig_layout: wgpu::PipelineLayout,
+    rig_extras: RefCell<ExtrasPipe>,
+    sync_extras: bool,
+    force_extras: Cell<bool>,
     rig_uniforms: wgpu::Buffer,
     rig_prims: wgpu::Buffer,
     rig_group: wgpu::BindGroup,
@@ -119,12 +135,28 @@ impl Renderer {
             })
         };
         let wgsl = |text: &'static str| wgpu::ShaderSource::Wgsl(text.into());
-        let constants = [("CULL", f64::from(u8::from(cull)))];
+        let rig_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cat layout"),
+            entries: &[0u32, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }),
+        });
+        let rig_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cat pipeline layout"),
+            bind_group_layouts: &[Some(&rig_bgl)],
+            immediate_size: 0,
+        });
+        let base_c = [("CULL", f64::from(u8::from(cull)))];
+        let rig = pipeline_with("cat", wgsl(include_str!("cat.wgsl")), None, &base_c, Some(&rig_layout));
+        let picture = pipeline("picture", wgsl(include_str!("picture.wgsl")), None, &[]);
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        // 桌面端保持原有无混合管线；网页端需在同一画布上叠画舞台角色与光标宠物，仅对 wasm32 启用预乘混合。
-        let rig_blend = if cfg!(target_arch = "wasm32") { over } else { None };
-        let rig = pipeline("cat", wgsl(include_str!("cat.wgsl")), rig_blend, &constants);
-        let picture = pipeline("picture", wgsl(include_str!("picture.wgsl")), rig_blend, &[]);
         // 垫在已经画好的角色下面，与先画小图再画角色的效果相同。
         let under = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
@@ -145,7 +177,14 @@ impl Renderer {
         let rig_prims = buffer("cat bones", (size_of::<Prim>() * MAX_PRIMS) as u64);
         let picture_uniforms = buffer("picture uniforms", PICTURE_UNIFORMS);
         Renderer {
-            rig_group: group(&rig, &[&rig_uniforms, &rig_prims]),
+            rig_group: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &rig_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: rig_uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: rig_prims.as_entire_binding() },
+                ],
+            }),
             picture_group: group(&picture, &[&picture_uniforms]),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -155,7 +194,12 @@ impl Renderer {
             }),
             device: device.clone(),
             queue: queue.clone(),
+            format,
             rig,
+            rig_layout,
+            rig_extras: RefCell::new(ExtrasPipe::Idle),
+            sync_extras: false,
+            force_extras: Cell::new(false),
             rig_uniforms,
             rig_prims,
             picture,
@@ -233,82 +277,173 @@ impl Renderer {
         self.draw_with(drawing, skin, target, view, &Layers::default());
     }
 
-    /// 网页端：清空 `target` 并画出角色，同时将裁剪框顶部限制在 `clip_top` 像素以下（避免滚出视口时盖住顶栏）。
-    #[cfg(target_arch = "wasm32")]
-    pub fn draw_clipped(
-        &self,
-        drawing: &Drawing,
-        skin: &Skin,
-        target: &wgpu::TextureView,
-        view: View,
-        clip_top: u32,
-    ) {
-        self.draw_mode(drawing, skin, target, view, &Layers::default(), true, clip_top);
+    /// 是否已创建（或正在后台创建）扩展管线。未穿新形状服装时应始终为 `false`。
+    pub fn extras_pipeline_created(&self) -> bool {
+        !matches!(*self.rig_extras.borrow(), ExtrasPipe::Idle)
     }
 
-    /// 网页端：保留 `target` 已有画面，把角色按预乘透明度叠画在上面。用于同一绘图上下文中画多个角色。
-    #[cfg(target_arch = "wasm32")]
-    pub fn draw_over(&self, drawing: &Drawing, skin: &Skin, target: &wgpu::TextureView, view: View) {
-        self.draw_mode(drawing, skin, target, view, &Layers::default(), false, 0);
+    /// 离线渲染与启动预热设为 `true`（首次需要时同步就绪）；实时桌面窗口默认 `false`（后台编译、不卡猫）。
+    pub fn set_sync_extras(&mut self, sync: bool) {
+        self.sync_extras = sync;
     }
 
-    /// 网页端：清空 `target` 为全透明。
-    #[cfg(target_arch = "wasm32")]
-    pub fn clear(&self, target: &wgpu::TextureView) {
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+    /// 当前是否以同步方式创建扩展管线。
+    pub fn sync_extras(&self) -> bool {
+        self.sync_extras
+    }
+
+    /// 强制走扩展管线（仅供测试核对基础管线与扩展管线逐像素一致）。
+    pub fn set_force_extras(&self, force: bool) {
+        self.force_extras.set(force);
+    }
+
+    /// 在后台预热扩展管线（幂等）；不阻塞调用线程。
+    pub fn warm_extras(&self) {
+        let mut slot = self.rig_extras.borrow_mut();
+        if !matches!(*slot, ExtrasPipe::Idle) {
+            return;
         }
-        self.queue.submit([encoder.finish()]);
+        *slot = self.start_extras_async();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_extras_async(&self) -> ExtrasPipe {
+        let (tx, rx) = mpsc::channel();
+        let device = self.device.clone();
+        let layout = self.rig_layout.clone();
+        let format = self.format;
+        let cull = self.cull;
+        let spawned = std::thread::Builder::new().name("cat-extras-pipe".into()).spawn(move || {
+            let pipe = Self::build_extras_pipeline(&device, &layout, format, cull);
+            let _ = tx.send(pipe);
+        });
+        if spawned.is_ok() {
+            ExtrasPipe::Building(rx)
+        } else {
+            ExtrasPipe::Ready(Self::build_extras_pipeline(&self.device, &self.rig_layout, self.format, self.cull))
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn start_extras_async(&self) -> ExtrasPipe {
+        ExtrasPipe::Ready(Self::build_extras_pipeline(&self.device, &self.rig_layout, self.format, self.cull))
+    }
+
+    /// 非阻塞检查后台编译是否刚完成；完成瞬间返回 `true`（便于界面触发一次重绘）。
+    pub fn poll_extras_ready(&self) -> bool {
+        let mut slot = self.rig_extras.borrow_mut();
+        if let ExtrasPipe::Building(rx) = &*slot {
+            match rx.try_recv() {
+                Ok(pipe) => {
+                    *slot = ExtrasPipe::Ready(pipe);
+                    return true;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => *slot = ExtrasPipe::Idle,
+            }
+        }
+        false
+    }
+
+    /// 扩展管线是否已经就绪（非阻塞）。
+    pub fn extras_ready(&self) -> bool {
+        let _ = self.poll_extras_ready();
+        matches!(*self.rig_extras.borrow(), ExtrasPipe::Ready(_))
+    }
+
+    fn build_extras_pipeline(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+        cull: bool,
+    ) -> wgpu::RenderPipeline {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cat extras"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cat_extras.wgsl").into()),
+        });
+        let constants = [("CULL", f64::from(u8::from(cull)))];
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cat extras"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: Default::default() })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// 在需要扩展管线时按需触发创建；实时窗口模式下后台编译并在编译期间用基础管线继续绘制，避免卡顿或消失。
+    fn ensure_extras(&self) {
+        let mut slot = self.rig_extras.borrow_mut();
+        match &*slot {
+            ExtrasPipe::Ready(_) => return,
+            ExtrasPipe::Building(rx) => {
+                if self.sync_extras {
+                    if let Ok(pipe) = rx.recv() {
+                        *slot = ExtrasPipe::Ready(pipe);
+                    }
+                } else {
+                    match rx.try_recv() {
+                        Ok(pipe) => *slot = ExtrasPipe::Ready(pipe),
+                        Err(TryRecvError::Empty) => {}
+                        Err(TryRecvError::Disconnected) => *slot = ExtrasPipe::Idle,
+                    }
+                }
+                return;
+            }
+            ExtrasPipe::Idle => {}
+        }
+        if self.sync_extras {
+            let pipe = Self::build_extras_pipeline(&self.device, &self.rig_layout, self.format, self.cull);
+            *slot = ExtrasPipe::Ready(pipe);
+        } else {
+            *slot = self.start_extras_async();
+        }
     }
 
     /// 与 [`Renderer::draw`] 相同，并在同一次提交里画上 `layers`。
     pub fn draw_with(&self, drawing: &Drawing, skin: &Skin, target: &wgpu::TextureView, view: View, layers: &Layers) {
-        self.draw_mode(drawing, skin, target, view, layers, true, 0);
-    }
-
-    fn draw_mode(
-        &self,
-        drawing: &Drawing,
-        skin: &Skin,
-        target: &wgpu::TextureView,
-        view: View,
-        layers: &Layers,
-        clear: bool,
-        clip_top: u32,
-    ) {
         let size = target.texture().size();
-        let apply_clip = |mut area: [u32; 4]| {
-            if clip_top > area[1] {
-                let cut = (clip_top - area[1]).min(area[3]);
-                area[1] += cut;
-                area[3] -= cut;
-            }
-            area
-        };
         match drawing {
             Drawing::Rig(f) => {
                 self.write_rig(f, view);
                 let area = if self.cull { clip::bounds(f, view, size) } else { [0, 0, size.width, size.height] };
-                self.pass(target, &self.rig, &[&self.rig_group], apply_clip(area), layers, clear);
+                let u = &f.uniforms;
+                let needs_extras = self.force_extras.get()
+                    || u.hood.color[3] > 0.0
+                    || u.coat[0].color[3] > 0.0
+                    || u.coat[1].color[3] > 0.0
+                    || u.drapes[0].top[3] > 0.0
+                    || u.drapes[1].top[3] > 0.0;
+                if needs_extras {
+                    self.ensure_extras();
+                    let slot = self.rig_extras.borrow();
+                    if let ExtrasPipe::Ready(pipe) = &*slot {
+                        self.pass(target, pipe, &[&self.rig_group], area, layers);
+                        return;
+                    }
+                }
+                self.pass(target, &self.rig, &[&self.rig_group], area, layers);
             }
             Drawing::Picture(f) => {
                 self.write_picture(f, view);
                 let art = skin.0.as_ref().expect("图片角色要用自己的 Skin");
                 let area =
                     if self.cull { clip::picture_bounds(f, view, size) } else { [0, 0, size.width, size.height] };
-                self.pass(target, &self.picture, &[&self.picture_group, art], apply_clip(area), layers, clear);
+                self.pass(target, &self.picture, &[&self.picture_group, art], area, layers);
             }
         }
     }
@@ -321,17 +456,18 @@ impl Renderer {
         groups: &[&wgpu::BindGroup],
         area: [u32; 4],
         layers: &Layers,
-        clear: bool,
     ) {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let load = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 timestamp_writes: self.timer.as_ref().and_then(timer::Timer::writes),
                 ..Default::default()
@@ -345,12 +481,7 @@ impl Renderer {
                 pass.set_scissor_rect(x, y, w, h);
                 pass.draw(0..3, 0..1);
             }
-            let target_size = target.texture().size();
-            layers.draw(self, &mut pass, target_size);
-            // WebGL2 的 present 通过 blitFramebuffer 复制到画布，且受当前裁剪框影响；
-            // 仅在 wasm32 上于通道结束前还原全画布裁剪框，不影响桌面端命令流。
-            #[cfg(target_arch = "wasm32")]
-            pass.set_scissor_rect(0, 0, target_size.width, target_size.height);
+            layers.draw(self, &mut pass, target.texture().size());
         }
         self.count(|c| {
             c.submits += 1;
@@ -384,6 +515,25 @@ impl Renderer {
         u.view = [v.scale, v.height as f32, prims.len() as f32, u.view[3]];
         u.head_c[0] -= ox;
         u.head_c[1] -= oy;
+        let mut active_drapes = 0usize;
+        let mut compacted = [cat_core::quadruped::Drape::default(); 2];
+        for d in &u.drapes {
+            if d.top[3] > 0.0 && active_drapes < 2 {
+                let mut d = *d;
+                d.top[0] -= ox;
+                d.top[1] -= oy;
+                d.bot[0] -= ox;
+                d.bot[1] -= oy;
+                for i in 0..4 {
+                    d.sh[i] -= v.origin[i % 2];
+                }
+                compacted[active_drapes] = d;
+                active_drapes += 1;
+            }
+        }
+        u.drapes = compacted;
+        u.hood.extra[1] = active_drapes as f32;
+        u.hood.extra[2] = 4.0;
         self.queue.write_buffer(&self.rig_uniforms, 0, bytemuck::bytes_of(&u));
         self.queue.write_buffer(&self.rig_prims, 0, bytemuck::cast_slice(&prims));
     }

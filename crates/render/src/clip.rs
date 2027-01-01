@@ -28,6 +28,22 @@ pub(crate) fn bounds(f: &RigFrame, v: View, target: wgpu::Extent3d) -> [u32; 4] 
         add(p.sh[0], p.sh[1], r, r / 2.1);
         add(p.sh[2], p.sh[3], r, r / 2.1);
     }
+    let drape_edge = f.uniforms.p1[1] + 3.5f32.max(0.65 / v.scale) + 2.0;
+    for d in &f.uniforms.drapes {
+        if d.top[3] <= 0.0 {
+            continue;
+        }
+        let aspect = d.fwd[3].max(0.5);
+        for (c, r) in [(d.top, d.top[3]), (d.bot, d.bot[3])] {
+            let rx = (r * aspect * d.fwd[0]).hypot(r * d.left[0]) + drape_edge;
+            let ry = (r * aspect * d.fwd[1]).hypot(r * d.left[1]) + drape_edge;
+            add(c[0], c[1], rx, ry);
+        }
+        let st = d.top[3] * 0.85 + SHADOW;
+        let sb = d.bot[3] * 0.85 + SHADOW;
+        add(d.sh[0], d.sh[1], st, st / 2.1);
+        add(d.sh[2], d.sh[3], sb, sb / 2.1);
+    }
     pixels(low, high, v, target)
 }
 
