@@ -65,6 +65,7 @@ fn run_disabled_trace(char_id: &str, desktop: bool, frames: usize) -> (u64, u32,
         Character {
             id: "picture".into(),
             name: "Picture".into(),
+            category: Category::Custom,
             word: "POP!".into(),
             accent: [0.9, 0.7, 0.2],
             anchor: Anchor { reach: 33.0, scale: 1.0 },

@@ -41,6 +41,8 @@ pub struct Canvas {
     gpu: cat_render::Offscreen,
     stage: Pixmap,
     icons: HashMap<String, Pixmap>,
+    /// 动作卡片静止态缩略图缓存（仅在角色、服装、描边或缩放变化时重新生成）。
+    pub move_thumbs: HashMap<(String, String, u32, Option<u32>, cat_core::IdleMove), Pixmap>,
     doll: Character,
     /// 每件服装在图片里的位置：中心和高度，单位是角色画布。
     crops: HashMap<String, [f32; 3]>,
@@ -105,6 +107,7 @@ impl Canvas {
             bold: font(true)?,
             gpu,
             icons: HashMap::new(),
+            move_thumbs: HashMap::new(),
             doll: doll(),
             crops: HashMap::new(),
             garments: HashMap::new(),
@@ -118,6 +121,7 @@ impl Canvas {
     pub fn replace_gpu(&mut self, gpu: cat_render::Offscreen) {
         self.gpu = gpu;
         self.icons.clear();
+        self.move_thumbs.clear();
         self.crops.clear();
         self.garments.clear();
     }
@@ -128,6 +132,7 @@ impl Canvas {
         let base = Pixmap::new((960. * scale).round() as u32, (640. * scale).round() as u32);
         let (Some(base), Ok(stage)) = (base, stage(scale)) else { return false };
         self.stage = stage;
+        self.move_thumbs.clear();
         self.garments.clear();
         self.scale = scale;
         self.frame = base.clone();
@@ -412,13 +417,79 @@ impl Canvas {
             blit(&mut self.base, p, [x as f32 * k, y as f32 * k], [w as f32 * k, h as f32 * k])
         }
     }
-    /// 画出预览里的角色。平时只返回这一小块和它的位置，`full` 时返回整个窗口。
+    /// 动作卡片的画面区背景与地面影子（固定构图，跳起或趴下时高度变化清晰可见）。
+    pub fn move_stage_bg(&mut self, r: Rect, top_r: i32, shadow: bool) {
+        draw_move_stage_bg(&mut self.base, self.scale, r, top_r, shadow, actions::TOP);
+    }
+    /// 动作卡片静止时展示的代表帧，带缓存，不增加静止时的 CPU/显卡开销。
+    pub fn move_thumb(
+        &mut self,
+        c: &Character,
+        o: &Outfit,
+        outline: (f32, Option<[f32; 3]>),
+        m: cat_core::IdleMove,
+        r: Rect,
+        top_r: i32,
+    ) {
+        let outline_hex = outline.1.map(wardrobe::hex);
+        let key = (c.id.clone(), format!("{o:?}"), (outline.0 * 100.).round() as u32, outline_hex, m);
+        if !self.move_thumbs.contains_key(&key) {
+            if self.move_thumbs.len() > 80 {
+                self.move_thumbs.clear();
+            }
+            if let Some(img) =
+                self.render_move_frame(c, o, outline, Some(m), m.spec().preview_at, self.scale.max(1.0))
+            {
+                self.move_thumbs.insert(key.clone(), img);
+            }
+        }
+        draw_move_stage_bg(&mut self.base, self.scale, r, top_r, !matches!(c.look, Look::Picture(_)), actions::TOP);
+        if let Some(img) = self.move_thumbs.get(&key) {
+            draw_move_frame(&mut self.base, self.scale, r, img, actions::TOP);
+        }
+    }
+    fn render_move_frame(
+        &self,
+        c: &Character,
+        o: &Outfit,
+        outline: (f32, Option<[f32; 3]>),
+        m: Option<cat_core::IdleMove>,
+        t: f32,
+        scale: f32,
+    ) -> Option<Pixmap> {
+        let state = match m {
+            Some(mv) if t < mv.duration() => cat_core::State::still_idle_move(mv, t, -0.85),
+            _ => cat_core::State::still(cat_core::Act::Idle, 0.6, -0.85, 1.6),
+        };
+        let adjusted = {
+            let mut ch = c.clone();
+            if let Look::Quadruped(s) = &mut ch.look {
+                s.outline_width *= outline.0.clamp(0.0, 2.0);
+                if let Some(rgb) = outline.1 {
+                    s.outline = rgb;
+                }
+            }
+            ch
+        };
+        let (img, _) = self.gpu.dressed(&adjusted, o, Wardrobe::builtin(), &state, scale).ok()?;
+        let (w, h) = img.dimensions();
+        // 固定取景框（核心画布 x: 12..228, y: 24..184），让蹦跳、扑跃和趴下的位移真实呈现。
+        let l = (12. * scale).round().clamp(0., (w.saturating_sub(1)) as f32) as u32;
+        let u = (24. * scale).round().clamp(0., (h.saturating_sub(1)) as f32) as u32;
+        let cw = (216. * scale).round().max(1.) as u32;
+        let ch = (160. * scale).round().max(1.) as u32;
+        let cw = cw.min(w.saturating_sub(l)).max(1);
+        let ch = ch.min(h.saturating_sub(u)).max(1);
+        pixmap(image::imageops::crop_imm(&img, l, u, cw, ch).to_image())
+    }
+    /// 画出预览里的角色。平时只返回这一小块和它的位置；`full` 或动作卡片播放时返回整个窗口。
     pub fn animate(
         &mut self,
         c: &Character,
         o: &Outfit,
         outline: (f32, Option<[f32; 3]>),
         time: f32,
+        active_move: Option<(cat_core::IdleMove, Rect, i32, f32)>,
         full: bool,
     ) -> (i32, i32, &Pixmap) {
         let [x, y] = [STAGE[0], STAGE[1]].map(|v| (v * self.scale).round() as i32);
@@ -428,11 +499,26 @@ impl Canvas {
             let at = [168. * self.scale - x as f32, 310. * self.scale - y as f32];
             blit(&mut self.stage, &p, at, [STAGE[2] * self.scale, STAGE[3] * self.scale])
         }
-        if !full {
+        if !full && active_move.is_none() {
             return (x, y, &self.stage);
         }
-        self.frame.data_mut().copy_from_slice(self.base.data());
+        if full {
+            self.frame.data_mut().copy_from_slice(self.base.data());
+        }
         self.frame.draw_pixmap(x, y, self.stage.as_ref(), &copy, Transform::identity(), None);
+        if let Some((mv, rect, top_r, mt)) = active_move {
+            draw_move_stage_bg(
+                &mut self.frame,
+                self.scale,
+                rect,
+                top_r,
+                !matches!(c.look, Look::Picture(_)),
+                actions::TOP,
+            );
+            if let Some(img) = self.render_move_frame(c, o, outline, Some(mv), mt, self.scale.max(1.0)) {
+                draw_move_frame(&mut self.frame, self.scale, rect, &img, actions::TOP);
+            }
+        }
         (0, 0, &self.frame)
     }
 }
@@ -460,4 +546,56 @@ fn blit(dst: &mut Pixmap, p: &Pixmap, at: [f32; 2], size: [f32; 2]) {
     let s = (size[0] / a).min(size[1] / b);
     let tr = Transform::from_row(s, 0., 0., s, at[0] - a * s / 2., at[1] - b * s / 2.);
     dst.draw_pixmap(0, 0, p.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, tr, None)
+}
+fn clip_mask(w: u32, h: u32, scale: f32, r: Rect, top_clip: i32) -> Option<tiny_skia::Mask> {
+    let top = r.y.max(top_clip);
+    let bottom = (r.y + r.h).min(640);
+    if bottom <= top || r.w <= 0 {
+        return None;
+    }
+    let mut mask = tiny_skia::Mask::new(w, h)?;
+    let path = rounded([r.x as f32, top as f32, r.w as f32, (bottom - top) as f32], 0., 0.);
+    mask.fill_path(&path, FillRule::Winding, false, Transform::from_scale(scale, scale));
+    Some(mask)
+}
+fn draw_move_stage_bg(dst: &mut Pixmap, scale: f32, r: Rect, top_r: i32, shadow: bool, top_clip: i32) {
+    let Some(mask) = clip_mask(dst.width(), dst.height(), scale, r, top_clip) else { return };
+    let ts = Transform::from_scale(scale, scale);
+    let path = rounded([r.x as f32, r.y as f32, r.w as f32, r.h as f32], top_r as f32, 0.);
+    dst.fill_path(&path, &paint(TILE), FillRule::Winding, ts, Some(&mask));
+    if shadow {
+        let cx = r.x as f32 + r.w as f32 * 0.5;
+        let cy = r.y as f32 + r.h as f32 * (138. / 160.);
+        let mut pb = PathBuilder::new();
+        for i in 0..32 {
+            let (s, c) = (i as f32 * std::f32::consts::TAU / 32.).sin_cos();
+            let (px, py) = (cx + 28. * c, cy + 4.5 * s);
+            if i == 0 {
+                pb.move_to(px, py);
+            } else {
+                pb.line_to(px, py);
+            }
+        }
+        pb.close();
+        if let Some(el) = pb.finish() {
+            dst.fill_path(&el, &paint(0xe9dfd4), FillRule::Winding, ts, Some(&mask));
+        }
+    }
+}
+fn draw_move_frame(dst: &mut Pixmap, scale: f32, r: Rect, img: &Pixmap, top_clip: i32) {
+    let Some(mask) = clip_mask(dst.width(), dst.height(), scale, r, top_clip) else { return };
+    let (a, b) = (img.width() as f32, img.height() as f32);
+    let (rw, rh) = (r.w as f32 * scale, r.h as f32 * scale);
+    let s = (rw / a).min(rh / b);
+    let at_x = (r.x as f32 + r.w as f32 * 0.5) * scale;
+    let at_y = (r.y as f32 + r.h as f32 * 0.5) * scale;
+    let tr = Transform::from_row(s, 0., 0., s, at_x - a * s / 2., at_y - b * s / 2.);
+    dst.draw_pixmap(
+        0,
+        0,
+        img.as_ref(),
+        &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() },
+        tr,
+        Some(&mask),
+    );
 }

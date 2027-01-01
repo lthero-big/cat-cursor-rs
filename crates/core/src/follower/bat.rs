@@ -46,6 +46,7 @@ impl Follower {
             || self.chasing
             || self.game.on()
             || self.food.is_some()
+            || self.manual_idle_move.is_some()
             || !matches!(self.state.act, Act::Sit | Act::Idle)
             || hypot(dx, dy / 0.55) > 44.
             // 桌宠不挪位置：光标在身子底下或身后时够不到。

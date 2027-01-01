@@ -157,6 +157,13 @@ impl State {
         s
     }
 
+    /// 某个闲置小动作进行到第 `t` 秒的静态状态，供预览与动作卡片展示使用。
+    pub fn still_idle_move(m: crate::IdleMove, t: f32, heading: f32) -> Self {
+        let mut s = State::still(Act::Idle, t, heading, 1.6);
+        s.idle_move = Some(m);
+        s
+    }
+
     pub fn play(&mut self, act: Act, restart: bool) {
         if act == self.act && !restart {
             return;

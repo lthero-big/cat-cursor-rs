@@ -22,8 +22,9 @@ use windows::{
             Input::{
                 Ime::{ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM},
                 KeyboardAndMouse::{
-                    GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_DELETE, VK_END,
-                    VK_HOME, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT, VK_TAB, VK_V, VK_X,
+                    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY,
+                    VK_A, VK_C, VK_CONTROL, VK_DELETE, VK_END, VK_HOME, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT, VK_TAB,
+                    VK_V, VK_X,
                 },
             },
             WindowsAndMessaging::*,
@@ -32,6 +33,7 @@ use windows::{
 };
 
 use crate::update::Status;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 enum Request {
     Status(Status),
     Focus,
@@ -296,6 +298,7 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
         let mut dirty = true;
         let mut pixels = Vec::new();
         let mut wheel = 0;
+        let mut tracking_leave = false;
         loop {
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as u32 + 1;
             MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -410,13 +413,18 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                         }
                         dirty = true;
                     }
-                    WM_LBUTTONDOWN if y < 68 && (x < 316 || (650..896).contains(&x)) => {
+                    WM_LBUTTONDOWN if y < 68 && (x < 316 || (762..896).contains(&x)) => {
                         let e = ui.blur();
                         if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
                             return Ok(());
                         }
                         let at = LPARAM(((msg.pt.y as u16 as isize) << 16) | msg.pt.x as u16 as isize);
                         let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(at));
+                    }
+                    WM_MOUSELEAVE => {
+                        tracking_leave = false;
+                        ui.leave();
+                        dirty = true;
                     }
                     WM_LBUTTONUP => {
                         ui.release();
@@ -427,6 +435,16 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                         if down {
                             SetCapture(hwnd);
                             dirty = true
+                        } else if !tracking_leave {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            if TrackMouseEvent(&mut tme).is_ok() {
+                                tracking_leave = true;
+                            }
                         }
                         let e = ui.input(x, y, down);
                         if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
