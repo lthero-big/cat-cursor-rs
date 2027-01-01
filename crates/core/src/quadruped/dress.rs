@@ -17,14 +17,22 @@ pub(super) struct DressedOut {
 
 /// 身上的服装和选定的颜色，按部位的顺序排列。
 #[derive(Clone, Debug, Default)]
-pub(super) struct Dressed(Vec<(Slot, Vec<Shape>, [Rgb; 2], bool)>);
+pub(super) struct Dressed {
+    items: Vec<(Slot, Vec<Shape>, [Rgb; 2], bool)>,
+    pub cloak: bool,
+}
 
 impl Dressed {
     pub fn new(on: &[(&Garment, [Rgb; 2])]) -> Self {
-        Dressed(on.iter().map(|(g, colors)| (g.slot, g.shapes.clone(), *colors, g.hides_ears)).collect())
+        let cloak = on.iter().any(|(g, _)| {
+            g.slot == Slot::Back
+                && g.shapes.iter().any(|shape| matches!(shape, Shape::Drape { anchor: DrapeAnchor::Cloak, .. }))
+        });
+        let items = on.iter().map(|(g, colors)| (g.slot, g.shapes.clone(), *colors, g.hides_ears)).collect();
+        Self { items, cloak }
     }
     pub fn hides_ears(&self) -> bool {
-        self.0.iter().any(|(_, _, _, hides)| *hides)
+        self.items.iter().any(|(_, _, _, hides)| *hides)
     }
 }
 
@@ -71,7 +79,7 @@ impl Rig<'_> {
         time: f32,
     ) -> DressedOut {
         let mut out = DressedOut::default();
-        for (slot, shapes, colors, hides_ears) in &worn.0 {
+        for (slot, shapes, colors, hides_ears) in &worn.items {
             for m in self.mounts(*slot, *hides_ears, spec, hip_r, chest_r) {
                 for s in shapes {
                     self.shape(&m, s, colors, *slot == Slot::Back, time);
@@ -205,8 +213,10 @@ impl Rig<'_> {
                 let z_off = (1.15 + (min_clear - 1.15) * upright) * chub;
                 // 坐姿躯干竖起时领口略后收，避免与宽脸下巴发生深度穿插红点。
                 let sit_back = (pose.chest.z - pose.hip.z - 8.0).clamp(0.0, 18.0) * 0.22;
+                // 深鞠躬时领口随肩线后移，避免耳尖和头顶从领面穿出。
+                let bow_back = (pose.hip.z - pose.chest.z - 10.0).clamp(0.0, 8.0) * 2.8;
                 let top_w = v3(
-                    pose.chest.x + top[0] * bl * chub - sit_back,
+                    pose.chest.x + top[0] * bl * chub - sit_back - bow_back,
                     top[1] * chub,
                     body_top + z_off,
                 );
