@@ -231,76 +231,222 @@ fn new_shape_outfits_cull_pixel_identical() {
     }
 }
 
-/// 头套开口以外（背面头部区域）不漏毛色。
+/// 与机器快慢无关的检查：没穿新形状服装（裸身或全部旧服装）时，绝不创建扩展管线；
+/// 穿上新形状服装后才按需创建扩展管线。
+#[test]
+fn base_outfits_never_create_extras_pipeline() {
+    let _lock = one_at_a_time();
+    let gpu = cat_render::Offscreen::new().unwrap();
+    assert!(!gpu.renderer().extras_pipeline_created(), "刚初始化渲染器就不应创建扩展管线");
+    let cat = animals().into_iter().find(|c| c.id == "marmalade").unwrap();
+    let skin = gpu.load(&cat).unwrap();
+    let st = State::still(Act::Idle, 0.6, -0.8, 1.6);
+
+    // 1. 裸身绘制不创建扩展管线
+    let bare = posed(&cat, &Outfit::default(), &st);
+    gpu.image(&bare, &skin, 1.0).unwrap();
+    assert!(!gpu.renderer().extras_pipeline_created(), "裸身绘制创建了扩展管线");
+
+    // 2. 全部旧服装（不含 Hood/Coat/Drape）逐件绘制都不创建扩展管线
+    let w = Wardrobe::builtin();
+    let old_items: Vec<_> = w.items().iter().filter(|g| !g.uses_extras()).collect();
+    assert!(old_items.len() >= 20, "旧服装数量异常：{}", old_items.len());
+    for g in &old_items {
+        let mut o = Outfit::default();
+        o.set(g.slot, Some(Worn::new(&g.id)));
+        let d = posed(&cat, &o, &st);
+        gpu.image(&d, &skin, 1.0).unwrap();
+        assert!(!gpu.renderer().extras_pipeline_created(), "旧服装 {} 意外创建了扩展管线", g.id);
+    }
+
+    // 3. 穿上新形状服装后才按需创建扩展管线
+    let mut maid = Outfit::default();
+    maid.set(Slot::Body, Some(Worn::new("maid-dress")));
+    let d = posed(&cat, &maid, &st);
+    gpu.image(&d, &skin, 1.0).unwrap();
+    assert!(gpu.renderer().extras_pipeline_created(), "穿女仆连衣裙后未创建扩展管线");
+}
+
+/// 头套开口以外（背面、斜前、跑、打滚）不漏毛色；覆盖猫、柯基、萨摩耶。
 #[test]
 fn hood_covers_head_without_fur_leak_outside_face() {
     let mut lock = one_at_a_time();
     let gpu = lock.fast();
-    let cat = animals().into_iter().find(|c| c.id == "marmalade").unwrap();
-    let skin = gpu.load(&cat).unwrap();
+    let all = animals();
     let mut o = Outfit::default();
     o.set(Slot::Head, Some(Worn::new("bear-hood")));
-    // 纯背面视角：脸部开口完全背向镜头，头顶与后脑应无橘猫毛色渗出。
-    let st = State::still(Act::Idle, 0.6, std::f32::consts::FRAC_PI_2, 1.6);
-    let drawing = posed(&cat, &o, &st);
-    let Drawing::Rig(rig) = &drawing else { unreachable!() };
-    let img = gpu.image(&drawing, &skin, 2.0).unwrap();
-    // 头部中心以上的上半头区域（避开颈部与竖起尾巴中线 x 居中 14px）
-    let head_cy = ((220.0 - rig.head.y) * 2.0) as u32;
-    let head_cx = (rig.head.x * 2.0) as u32;
-    let mut orange_leaks = 0usize;
-    for y in head_cy.saturating_sub(34)..head_cy.saturating_sub(4) {
-        for x in head_cx.saturating_sub(40)..(head_cx + 40).min(img.width()) {
-            // 跳过中线竖直尾巴区域
-            if x.abs_diff(head_cx) <= 14 {
-                continue;
+    // 纯背面视角：猫、柯基、萨摩耶的头顶与后脑应无本色毛色渗出
+    let cases: [(&str, fn([u8; 4]) -> bool); 3] = [
+        ("marmalade", |p| p[3] > 220 && p[0] > 205 && p[1] > 105 && p[2] < 65),
+        ("corgi", |p| p[3] > 220 && p[0] > 205 && p[1] > 115 && p[2] < 75),
+        // 萨摩耶毛色为近纯白，深棕小熊头套内部不应渗出大面积纯白（避开外轮廓白边）
+        ("samoyed", |p| p[3] > 220 && p[0] > 235 && p[1] > 230 && p[2] > 220),
+    ];
+    let back_poses = [
+        ("背面站立", State::still(Act::Idle, 0.6, std::f32::consts::FRAC_PI_2, 1.6)),
+        ("背面奔跑", State::still(Act::Run, 0.35, std::f32::consts::FRAC_PI_2, 1.6)),
+    ];
+    for (id, is_fur) in cases {
+        let ch = all.iter().find(|c| c.id == id).unwrap();
+        let skin = gpu.load(ch).unwrap();
+        for (label, st) in &back_poses {
+            let drawing = posed(ch, &o, st);
+            let Drawing::Rig(rig) = &drawing else { unreachable!() };
+            let img = gpu.image(&drawing, &skin, 2.0).unwrap();
+            let head_cy = ((220.0 - rig.head.y) * 2.0) as u32;
+            let head_cx = (rig.head.x * 2.0) as u32;
+            let hr = (rig.uniforms.head_c[3] * 2.0) as i32;
+            // 仅检查头球核心区域（半径 72% 内），避开外圈白边与竖起尾巴中线
+            let mut leaks = 0usize;
+            let r2 = ((hr as f32 * 0.72) as i32).pow(2);
+            for y in head_cy.saturating_sub(hr as u32)..head_cy.saturating_sub(4) {
+                for x in head_cx.saturating_sub(hr as u32)..(head_cx + hr as u32).min(img.width()) {
+                    if x.abs_diff(head_cx) <= 14 {
+                        continue;
+                    }
+                    let dx = x as i32 - head_cx as i32;
+                    let dy = y as i32 - head_cy as i32;
+                    if dx * dx + dy * dy > r2 {
+                        continue;
+                    }
+                    if is_fur(img.get_pixel(x, y).0) {
+                        leaks += 1;
+                    }
+                }
             }
-            let p = img.get_pixel(x, y).0;
-            // 橘猫毛色（高红低蓝、且明显偏橙而非深棕头套）
-            if p[3] > 220 && p[0] > 205 && p[1] > 105 && p[2] < 65 {
-                orange_leaks += 1;
-            }
+            assert_eq!(leaks, 0, "{id} 小熊头套 {label} 头部漏出 {leaks} 个毛色像素");
+        }
+        // 斜前与打滚：头部像素必须大部分被深棕头套染色（与裸身相比头球核心大幅变暗）
+        for (label, st) in [
+            ("斜前", State::still(Act::Idle, 0.6, -std::f32::consts::FRAC_PI_2 + 0.6, 1.6)),
+            ("打滚", State::still(Act::Roll, 0.45, -0.5, 1.6)),
+        ] {
+            let bare_d = posed(ch, &Outfit::default(), &st);
+            let hood_d = posed(ch, &o, &st);
+            let bare_img = gpu.image(&bare_d, &skin, 1.5).unwrap();
+            let hood_img = gpu.image(&hood_d, &skin, 1.5).unwrap();
+            let changed = bare_img
+                .pixels()
+                .zip(hood_img.pixels())
+                .filter(|(a, b)| {
+                    a[3] > 200
+                        && b[3] > 200
+                        && u16::from(a[0].abs_diff(b[0])) + u16::from(a[1].abs_diff(b[1])) > 80
+                })
+                .count();
+            assert!(changed > 350, "{id} 小熊头套 {label} 覆盖像素过少：{changed}");
         }
     }
-    assert_eq!(orange_leaks, 0, "小熊头套背面头部漏出 {orange_leaks} 个橘毛像素");
 }
 
-/// 上衣在坐姿与斜前视角下应完整覆盖肩部与上臂，胸肩不漏毛。
+/// 上衣在坐姿、斜前、奔跑、打滚下应完整覆盖肩部、胸口与后背，不漏毛；覆盖猫、柯基、萨摩耶。
 #[test]
 fn coat_covers_shoulders_without_fur_leak() {
     let mut lock = one_at_a_time();
     let gpu = lock.fast();
-    let cat = animals().into_iter().find(|c| c.id == "marmalade").unwrap();
-    let skin = gpu.load(&cat).unwrap();
+    let all = animals();
     let mut dress = Outfit::default();
     dress.set(Slot::Body, Some(Worn::new("maid-dress")));
-    // 坐姿：旧版曾在此姿势胸口与肩臂漏出一大片橙色
-    let st = State::still(Act::Sit, 0.6, -std::f32::consts::FRAC_PI_2 + 0.45, 1.6);
-    let bare_d = posed(&cat, &Outfit::default(), &st);
-    let dress_d = posed(&cat, &dress, &st);
-    let Drawing::Rig(rig) = &dress_d else { unreachable!() };
-    let bare_img = gpu.image(&bare_d, &skin, 2.0).unwrap();
-    let dress_img = gpu.image(&dress_d, &skin, 2.0).unwrap();
-    // 胸口与上臂带：头底下方 4..34px 区域
-    let head_bot = ((220.0 - (rig.head.y - rig.uniforms.head_c[3])) * 2.0) as u32;
-    let cx = (rig.head.x * 2.0) as u32;
-    let (mut bare_orange, mut still_orange) = (0usize, 0usize);
-    let is_orange = |p: [u8; 4]| p[3] > 220 && p[0] > 200 && p[1] > 100 && p[2] < 70;
-    for y in (head_bot + 4)..(head_bot + 34).min(bare_img.height()) {
-        for x in cx.saturating_sub(26)..(cx + 26).min(bare_img.width()) {
-            if is_orange(bare_img.get_pixel(x, y).0) {
-                bare_orange += 1;
-                if is_orange(dress_img.get_pixel(x, y).0) {
-                    still_orange += 1;
+    let cases: [(&str, fn([u8; 4]) -> bool); 3] = [
+        ("marmalade", |p| p[3] > 220 && p[0] > 200 && p[1] > 100 && p[2] < 70),
+        ("corgi", |p| p[3] > 220 && p[0] > 200 && p[1] > 110 && p[2] < 75),
+        ("samoyed", |p| p[3] > 220 && p[0] > 230 && p[1] > 225 && p[2] > 215),
+    ];
+    let mut roll = State::still(Act::Roll, 0.45, -0.5, 1.6);
+    roll.roll_angle = 1.2;
+    let poses = [
+        ("坐姿", State::still(Act::Sit, 0.6, -std::f32::consts::FRAC_PI_2 + 0.45, 1.6), 0.05),
+        ("斜前", State::still(Act::Idle, 0.6, -std::f32::consts::FRAC_PI_2 + 0.55, 1.6), 0.08),
+        ("奔跑", State::still(Act::Run, 0.35, -0.35, 1.6), 0.08),
+        ("打滚", roll, 0.06),
+    ];
+    for (id, is_fur) in cases {
+        let ch = all.iter().find(|c| c.id == id).unwrap();
+        let skin = gpu.load(ch).unwrap();
+        for (label, st, max_ratio) in &poses {
+            let bare_d = posed(ch, &Outfit::default(), st);
+            let dress_d = posed(ch, &dress, st);
+            let Drawing::Rig(rig) = &dress_d else { unreachable!() };
+            let bare_img = gpu.image(&bare_d, &skin, 2.0).unwrap();
+            let dress_img = gpu.image(&dress_d, &skin, 2.0).unwrap();
+            let (mut bare_fur, mut still_fur) = (0usize, 0usize);
+            let head_cx = (rig.head.x * 2.0) as i32;
+            let head_cy = ((220.0 - rig.head.y) * 2.0) as i32;
+            let head_r2 = ((rig.uniforms.head_c[3] * 2.0 + 4.0) as i32).pow(2);
+            let in_head = |x: u32, y: u32| {
+                let dx = x as i32 - head_cx;
+                let dy = y as i32 - head_cy;
+                dx * dx + dy * dy <= head_r2
+            };
+            // 打滚时头部、耳朵、尾巴与下腿脚爪会卷到躯干投影范围内，排除这些不被上衣覆盖的部位
+            let in_uncovered_part = |x: u32, y: u32| {
+                let px = x as f32 * 0.5;
+                let py = 220.0 - y as f32 * 0.5;
+                rig.prims.iter().any(|pr| {
+                    let part = pr.info[0] as i32;
+                    if !matches!(part, 2 | 4 | 6 | 7 | 8 | 9 | 12) {
+                        return false;
+                    }
+                    let ax = pr.a[0];
+                    let ay = pr.a[1];
+                    let bx = pr.b[0];
+                    let by = pr.b[1];
+                    let bax = bx - ax;
+                    let bay = by - ay;
+                    let l2 = bax * bax + bay * bay;
+                    let t = if l2 > 1e-3 { (((px - ax) * bax + (py - ay) * bay) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                    let r = pr.a[3] * (1.0 - t) + pr.b[3] * t + 2.0;
+                    let dx = px - (ax + bax * t);
+                    let dy = py - (ay + bay * t);
+                    dx * dx + dy * dy <= r * r
+                })
+            };
+            if st.act == Act::Roll {
+                // 打滚时蜷成一团，检查整个躯干投影区（避开头、耳、尾、下腿、脚爪）背后不露毛
+                let body = rig.prims[0];
+                let bx = (((body.a[0] + body.b[0]) * 0.5) * 2.0) as u32;
+                let by = ((220.0 - (body.a[1] + body.b[1]) * 0.5) * 2.0) as u32;
+                for y in by.saturating_sub(42)..(by + 42).min(bare_img.height()) {
+                    for x in bx.saturating_sub(48)..(bx + 48).min(bare_img.width()) {
+                        if in_head(x, y) || in_uncovered_part(x, y) {
+                            continue;
+                        }
+                        if is_fur(bare_img.get_pixel(x, y).0) {
+                            bare_fur += 1;
+                            if is_fur(dress_img.get_pixel(x, y).0) {
+                                still_fur += 1;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // 胸肩区域：躯干前段（chest）与肩部，排除头部球面（脸和下巴）
+                let body = rig.prims[0];
+                let cx = ((body.b[0] * 0.65 + body.a[0] * 0.35) * 2.0) as u32;
+                let cy = ((220.0 - (body.b[1] * 0.65 + body.a[1] * 0.35)) * 2.0) as u32;
+                for y in cy.saturating_sub(20)..(cy + 20).min(bare_img.height()) {
+                    for x in cx.saturating_sub(26)..(cx + 26).min(bare_img.width()) {
+                        if in_head(x, y) {
+                            continue;
+                        }
+                        if is_fur(bare_img.get_pixel(x, y).0) {
+                            bare_fur += 1;
+                            if is_fur(dress_img.get_pixel(x, y).0) {
+                                still_fur += 1;
+                            }
+                        }
+                    }
                 }
             }
+            assert!(bare_fur > 80, "{id} {label} 采样区域未命中躯干（bare_fur={bare_fur}）");
+            let ratio = still_fur as f64 / bare_fur as f64;
+            assert!(
+                ratio <= *max_ratio,
+                "{id} {label} 女仆连衣裙躯干/肩部漏毛过多：{still_fur}/{bare_fur} ({:.1}%)",
+                ratio * 100.0
+            );
         }
     }
-    assert!(bare_orange > 100, "采样区域未命中胸肩（bare_orange={bare_orange}）");
-    assert!(
-        still_orange * 20 <= bare_orange,
-        "坐姿女仆连衣裙胸肩区域仍漏毛：{still_orange}/{bare_orange}"
-    );
 }
 
 /// 玩具和特效与角色一起提交一次，只上传有内容的区域；重复使用贴图。

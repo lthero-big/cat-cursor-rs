@@ -359,8 +359,11 @@ impl Rig<'_> {
             |color: usize| (if color == 0 { Part::Cloth } else { Part::Trim }, Extra { color: colors[color], ..UP });
         let sides = |mirror: bool| if mirror { &[1.0f32, -1.0][..] } else { &[1.0][..] };
         match *s {
-            Shape::Capsule { from, to, radii, sway, blend, mirror, color } => {
-                let (part, e) = look(color);
+            Shape::Capsule { from, to, radii, sway, blend, mirror, color, fixed_color } => {
+                let (part, e) = match fixed_color {
+                    Some(rgb) => (Part::Trim, Extra { color: rgb, ..UP }),
+                    None => look(color),
+                };
                 let wave = sin(time * 2.0);
                 for side in sides(mirror) {
                     let end = |[f, l, u]: [f32; 3], sway: f32, r: f32| {

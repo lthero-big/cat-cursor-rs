@@ -381,7 +381,7 @@ fn follow_mouse(
     let mut volume = system::Volume::new();
 
     // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
-    let preparation = present::prepare(selected)?;
+    let preparation = present::prepare(selected, store.settings())?;
     while !preparation.is_finished() {
         if pump(quit, &overlay, 10).is_none() {
             return Ok(Exit::Quit);
@@ -814,7 +814,7 @@ fn follow_mouse(
             None if preparing.is_none() && backoff.ready(now) => {
                 gap = Some(PumpGap::new("重建"));
                 fault.rebuild().and_then(|()| {
-                    preparing = Some(present::prepare(scene.character)?);
+                    preparing = Some(present::prepare(scene.character, store.settings())?);
                     Ok(())
                 })
             }

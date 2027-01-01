@@ -29,7 +29,8 @@ impl Offscreen {
 
     fn open(cull: bool, software: bool) -> Result<Self, String> {
         let gpu = device::open(&device::instance(), None, software, wgpu::Features::empty())?;
-        let renderer = Renderer::with_culling(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm, cull);
+        let mut renderer = Renderer::with_culling(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm, cull);
+        renderer.set_sync_extras(true);
         match gpu.fault.get() {
             Some(e) => Err(format!("显卡无法准备画面（{e}）")),
             None => {
@@ -55,6 +56,10 @@ impl Offscreen {
 
     pub fn renderer(&self) -> &Renderer {
         &self.renderer
+    }
+
+    pub fn set_sync_extras(&mut self, sync: bool) {
+        self.renderer.set_sync_extras(sync);
     }
 
     /// 画出角色在 `state` 时的静态图，透明背景，大小是整张画布乘以 `scale`。

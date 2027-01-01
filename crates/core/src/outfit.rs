@@ -142,6 +142,8 @@ pub enum Shape {
         blend: f32,
         mirror: bool,
         color: usize,
+        /// 可选的固定颜色（例如珍珠耳环或金属剑身），不随主/辅色改色。
+        fixed_color: Option<Rgb>,
     },
     Ring {
         at: [f32; 3],
@@ -213,6 +215,13 @@ impl Shape {
 const SCHEMA_VERSION: u64 = 1;
 
 impl Garment {
+    /// 是否使用了扩展着色器才支持的新形状（头套、连续上衣、垂坠面）。
+    pub fn uses_extras(&self) -> bool {
+        self.shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Hood { .. } | Shape::Coat { .. } | Shape::Drape { .. }))
+    }
+
     /// 读取一件服装。`file` 只用于错误信息。
     pub fn parse(file: &str, json: &[u8]) -> Result<Garment, LoadError> {
         let value = reader::document(file, json, SCHEMA_VERSION)?;
@@ -279,6 +288,7 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
             blend: o.num_or("blend", 0.0, 10.0, 0.0),
             mirror: o.flag("mirror"),
             color,
+            fixed_color: o.maybe_color("fixed_color"),
         },
         1 => {
             let segments = o.num_or("segments", 4.0, 12.0, 10.0);
@@ -341,10 +351,13 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
                 o.problem("type", "为 coat 时，slot 只能是 body 或 back");
             }
             let mode = o.choice_or("mode", &[("tunic", CoatMode::Tunic), ("apron", CoatMode::Apron)]);
-            let from = o.num_or("from", -0.6, 1.6, 0.12);
+            let from = o.num_or("from", -2.0, 1.6, 0.12);
             let to = o.num_or("to", -0.5, 2.2, 1.32);
             let up_range = o.nums_or("up_range", -3.0, 3.0, [-3.0, 3.0]);
             let trim_width = o.num_or("trim_width", 0.0, 5.0, 0.0);
+            if trim_width > 0.0 && colors < 2 {
+                o.problem("trim_width", "要用辅色，但 colors 里只有一种颜色");
+            }
             Shape::Coat { mode, from, to, up_range, trim_width, color }
         }
         _ => {

@@ -898,6 +898,11 @@ impl Studio {
     // 按实际输出帧计数，首帧耗时和最小化期间的等待都不计入。
     const REPLAY_DELAY: u8 = 1 + 8;
     pub fn window_frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+        if self.canvas.gpu().renderer().poll_extras_ready() {
+            self.canvas.clear_icons();
+            self.dirty = true;
+            self.full = true;
+        }
         if self.replay_in > 0 {
             self.replay_in -= 1;
             if self.replay_in == 0 {

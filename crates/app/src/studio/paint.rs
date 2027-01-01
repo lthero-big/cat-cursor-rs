@@ -121,6 +121,10 @@ impl Canvas {
         self.crops.clear();
         self.garments.clear();
     }
+    /// 扩展管线就绪后清掉此前用基础管线缓存的角色小图，下一帧重绘为完整效果。
+    pub fn clear_icons(&mut self) {
+        self.icons.clear();
+    }
     pub fn resize(&mut self, scale: f32) -> bool {
         if (self.scale - scale).abs() < 0.001 {
             return false;
@@ -265,6 +269,13 @@ impl Canvas {
     pub fn garment(&mut self, g: &Garment, colors: &[u32], x: i32, y: i32, tab: bool) {
         let key = (g.id.clone(), colors.to_vec());
         if !self.garments.contains_key(&key) {
+            // 交互式设置窗口里，扩展管线后台编译期间先画占位底块，避免切换换装页卡住窗口。
+            if !self.gpu.renderer().sync_extras() && g.uses_extras() && !self.gpu.renderer().extras_ready() {
+                self.gpu.renderer().warm_extras();
+                let (w, h) = if tab { (TAB, TAB) } else { CARD };
+                self.rect(x, y, w, h, 12, TILE);
+                return;
+            }
             // 拖动取色时每种颜色都会生成一份
             if self.garments.len() > 140 {
                 self.garments.clear()

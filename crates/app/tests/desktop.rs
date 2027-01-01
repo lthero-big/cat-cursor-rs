@@ -297,6 +297,9 @@ fn check(display: &str, own: &[[u8; 4]]) {
     let start = Instant::now();
     wait_for("猫出现在画面上", 30, || overlay().is_some_and(|cat| Shot::take(cat, "first").dark() > 0));
     println!("{display}：等了 {:?} 才看到猫，含进程启动和预热共 {:?}", start.elapsed(), launched.elapsed());
+    for line in log_of(&child).lines().filter(|l| l.contains("后台设备和管线")) {
+        println!("{display}：{line}");
+    }
 
     // 移动并跟随
     for i in 0..40 {
@@ -1332,6 +1335,38 @@ fn updates_on_a_real_desktop() {
     let _ = std::fs::remove_dir_all(&site);
 }
 
+/// 穿着女仆套装启动：验证扩展管线在后台预热完成后可正常显示，并记录启动耗时。
+fn maid_set_startup(own: &[[u8; 4]]) {
+    let root = std::env::temp_dir().join(format!("deskpaw-maid-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let maid = cat_core::builtin_sets().into_iter().find(|s| s.id == "maid").expect("内置套装含女仆");
+    {
+        let mut store = cat_settings::Store::open(root.join("DeskPaw")).unwrap();
+        store
+            .update(|s| {
+                s.auto_update = false;
+                s.open_settings_on_start = false;
+                s.outfits.insert("midnight".into(), maid.outfit.to_json());
+            })
+            .unwrap();
+        store.flush().unwrap();
+    }
+    unsafe { SetCursorPos(200, 200) }.unwrap();
+    let launched = Instant::now();
+    let mut child = launch_in(&root, "wgpu", own);
+    let start = Instant::now();
+    wait_for("穿女仆装的猫出现在画面上", 30, || overlay().is_some_and(|cat| Shot::take(cat, "maid-first").dark() > 0));
+    println!("wgpu(maid)：等了 {:?} 才看到猫，含进程启动和预热共 {:?}", start.elapsed(), launched.elapsed());
+    for line in log_of(&child).lines().filter(|l| l.contains("后台设备和管线")) {
+        println!("wgpu(maid)：{line}");
+    }
+    assert_follows(&mut child);
+    assert!(exe_in(&root, &["--quit"]).wait().unwrap().success());
+    assert!(child.wait().unwrap().success());
+    assert_all_gone(own, "女仆套装启动后退出");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// 各项检查放在同一个测试里依次进行。
 #[test]
 #[ignore = "会控制鼠标并替换系统箭头"]
@@ -1351,6 +1386,7 @@ fn works_on_a_real_desktop() {
     footprint_cost(&own);
     check("wgpu", &own);
     check("layered", &own);
+    maid_set_startup(&own);
     settings_window(&own);
     for display in ["wgpu", "layered"] {
         resizes_smoothly(display, &own);

@@ -650,3 +650,19 @@ fn garments_respect_drape_and_shader_slot_limits() {
         assert!(hoods <= 1, "{} 含 {hoods} 个 hood（单件上限 1）", g.id);
     }
 }
+
+#[test]
+fn coat_trim_requires_two_colors_and_fixed_color_parses() {
+    let err = load(
+        r#"{"schema_version":1,"id":"one-color-coat","name":"单色上衣","slot":"body","colors":["265496"],"shapes":[{"type":"coat","mode":"tunic","from":-0.2,"to":1.6,"trim_width":1.2,"color":1}]}"#,
+    )
+    .expect_err("coat 用了 trim_width 但只有 1 种颜色时应报错");
+    assert!(err.contains("trim_width") && err.contains("辅色"), "{err}");
+
+    let ok = load(
+        r#"{"schema_version":1,"id":"steel-blade","name":"佩剑","slot":"body","colors":["265496"],"shapes":[{"type":"capsule","from":[0,-15,-9],"to":[-15,-16,-13],"radii":[2,1],"color":1,"fixed_color":"DCE3EC"}]}"#,
+    )
+    .unwrap();
+    let cat_core::Shape::Capsule { fixed_color, .. } = &ok.shapes[0] else { panic!() };
+    assert!(fixed_color.is_some());
+}

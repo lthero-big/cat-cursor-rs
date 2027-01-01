@@ -7,7 +7,7 @@
   "hides_ears": true,
   "colors": ["62B04B", "FBFAF5"],
   "shapes": [
-    { "type": "hood", "face_center": [0.0, -0.13], "face_size": [0.69, 0.74], "min_front": 0.24, "color": 1 },
+    { "type": "hood", "face_center": [0.0, -0.11], "face_size": [0.76, 0.75], "min_front": 0.22, "color": 1 },
     { "type": "capsule", "from": [1.8, 10.2, 21.4], "to": [1.8, 10.2, 23.0], "radii": [6.8, 6.8], "blend": 1.5, "mirror": true, "color": 1 },
     { "type": "capsule", "from": [5.0, 10.4, 22.4], "to": [5.0, 10.4, 22.7], "radii": [4.6, 4.6], "mirror": true, "color": 2 },
     { "type": "capsule", "from": [7.6, 10.4, 22.6], "to": [7.6, 10.4, 22.8], "radii": [2.2, 2.2], "mirror": true, "color": 1 }

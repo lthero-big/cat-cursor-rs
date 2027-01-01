@@ -3,12 +3,6 @@
 
 struct Prim { a: vec4f, b: vec4f, sh: vec4f, up: vec4f, info: vec4f, color: vec4f }
 struct Paint { color: vec4f, stripe: vec4f, range: vec4f }
-struct HoodPaint { color: vec4f, trim: vec4f, open: vec4f, extra: vec4f }
-struct CoatPaint { color: vec4f, trim: vec4f, range: vec4f }
-struct Drape {
-    top: vec4f, bot: vec4f, fwd: vec4f, left: vec4f,
-    color: vec4f, trim: vec4f, style: vec4f, sh: vec4f,
-}
 // 布局与 cat-core 的 Uniforms 一致，字段含义见那里。
 struct U {
     view: vec4f, head_c: vec4f, head_f: vec4f, head_l: vec4f, head_u: vec4f,
@@ -16,17 +10,12 @@ struct U {
     inner: vec4f, socks: vec4f, muzzle: vec4f, nose: vec4f,
     p1: vec4f, p2: vec4f, p3: vec4f, p4: vec4f, butt: vec4f, butt_d1: vec4f, butt_d2: vec4f,
     paint: array<Paint, 14>,
-    hood: HoodPaint,
-    coat: array<CoatPaint, 2>,
-    drapes: array<Drape, 2>,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<uniform> pr: array<Prim, 128>;
 
 // 跳过离得远、不影响这个像素的骨头。测试里关掉它来核对画面。
 override CULL: bool = true;
-// 未穿新形状服装（头套、连续上衣、垂坠裙/披风）时关闭，避免给旧服装增加着色器寄存器压力。
-override EXTRAS: bool = true;
 
 const BODY = 0; const NECK = 1; const HEAD = 2; const FORELEG = 3; const FORELOW = 4; const HINDLEG = 5; const HINDLOW = 6;
 const PAW = 7; const EAR = 8; const TAIL = 9; const CLOTH = 10; const TRIM = 11; const MUZZLE = 12;
@@ -228,360 +217,6 @@ fn wear(cloth: Paint, base: vec3f, along: f32, len: f32, light: f32, aa: f32) ->
     return mix(base, col, cover(d, aa));
 }
 
-// 给头部整片上头套色，按头部单位方向 (head_f, head_l, head_u) 留出圆滑脸部开口（宽脸无折角）。
-fn apply_hood(base: vec3f, p: vec2f, surf_z: f32, nrm: vec3f, aa: f32) -> vec3f {
-    let radius = u.head_c.w;
-    let raw = vec3f(p, surf_z) - u.head_c.xyz;
-    let dir = raw / max(length(raw), 1e-3);
-    let hl = dot(dir, u.head_l.xyz);
-    let hu = dot(dir, u.head_u.xyz);
-    let hf = dot(dir, u.head_f.xyz);
-    let fe = (vec2f(hl, hu) - u.hood.open.xy) / u.hood.open.zw;
-    let face_d = (length(fe) - 1.0) * min(u.hood.open.z, u.hood.open.w);
-    let front_d = u.hood.extra.x - hf;
-    let hood_d = max(face_d, front_d); // > 0 为头套，< 0 为露脸
-    let ha = aa / radius;
-    let hk = cover(-hood_d, ha);
-    var hcol = u.hood.color.rgb;
-    if u.hood.trim.w > 0.0 {
-        hcol = mix(hcol, u.hood.trim.rgb, cover(hood_d - u.hood.trim.w, ha));
-    }
-    hcol *= mix(0.86, 1.0, clamp(nrm.y + 0.7, 0.0, 1.0));
-    hcol *= mix(1.0, 0.78, cover(hood_d - 0.055, ha));
-    return mix(base, hcol, hk);
-}
-
-// 按连续躯干脊柱空间给上衣或围裙上色，让躯干、肩、腿共享连续衣边。
-fn apply_coat(c: CoatPaint, base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Prim, aa: f32) -> vec3f {
-    if c.color.w < 0.5 { return base; }
-    let b0 = pr[0];
-    let b_vec = b0.b.xyz - b0.a.xyz;
-    let b_len = max(length(b_vec), 1e-3);
-    let b_fwd = b_vec / b_len;
-    let b_up = normalize(b0.up.xyz);
-    let b_left = normalize(cross(b_up, b_fwd));
-    let rel = sp - b0.a.xyz;
-    let s_along = dot(rel, b_fwd) / b_len;
-    let r_ref = mix(b0.a.w, b0.b.w, clamp(s_along, 0.0, 1.0));
-    let s_up = dot(rel, b_up) / r_ref;
-    let s_left = dot(rel, b_left) / r_ref;
-    var d = 99.0;
-    if c.color.w < 1.5 {
-        // 连续上衣：有袖款（to >= 1.4）全姿势完整覆盖上臂/肩部与下胸颈口，无袖马甲款（to < 1.4）只染躯干与大腿，
-        // 留出上臂给对比色衬衫袖，避免肩部三角交错；同时距头中心留足安全距，绝不产生下巴前碎块。
-        if part == FORELEG && c.range.y >= 1.4 {
-            d = -99.0;
-        } else if part == NECK && c.range.y >= 1.4 {
-            let nb = w.b.xyz - w.a.xyz;
-            let nl = max(length(nb), 1e-3);
-            let na = dot(sp - w.a.xyz, nb) / nl;
-            let from_head = length(sp - u.head_c.xyz) - (u.head_c.w + 2.2);
-            d = max(na - 0.42 * nl, -from_head);
-        } else if part == BODY || part == HINDLEG {
-            let dx = max((c.range.x - s_along) * b_len, (s_along - c.range.y) * b_len);
-            let du = max((c.range.z - s_up) * r_ref, (s_up - c.range.w) * r_ref);
-            d = max(dx, du);
-        }
-    } else {
-        // 围裙模式：前胸片 + 下胸连接 + 双肩带 + 360°腰带
-        if part == BODY || part == NECK || part == FORELEG || part == HINDLEG {
-            let w0 = c.range.x;
-            let w1 = c.range.y;
-            let bib_lo = c.range.z;
-            let bib_hi = c.range.w;
-            var d_waist = 99.0;
-            if part != NECK {
-                d_waist = max((w0 - s_along) * b_len, (s_along - w1) * b_len);
-            }
-            let d_bib = max(
-                max((0.72 - s_along) * b_len, (abs(s_left) - 0.64) * r_ref),
-                max((s_up - bib_hi) * r_ref, (bib_lo - s_up) * r_ref)
-            );
-            var d_bridge = 99.0;
-            if part != NECK {
-                d_bridge = max(
-                    max((w0 - s_along) * b_len, (abs(s_left) - 0.62) * r_ref),
-                    (s_up - 0.10) * r_ref
-                );
-            }
-            let u_t = clamp((s_along - w1) / max(1.05 - w1, 0.2), 0.0, 1.0);
-            let l_mid = mix(0.38, 0.50, u_t);
-            let strap_x = max((w0 - s_along) * b_len, (s_along - 1.38) * b_len);
-            let strap_l = (abs(abs(s_left) - l_mid) - 0.16) * r_ref;
-            let strap_u = max((-0.05 - s_up) * r_ref, select(-99.0, (s_up - 0.68) * r_ref, part == NECK));
-            let d_strap = max(max(strap_x, strap_l), strap_u);
-            d = min(min(d_waist, d_bib), min(d_bridge, d_strap));
-        }
-    }
-    var col = c.color.rgb;
-    if c.trim.w > 0.0 {
-        col = mix(col, c.trim.rgb, cover(-d - c.trim.w, aa));
-    }
-    let lum = dot(col, vec3f(0.3, 0.59, 0.11));
-    col *= mix(select(0.86, 0.92, lum > 0.7), 1.0, clamp(nrm.y + 0.7, 0.0, 1.0));
-    col *= mix(1.0, select(0.78, 0.80, lum > 0.7), cover(-d - 1.1, aa));
-    return mix(base, col, cover(d, aa));
-}
-
-fn sd_inter(a: f32, b: f32) -> f32 {
-    return length(max(vec2f(a, b), vec2f(0.0))) + min(max(a, b), 0.0);
-}
-
-struct DrapeHit {
-    dist: f32,
-    z: f32,
-    col: vec3f,
-    sh: f32,
-}
-
-// 解析 3D 斜椭圆柱/圆台垂坠面：支持百褶花边裙摆、颈部连扣大披风、半围裙。
-fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
-    let r_top = d.top.w;
-    let r_bot = d.bot.w;
-    let aspect = max(d.fwd.w, 0.5);
-    let sh_a = max(aspect, 1.0);
-    let g = vec2f(1.0, 2.1);
-    let ds = cone(p * g, d.sh.xy * g, d.sh.zw * g, r_top * 0.85, r_bot * 0.85);
-    if cone(p, d.top.xy, d.bot.xy, r_top * sh_a, r_bot * sh_a) > 16.0 {
-        return DrapeHit(1e3, -1e4, vec3f(0.0), ds);
-    }
-    let top = d.top.xyz;
-    let bot = d.bot.xyz;
-    let F = normalize(d.fwd.xyz);
-    let L = normalize(d.left.xyz);
-    let N = normalize(cross(F, L));
-    let axis = bot - top;
-    let H = dot(axis, N);
-    if abs(H) < 0.5 {
-        return DrapeHit(1e3, -1e4, vec3f(0.0), ds);
-    }
-    let scale_v = abs(H);
-    let invH = 1.0 / H;
-    let v0 = dot(vec3f(p, 0.0) - top, N) * invH;
-    let vz = N.z * invH;
-    let Q0 = vec3f(p, 0.0) - top - v0 * axis;
-    let Qz = vec3f(0.0, 0.0, 1.0) - vz * axis;
-    let invA = 1.0 / aspect;
-    let f0 = dot(Q0, F) * invA; let fz = dot(Qz, F) * invA;
-    let l0 = dot(Q0, L);        let lz = dot(Qz, L);
-    let dr = r_bot - r_top;
-    let r0 = r_top + v0 * dr;   let rz = vz * dr;
-    let c2 = fz * fz + lz * lz - rz * rz;
-    let c1 = 2.0 * (f0 * fz + l0 * lz - r0 * rz);
-    let c0 = f0 * f0 + l0 * l0 - r0 * r0;
-    let disc = c1 * c1 - 4.0 * c2 * c0;
-    let open = d.left.w;
-    let pleats = d.color.w;
-    let scallop = d.style.x;
-    let collar_close = d.style.y;
-    let apron_span = clamp(mix(3.14159, 0.35, -open), 0.35, 3.14159);
-
-    var best_d = 1e3;
-    var has_solid = false;
-    var best_fringe_d = 1e3;
-    var win_z = -1e4;
-    var win_is_cap = false;
-    var win_inner = false;
-    var win_v = 0.0;
-    var win_ang = 0.0;
-    var win_q = vec2f(0.0);
-    var win_rh = r_top;
-    var win_vmax = 1.0;
-    var win_dopen = -99.0;
-
-    if disc >= 0.0 {
-        var n_roots = 0;
-        var roots = vec2f(-1e4, -1e4);
-        var d_sil = 1e3;
-        if abs(c2) > 1e-4 {
-            let sd = sqrt(disc);
-            let inv2 = 0.5 / c2;
-            let za = (-c1 + sd) * inv2;
-            let zb = (-c1 - sd) * inv2;
-            roots = vec2f(max(za, zb), min(za, zb));
-            n_roots = 2;
-            let zm = 0.5 * (za + zb);
-            let d_raw = length(vec2f(f0 + fz * zm, l0 + lz * zm)) - (r0 + rz * zm);
-            d_sil = select(-abs(d_raw), d_raw, c2 > 0.0);
-        } else if abs(c1) > 1e-4 {
-            roots.x = -c0 / c1;
-            n_roots = 1;
-            d_sil = -2.0;
-        }
-        for (var k = 0; k < n_roots; k++) {
-            let zh = select(roots.y, roots.x, k == 0);
-            let v = v0 + vz * zh;
-            let qf = f0 + fz * zh;
-            let ql = l0 + lz * zh;
-            let ang = atan2(ql, qf);
-            let abs_a = abs(ang);
-            let rh = max(r0 + rz * zh, 0.5);
-            var v_max = select(
-                1.0,
-                1.0 - scallop * (0.5 - 0.5 * abs(sin(ang * pleats * 0.5))),
-                scallop > 0.0 && pleats > 0.0 && collar_close <= 0.0
-            );
-            var d_open = -99.0;
-            if open > 0.01 {
-                let kk = clamp((v - collar_close) / max(1.0 - collar_close, 0.05), 0.0, 1.0);
-                let open_ang = open * 2.2 * pow(kk, 0.65);
-                d_open = select(-99.0, (open_ang - abs_a) * rh, v > collar_close);
-            } else if open < -0.01 {
-                // 圆弧半围裙：前片自然下垂，向两侧圆润收高接入腰带，背面不拖细条
-                let u_a = clamp(abs_a / apron_span, 0.0, 1.0);
-                let arch = sqrt(max(1.0 - u_a * u_a * 0.92, 0.0));
-                v_max = v_max * arch;
-                d_open = (abs_a - apron_span) * rh;
-            }
-            let dv = max(-v, v - v_max) * scale_v;
-            let d_surf = sd_inter(sd_inter(d_sil, dv), d_open);
-            best_d = min(best_d, d_surf);
-            let solid = d_surf <= 0.0;
-            if (solid && (!has_solid || zh > win_z)) || (!has_solid && d_surf < best_fringe_d) {
-                if solid { has_solid = true; } else { best_fringe_d = d_surf; }
-                win_z = zh;
-                win_is_cap = false;
-                win_inner = k == 1;
-                win_v = v;
-                win_ang = ang;
-                win_q = vec2f(qf, ql);
-                win_rh = rh;
-                win_vmax = v_max;
-                win_dopen = d_open;
-            }
-        }
-    } else if c2 > 1e-4 {
-        var zc = -c1 / (2.0 * c2);
-        let vc = v0 + vz * zc;
-        let vcl = clamp(vc, 0.0, 1.0);
-        if abs(vz) > 1e-4 && (vc < 0.0 || vc > 1.0) {
-            zc = (vcl - v0) / vz;
-        }
-        let qf = f0 + fz * zc;
-        let ql = l0 + lz * zc;
-        let qlen = max(length(vec2f(qf, ql)), 1e-4);
-        let ang = atan2(ql, qf);
-        let abs_a = abs(ang);
-        let rh = max(r0 + rz * zc, 0.5);
-        let rad_d = qlen - rh;
-        var v_max = select(
-            1.0,
-            1.0 - scallop * (0.5 - 0.5 * abs(sin(ang * pleats * 0.5))),
-            scallop > 0.0 && pleats > 0.0 && collar_close <= 0.0
-        );
-        var d_open = -99.0;
-        if open > 0.01 {
-            let kk = clamp((vcl - collar_close) / max(1.0 - collar_close, 0.05), 0.0, 1.0);
-            let open_ang = open * 2.2 * pow(kk, 0.65);
-            d_open = select(-99.0, (open_ang - abs_a) * rh, vcl > collar_close);
-        } else if open < -0.01 {
-            let u_a = clamp(abs_a / apron_span, 0.0, 1.0);
-            v_max = v_max * sqrt(max(1.0 - u_a * u_a * 0.92, 0.0));
-            d_open = (abs_a - apron_span) * rh;
-        }
-        let dv = max(-vc, vc - v_max) * scale_v;
-        best_d = sd_inter(sd_inter(rad_d, dv), d_open);
-    }
-
-    // 披风顶盖：无缝包覆肩背到臀部上方，避免从俯视角度看到空心管或背部破洞。
-    if collar_close > 0.0 && abs(vz) > 1e-4 && N.z > 0.0 {
-        let zc = -v0 / vz;
-        let qfc = f0 + fz * zc;
-        let qlc = l0 + lz * zc;
-        let d_cap = length(vec2f(qfc, qlc)) - r_top;
-        best_d = min(best_d, d_cap);
-        let solid = d_cap <= 0.0;
-        if (solid && (!has_solid || zc > win_z)) || (!has_solid && d_cap < best_fringe_d) {
-            if solid { has_solid = true; } else { best_fringe_d = d_cap; }
-            win_z = zc;
-            win_is_cap = true;
-            win_inner = false;
-            win_v = 0.0;
-            win_ang = atan2(qlc, qfc);
-            win_q = vec2f(qfc, qlc);
-            win_rh = r_top;
-            win_vmax = 1.0;
-            win_dopen = -99.0;
-        }
-    }
-
-    if !has_solid && best_d > aa * 2.0 {
-        return DrapeHit(best_d, -1e4, vec3f(0.0), ds);
-    }
-
-    var col = d.color.rgb;
-    let base_lum = dot(d.color.rgb, vec3f(0.3, 0.59, 0.11));
-    let is_light = base_lum > 0.72;
-    if win_is_cap {
-        col *= mix(0.90, 1.02, clamp(N.y + 0.7, 0.0, 1.0));
-    } else {
-        let rn0 = normalize(F * (win_q.x * invA) + L * win_q.y - N * (dr * win_rh / max(abs(H), 1.0)));
-        let rn = select(rn0, -rn0, win_inner);
-        let light = mix(select(0.82, 0.91, is_light), 1.03, clamp(rn.y + 0.65, 0.0, 1.0));
-        if pleats > 0.0 {
-            let pw = sin(win_ang * pleats);
-            let pf = ramp(0.08, 0.85, win_v);
-            let amp = select(0.13, 0.06, is_light);
-            let val_dark = select(0.16, 0.09, is_light);
-            col = col * (1.0 + pw * amp * pf) + vec3f(max(pw, 0.0) * select(0.055, 0.02, is_light) * pf);
-            col *= 1.0 - ramp(0.75, 1.0, -pw) * val_dark * pf;
-        }
-        // 星星斗篷纹样（披风启用 scallop > 0 时在外表面绘制对称四芒星，不占形状配额）
-        if collar_close > 0.0 && scallop > 0.0 && !win_inner && win_v > 0.16 && win_v < 0.84 {
-            let gy = win_v * 3.0;
-            let row = floor(gy);
-            let gx = (win_ang / 3.14159 + 1.0) * 6.0 + row * 0.5;
-            let cell = vec2f((fract(gx) - 0.5) * 1.45, fract(gy) - 0.5);
-            let ax = abs(cell.x);
-            let ay = abs(cell.y);
-            let star = min(ax * 2.6 + ay * 0.75, ay * 2.6 + ax * 0.75) - scallop * 2.1;
-            let sk = cover(star, aa / max(win_rh * 0.25, 1.0)) * ramp(0.0, 0.12, -win_dopen / max(win_rh, 1.0));
-            col = mix(col, d.trim.rgb * 1.06, sk * 0.94);
-        }
-        let tw = d.trim.w;
-        if tw > 0.0 {
-            let from_bot = (win_vmax - win_v) * scale_v;
-            let edge_w = tw * scale_v;
-            var trim_d = from_bot - edge_w;
-            if open > 0.01 && !win_inner && win_v > collar_close * 0.88 {
-                trim_d = min(trim_d, -win_dopen - edge_w * 0.48);
-            } else if open < -0.01 && !win_inner {
-                trim_d = min(trim_d, -win_dopen - edge_w * 0.42);
-            }
-            let tk = cover(trim_d, aa);
-            col *= mix(1.0, 0.78, cover(abs(trim_d) - 0.7, aa) * 0.55);
-            col = mix(col, d.trim.rgb, tk);
-        }
-        let ct = d.style.z;
-        if ct > 0.0 && !win_inner {
-            // 领口金边沿颈前向下弧形汇入扣子，不在背后画横圈
-            let ca = cos(win_ang);
-            let v_collar = collar_close * 0.86 * ramp(-0.05, 0.95, ca);
-            let c_band = abs(win_v - v_collar) * scale_v - ct * scale_v * 0.42;
-            let c_mask = ramp(0.05, 0.30, ca);
-            col = mix(col, d.trim.rgb, cover(c_band, aa) * c_mask);
-        }
-        let cs = d.style.w;
-        if cs > 0.0 && !win_inner && cos(win_ang) > 0.35 {
-            let v_clasp = collar_close * 0.86;
-            let cd = length(vec2f(win_ang * win_rh, (win_v - v_clasp) * scale_v));
-            let cr = cs * 10.0;
-            let rim_k = cover(cd - (cr + 0.9), aa);
-            let gem_k = cover(cd - cr, aa);
-            let hi_k = cover(
-                length(vec2f(win_ang * win_rh + cr * 0.22, (win_v - v_clasp) * scale_v - cr * 0.22)) - cr * 0.36,
-                aa
-            );
-            col = mix(col, d.trim.rgb * 0.55, rim_k);
-            col = mix(col, d.trim.rgb * 1.06, gem_k);
-            col = mix(col, vec3f(1.0, 0.98, 0.86), hi_k * 0.65);
-        }
-        col *= light * select(1.0, select(0.72, 0.88, is_light), win_inner);
-    }
-    col *= mix(1.0, select(0.82, 0.84, is_light), cover(-best_d - 1.1, aa));
-    return DrapeHit(best_d, win_z, col, ds);
-}
-
 fn shade(at: vec2f) -> vec4f {
     let s = u.view.x; let aa = 1.3 / s;
     let p = vec2f(at.x, u.view.y - at.y) / s;
@@ -654,28 +289,17 @@ fn shade(at: vec2f) -> vec4f {
             let mark = select(col * mix(0.55, 0.36, ramp(0.65, 0.92, lum)), col + (vec3f(1.0) - col) * 0.34, lum < 0.25);
             col = mix(col, mark, cover(dx, 0.8 * inv) * ramp(0.45, 0.65, dot(bv, u.butt.xyz)) * select(0.0, 1.0, bh > 0.0));
         }
-        if EXTRAS && part == HEAD && u.hood.color.w > 0.0 {
-            let surf_z = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3);
-            col = apply_hood(col, p, surf_z, nrm, aa);
-        }
-        if part < PAW && part != HEAD { // 染在身上的衣服，然后是连续上衣/围裙与鞋子
+        if part < PAW && part != HEAD { // 染在身上的衣服，然后是鞋子
             // 用立体的位置计算，骨头正对镜头时边缘也不会乱
             let bone = w.b.xyz - w.a.xyz; let len = max(length(bone), 1e-3);
             let along = dot(vec3f(p, best) - w.a.xyz, bone) / len;
             col = wear(u.paint[part], col, along, len, nrm.y, aa);
-            if EXTRAS && (u.coat[0].color.w > 0.0 || u.coat[1].color.w > 0.0) {
-                let surf_z = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3);
-                let sp = vec3f(p, surf_z);
-                if u.coat[0].color.w > 0.0 { col = apply_coat(u.coat[0], col, part, sp, nrm, w, aa); }
-                if u.coat[1].color.w > 0.0 { col = apply_coat(u.coat[1], col, part, sp, nrm, w, aa); }
-            }
             col = wear(u.paint[part + 7], col, along, len, nrm.y, aa);
         }
     }
 
     // 越靠近地面略暗，浅色的毛才有体积感
-    let ground_tint = mix(vec3f(0.945, 0.925, 0.90), vec3f(1), ramp(-3.0, -0.6, (p.y - u.head_c.y) / radius));
-    col *= ground_tint;
+    col *= mix(vec3f(0.945, 0.925, 0.90), vec3f(1), ramp(-3.0, -0.6, (p.y - u.head_c.y) / radius));
 
     // 头或腿盖住身体处的细线
     if !is_head && part != EAR && part < CLOTH && head_z > best && head_d > 0 {
@@ -692,27 +316,6 @@ fn shade(at: vec2f) -> vec4f {
         let c = u.head_c.xy + (F.xy * u.nose.w - u.head_u.xy * u.p4.z) * radius;
         let size = vec2f(u.p4.x * max(0.55, abs(F.z)), u.p4.y);
         col = mix(col, u.nose.rgb, cover((length((p - c) / radius / size) - 1) * size.y, aa / radius));
-    }
-
-    // 解析 3D 垂坠面（裙摆、披风、半围裙）：按真实 3D 深度与角色/服装互相遮挡
-    if EXTRAS {
-        for (var di = 0; di < 2; di++) {
-            let dr = u.drapes[di];
-            if dr.top.w <= 0.0 { continue; }
-            let hit = eval_drape(dr, p, aa);
-            S = smin(S, hit.sh, 6.0);
-            D = min(D, hit.dist);
-            if hit.z > best {
-                let dk = cover(hit.dist, aa);
-                if best < -9e3 {
-                    col = hit.col * ground_tint;
-                    if hit.dist <= 0.0 { best = hit.z; }
-                } else if dk > 0.0 {
-                    col = mix(col, hit.col * ground_tint, dk);
-                    if hit.dist <= 0.0 { best = hit.z; }
-                }
-            }
-        }
     }
 
     let edge = u.p1.y;
