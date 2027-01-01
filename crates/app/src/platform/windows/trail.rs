@@ -2,7 +2,7 @@ use super::{present::Picture, Overlay, Result, Scene};
 use crate::prints::{make_room, Stamp, Steps};
 use cat_settings::Track;
 use std::time::Instant;
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, POINT};
 
 struct Tile {
     window: Overlay,
@@ -16,6 +16,7 @@ struct Tile {
 pub struct Trail {
     steps: Steps,
     tiles: Vec<Tile>,
+    props: [Option<HWND>; 2],
 }
 impl Trail {
     pub fn empty(&self) -> bool {
@@ -55,7 +56,18 @@ impl Trail {
                 self.tiles.push(tile);
             }
         }
-        let mut above = None;
+        // A prop may appear while every footprint is cached. Restore z-order once
+        // on that transition, or when inserting a batch of new tiles.
+        let props = [layers[1], layers[2]].map(|layer| layer.map(|w| w.hwnd));
+        let appeared = props.iter().zip(self.props).any(|(new, old)| new.is_some() && *new != old);
+        self.props = props;
+        let mut anchor = layers[0].expect("pet overlay");
+        if self.tiles.last().is_some_and(|tile| appeared || tile.drawn.is_none()) {
+            for layer in layers[1..].iter().flatten() {
+                layer.below(anchor)?;
+                anchor = layer;
+            }
+        }
         let mut newer = 0;
         for tile in self.tiles.iter_mut().rev() {
             let age = now.duration_since(tile.born).as_secs_f32();
@@ -82,20 +94,6 @@ impl Trail {
             let [x, y] = tile.stamp.at;
             image.put_alpha(&tile.window, POINT { x: x - half, y: y - half }, alpha)?;
             if tile.drawn.is_none() {
-                // On insertion only, order the visible pet, yarn and food before the trail.
-                let anchor = match above {
-                    Some(anchor) => anchor,
-                    None => {
-                        let mut visible = layers.into_iter().flatten();
-                        let mut anchor = visible.next().expect("pet overlay");
-                        for layer in visible {
-                            layer.below(anchor)?;
-                            anchor = layer;
-                        }
-                        above = Some(anchor);
-                        anchor
-                    }
-                };
                 tile.window.below(anchor)?;
             }
             tile.drawn = Some((alpha, dry));
@@ -116,7 +114,7 @@ fn windows_follow_layer_order_and_expire_after_switch_off() {
     let mut scene = Scene::new(&all[0], 42, &settings);
     let mut trail = Trail::default();
     let [pet, yarn, food] = std::array::from_fn(|_| Overlay::stamp().unwrap());
-    let layers = [Some(&pet), Some(&yarn), Some(&food)];
+    let mut layers = [Some(&pet), None, None];
     let start = Instant::now();
     for frame in 0..60 {
         scene.cat.state = State::still(Act::Walk, frame as f32 / 60., 2., 2.);
@@ -126,16 +124,33 @@ fn windows_follow_layer_order_and_expire_after_switch_off() {
     }
     assert!(!trail.empty() && trail.tiles.len() <= crate::prints::LIMIT);
     let first = trail.tiles.last().unwrap().window.hwnd;
-    let mut above = Vec::new();
-    let mut h = first;
-    while let Ok(prev) = unsafe { GetWindow(h, GW_HWNDPREV) } {
-        assert!(above.len() < 4096);
-        above.push(prev);
-        h = prev;
+    let existing: Vec<_> = trail.tiles.iter().map(|t| t.window.hwnd).collect();
+    scene.cat.state = State::still(Act::Idle, 0., 0., 0.);
+    let now = start + Duration::from_secs(1);
+    // Place each newly shown prop behind all old stamps, without another step.
+    for (index, prop) in [(1, &yarn), (2, &food)] {
+        prop.below(&trail.tiles[0].window).unwrap();
+        layers[index] = Some(prop);
+        trail.update(layers, &scene, &settings, now, false).unwrap();
+        assert!(trail.tiles.iter().map(|t| t.window.hwnd).eq(existing.iter().copied()));
+        for &stamp in &existing {
+            let mut above = Vec::new();
+            let mut h = stamp;
+            while let Ok(prev) = unsafe { GetWindow(h, GW_HWNDPREV) } {
+                assert!(above.len() < 4096);
+                above.push(prev);
+                h = prev;
+            }
+            for layer in layers.into_iter().flatten() {
+                assert!(above.contains(&layer.hwnd));
+            }
+        }
     }
-    for layer in layers.into_iter().flatten() {
-        assert!(above.contains(&layer.hwnd));
-    }
+    // A cached frame must not reinsert the yarn immediately below the pet.
+    let marker = Overlay::stamp().unwrap();
+    marker.below(&pet).unwrap();
+    trail.update(layers, &scene, &settings, now, false).unwrap();
+    assert_eq!(unsafe { GetWindow(pet.hwnd, GW_HWNDNEXT) }.unwrap(), marker.hwnd);
     settings.track = Track::Off;
     trail.update(layers, &scene, &settings, start + Duration::from_secs(2), false).unwrap();
     assert!(!trail.empty());

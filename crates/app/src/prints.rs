@@ -101,18 +101,13 @@ impl Stamp {
                     oval(side * 2., 3.5, 2., 1.8);
                     oval(side * 1.95, -4.5, 1.55 * width, toe);
                     oval(side * 5., -1.6, 1.5 * width, toe * 0.94);
-                }
-            }
-        }
-        if matches!(self.shape, Shape::Dog | Shape::Fox) {
-            let fox = self.shape == Shape::Fox;
-            let w = if fox { 0.77 } else { 1.08 };
-            for side in [-w, w] {
-                for (x, y) in [(1.95 * side, -7.3), (5.2 * side, -4.2)] {
-                    path.move_to(x - 1., y);
-                    path.line_to(x + side * 0.36, y - if fox { 3.1 } else { 2.35 });
-                    path.line_to(x + 1., y);
-                    path.close();
+                    // Small rounded tips overlap the leading edge of each toe pad.
+                    if matches!(other, Shape::Dog | Shape::Fox) {
+                        let radius = if other == Shape::Fox { 0.82 } else { 0.72 };
+                        for (x, edge) in [(side * 1.95, -4.5 - toe), (side * 5., -1.6 - toe * 0.94)] {
+                            oval(x, edge - 0.16, radius, radius);
+                        }
+                    }
                 }
             }
         }
@@ -460,9 +455,21 @@ fn claws_and_character_defaults_at_native_size() {
                 speck: false,
             };
             let image = stamp.bitmap(0);
-            let tips = image.pixels()[..26 * 5].iter().filter(|pixel| pixel.alpha() > 80).count();
+            // The short rounded tip reaches row 4 or 5, never the old sharp point above it.
+            assert!(image.pixels()[..26 * 4].iter().all(|pixel| pixel.alpha() == 0));
+            let tips = image.pixels()[..26 * 6].iter().filter(|pixel| pixel.alpha() > 80).count();
             if kind.is_some() {
                 assert!(tips >= 2, "{kind:?} {style:?}: {tips}");
+                let zoom = Stamp { scale: 4., ..stamp }.bitmap(0);
+                let width = if kind == Some("fox") { 0.77 } else { 1.08 };
+                for side in [-width, width] {
+                    for (toe, row) in [(1.95, 34), (5., 46)] {
+                        let x = (52. + 4. * side * toe) as usize;
+                        let column = zoom.pixels().chunks_exact(104).take(row).map(|line| line[x].alpha());
+                        // No transparent gap from the first covered pixel to the pad centre.
+                        assert!(column.skip_while(|a| *a < 64).all(|a| a >= 64));
+                    }
+                }
             } else {
                 assert_eq!(tips, 0);
             }
