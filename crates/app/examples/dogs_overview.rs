@@ -337,6 +337,49 @@ fn render_eyewear_check(gpu: &Offscreen, font: &FontSet, all: &[Character], out:
     println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
 }
 
+fn render_glasses_angles(gpu: &Offscreen, font: &FontSet, all: &[Character], out: &PathBuf) {
+    let dogs = [("shiba", "柴犬（对照）"), ("samoyed", "萨摩耶"), ("frenchie", "法斗"), ("corgi", "柯基")];
+    let glasses = [("round-glasses", "圆框"), ("sunglasses", "墨镜"), ("heart-glasses", "爱心")];
+    let views: [(&str, State); 3] = [
+        ("正面", State::still(Act::Idle, 0.6, -PI / 2.0, 1.6)),
+        ("侧面", State::still(Act::Idle, 0.6, 0.0, 1.6)),
+        ("背面", State::still(Act::Idle, 0.6, PI / 2.0, 1.6)),
+    ];
+    let cols = glasses.len() * views.len();
+    let (render_scale, tw, th, label_w, header_h, pad) = (2.8f32, 180u32, 180u32, 132u32, 48u32, 6u32);
+    let w = pad + label_w + cols as u32 * (tw + pad);
+    let h = pad + header_h + dogs.len() as u32 * (th + pad);
+    let mut sheet = Pixmap::new(w, h).unwrap();
+    sheet.fill(color(BG));
+    fill_rect(&mut sheet, pad as f32, pad as f32, (w - 2 * pad) as f32, (header_h - pad) as f32, HEADER_BG);
+    draw_text(&mut sheet, font, pad as f32 + (label_w - pad) as f32 * 0.5, pad as f32 + (header_h - pad) as f32 * 0.5, "纯戴眼镜检查", 16.0, FG);
+    for (gi, (_, gname)) in glasses.iter().enumerate() {
+        for (vi, (vname, _)) in views.iter().enumerate() {
+            let ci = gi * views.len() + vi;
+            let x = pad + label_w + ci as u32 * (tw + pad);
+            draw_text(&mut sheet, font, x as f32 + tw as f32 * 0.5, pad as f32 + (header_h - pad) as f32 * 0.5, &format!("{gname}·{vname}"), 15.0, FG);
+        }
+    }
+    for (ri, (id, label)) in dogs.iter().enumerate() {
+        let c = all.iter().find(|c| c.id == *id).unwrap();
+        let y = pad + header_h + ri as u32 * (th + pad);
+        fill_rect(&mut sheet, pad as f32, y as f32, (label_w - pad) as f32, th as f32, ROW_BG);
+        draw_text(&mut sheet, font, pad as f32 + (label_w - pad) as f32 * 0.5, y as f32 + th as f32 * 0.5, label, 18.0, FG);
+        for (gi, (gid, _)) in glasses.iter().enumerate() {
+            let outfit = make_outfit(&[(Slot::Eyes, gid)]);
+            for (vi, (_, state)) in views.iter().enumerate() {
+                let ci = gi * views.len() + vi;
+                let x = pad + label_w + ci as u32 * (tw + pad);
+                fill_rect(&mut sheet, x as f32, y as f32, tw as f32, th as f32, TILE_BG);
+                let (tile, _) = gpu.dressed(c, &outfit, Wardrobe::builtin(), state, render_scale).unwrap();
+                blit_fit(&mut sheet, &tile, x as f32, y as f32, tw as f32, th as f32, true);
+            }
+        }
+    }
+    sheet.save_png(out).unwrap();
+    println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
+}
+
 fn main() {
     let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "dogs-preview".into()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -348,4 +391,5 @@ fn main() {
     render_outfits(&gpu, &font, &all, &dir.join("dogs_outfits_check.png"));
     render_golden_check(&gpu, &font, &all, &dir.join("golden_tail_check.png"));
     render_eyewear_check(&gpu, &font, &all, &dir.join("eyewear_check.png"));
+    render_glasses_angles(&gpu, &font, &all, &dir.join("glasses_back_check.png"));
 }

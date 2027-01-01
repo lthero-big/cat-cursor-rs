@@ -403,38 +403,70 @@ fn headphone_band_stays_outside_head_and_ears_for_every_character() {
 fn glasses_temples_stay_outside_head_for_every_character() {
     const HEAD: f32 = 2.0;
     let s = State::still(Act::Idle, 0.6, -2.35, 1.6);
-    for item in ["round-glasses", "sunglasses", "heart-glasses"] {
+    let temple_dists = |c: &Character, item: &str| -> (f32, f32, f32) {
+        let mut c = c.clone();
+        c.outfit = Outfit::default();
         let mut o = Outfit::default();
         o.set(Slot::Eyes, Some(Worn::new(item)));
-        for mut c in animals() {
-            c.outfit = Outfit::default();
-            let f = frame(&c, &o, &s);
-            let head = f.prims.iter().find(|p| p.info[0] == HEAD).expect("应有头部图元");
-            // 两侧眼镜腿：细胶囊且长度显著大于鼻梁/镜圈分段
-            let temples: Vec<_> = f
-                .prims
-                .iter()
-                .filter(|p| {
-                    p.info[0] == CLOTH
-                        && p.a[3] < 1.5
-                        && p.b[3] < 1.5
-                        && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt()
-                            > 8.0
-                })
-                .collect();
-            assert_eq!(temples.len(), 2, "{} 戴 {item} 应有 2 条眼镜腿", c.id);
-            for (ti, seg) in temples.iter().enumerate() {
-                for k in 0..=16 {
-                    let t = k as f32 / 16.0;
-                    let pt = [
-                        seg.a[0] + (seg.b[0] - seg.a[0]) * t,
-                        seg.a[1] + (seg.b[1] - seg.a[1]) * t,
-                        seg.a[2] + (seg.b[2] - seg.a[2]) * t,
-                    ];
-                    let dh = capsule_sdf(pt, head.a, head.b);
-                    assert!(dh > 0.0, "{} 戴 {item} 眼镜腿 {ti} t={t:.2} 埋入头部（距表面 {dh:.2}）", c.id);
+        let f = frame(&c, &o, &s);
+        let head = f.prims.iter().find(|p| p.info[0] == HEAD).expect("应有头部图元");
+        // 两侧眼镜腿：细胶囊且长度显著大于鼻梁/镜圈分段
+        let temples: Vec<_> = f
+            .prims
+            .iter()
+            .filter(|p| {
+                p.info[0] == CLOTH
+                    && p.a[3] < 1.5
+                    && p.b[3] < 1.5
+                    && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt()
+                        > 10.0
+            })
+            .collect();
+        assert_eq!(temples.len(), 2, "{} 戴 {item} 应有 2 条眼镜腿", c.id);
+        let (mut min_d, mut max_d, mut rear_max_d) = (f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for seg in temples {
+            for k in 0..=16 {
+                let t = k as f32 / 16.0;
+                let pt = [
+                    seg.a[0] + (seg.b[0] - seg.a[0]) * t,
+                    seg.a[1] + (seg.b[1] - seg.a[1]) * t,
+                    seg.a[2] + (seg.b[2] - seg.a[2]) * t,
+                ];
+                let dh = capsule_sdf(pt, head.a, head.b);
+                min_d = min_d.min(dh);
+                max_d = max_d.max(dh);
+                if k >= 8 {
+                    rear_max_d = rear_max_d.max(dh);
                 }
             }
+        }
+        (min_d, max_d, rear_max_d)
+    };
+
+    let all = animals();
+    let base_ids = ["shiba", "puppy"];
+    for item in ["round-glasses", "sunglasses", "heart-glasses"] {
+        let mut base_max = 0.0f32;
+        let mut base_rear_max = 0.0f32;
+        for id in base_ids {
+            let c = all.iter().find(|c| c.id == id).unwrap();
+            let (_, mx, rmx) = temple_dists(c, item);
+            base_max = base_max.max(mx);
+            base_rear_max = base_rear_max.max(rmx);
+        }
+        for c in &all {
+            let (min_d, max_d, rear_max_d) = temple_dists(c, item);
+            assert!(min_d > 0.0, "{} 戴 {item} 眼镜腿埋入头部（最小距表面 {min_d:.2}）", c.id);
+            assert!(
+                max_d <= base_max + 0.8,
+                "{} 戴 {item} 眼镜腿离头过远（最大 {max_d:.2}，柴犬/小狗基准 {base_max:.2}）",
+                c.id
+            );
+            assert!(
+                rear_max_d <= base_rear_max + 0.6,
+                "{} 戴 {item} 眼镜腿后端外翘过头（后半段最大 {rear_max_d:.2}，柴犬/小狗基准 {base_rear_max:.2}）",
+                c.id
+            );
         }
     }
 }

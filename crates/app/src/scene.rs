@@ -218,11 +218,10 @@ impl<'a> Scene<'a> {
                 "bunny" => Sound::Rabbit,
                 "hamster" => Sound::Hamster,
                 "bear" => Sound::Bear,
-                "puppy" => Sound::SmallDog,
-                "duck" => Sound::Duck,
-                "frog" => return None,
-                "shiba" | "corgi" | "frenchie" | "poodle" => Sound::SmallDog,
+                "puppy" | "shiba" | "corgi" | "frenchie" | "poodle" => Sound::SmallDog,
                 "golden" | "husky" | "border-collie" | "samoyed" => Sound::LargeDog,
+                "duck" => Sound::Duck,
+                _ if matches!(self.character.look, cat_core::Look::Picture(_)) => return None,
                 _ => Sound::Cat,
             },
             _ => return None,
@@ -341,9 +340,15 @@ mod tests {
             ] {
                 let mut s = Scene::new(c, 1, &Default::default());
                 s.cat.jump(input.p);
-                // 青蛙没有叫声
-                let silent = c.id == "frog" && input.volume.is_some();
-                assert_eq!(s.step(0.016, &input, options).is_none(), silent, "{}", c.id);
+                let cue = s.step(0.016, &input, options);
+                assert!(cue.is_some(), "{}", c.id);
+                if input.volume.is_some() {
+                    if matches!(c.id.as_str(), "golden" | "husky" | "border-collie" | "samoyed") {
+                        assert_eq!(cue, Some(Sound::LargeDog), "{} 应使用大狗叫声", c.id);
+                    } else if matches!(c.id.as_str(), "puppy" | "shiba" | "corgi" | "frenchie" | "poodle") {
+                        assert_eq!(cue, Some(Sound::SmallDog), "{} 应使用小狗叫声", c.id);
+                    }
+                }
                 for _ in 0..10 {
                     assert_eq!(s.step(0.016, &MouseSample::default(), options), None);
                 }
