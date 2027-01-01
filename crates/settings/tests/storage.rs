@@ -589,3 +589,20 @@ fn coat_colors_persistence_compatibility_and_content_pack_safety() -> io::Result
     assert_eq!(reopened.settings().coat_hex("removed-pack-pet", "wing"), Some(0xabcdef));
     Ok(())
 }
+
+#[test]
+fn legacy_and_custom_hotkeys_survive_restart() {
+    use cat_settings::{DEFAULT_KEYS, Hotkey, Store};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("settings.json"), br#"{"followCursor":false}"#).unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    assert!(!store.settings().follow_cursor);
+    assert_eq!(store.settings().hotkeys, DEFAULT_KEYS);
+    let mut keys = DEFAULT_KEYS;
+    keys[0] = None;
+    keys[4] = Some(Hotkey { mods: 8, vk: b'Y' });
+    store.update(|s| s.hotkeys = keys).unwrap();
+    store.flush().unwrap();
+    drop(store);
+    assert_eq!(Store::open(root.path()).unwrap().settings().hotkeys, keys);
+}

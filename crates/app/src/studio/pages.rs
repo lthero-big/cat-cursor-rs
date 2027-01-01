@@ -1,5 +1,6 @@
 use super::*;
 use paint::*;
+pub const LABELS: [&str; 6] = ["显示 / 隐藏宠物", "打开设置", "切换跟随 / 桌宠", "喂食", "丢毛线球", "随机换装"];
 const GROUPS: &[(&str, &[(Field, &str)])] = &[
     (
         "显示",
@@ -26,6 +27,17 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
         ],
     ),
     ("声音", &[(Audio, "音效"), (Volume, "音量"), (ClickSound, "点击声")]),
+    (
+        "快捷键",
+        &[
+            (Shortcut(0), LABELS[0]),
+            (Shortcut(1), LABELS[1]),
+            (Shortcut(2), LABELS[2]),
+            (Shortcut(3), LABELS[3]),
+            (Shortcut(4), LABELS[4]),
+            (Shortcut(5), LABELS[5]),
+        ],
+    ),
     ("启动", &[(Autostart, "开机自动启动"), (Startup, "启动时打开设置")]),
     ("更新", &[(AutoUpdate, "自动更新"), (Version, "版本与状态")]),
 ];
@@ -103,9 +115,8 @@ fn coat_panel(p: &mut Canvas, c: &Character, s: &Settings, coat_slot: usize) {
 
     let active_k = coat_slot.min(slots.len() - 1);
     let active_slot = slots[active_k];
-    let slot_color = |slot: &cat_core::ColorSlot| {
-        s.coat_hex(&c.id, slot.key).unwrap_or_else(|| wardrobe::hex(slot.default))
-    };
+    let slot_color =
+        |slot: &cat_core::ColorSlot| s.coat_hex(&c.id, slot.key).unwrap_or_else(|| wardrobe::hex(slot.default));
     let active_color = slot_color(&active_slot);
     let has_custom = s.has_coat_override(&c.id);
 
@@ -360,7 +371,16 @@ impl Studio {
                 };
                 p.text_fit(408, 115, 520, &summary, 14, MUTED, false);
             }
-            _ => preferences(p, c, s, self.scroll, &self.update, &self.autostart, self.numeric_edit.as_mut()),
+            _ => preferences(
+                p,
+                c,
+                s,
+                self.scroll,
+                &self.update,
+                &self.autostart,
+                &self.shortcuts,
+                self.numeric_edit.as_mut(),
+            ),
         }
         match self.popup {
             Some(a) => wardrobe::popup(
@@ -434,6 +454,7 @@ fn preferences(
     scroll: i32,
     info: &crate::update::UpdateInfo,
     autostart: &crate::autostart::AutostartState,
+    shortcuts: &Shortcuts,
     mut active: Option<&mut input::NumericEdit>,
 ) {
     p.rect(683, 93, 253, 42, 12, EDGE);
@@ -450,7 +471,17 @@ fn preferences(
     let mut row = -scroll;
     for &(group, fields) in GROUPS {
         if (0..10).contains(&row) {
-            p.text(348, 172 + 46 * row, group, 16, INK, true)
+            p.text(348, 172 + 46 * row, group, 16, INK, true);
+            if group == "快捷键" {
+                p.text(
+                    438,
+                    172 + 46 * row,
+                    "点击按键录制，Esc 取消 · Ctrl / Alt / Win + 按键，或 F1–F12",
+                    14,
+                    MUTED,
+                    false,
+                );
+            }
         }
         row += 1;
         for &(f, label) in fields {
@@ -477,6 +508,40 @@ fn preferences(
                 p.text(365, label_y, label, 15, col, false);
             }
             match f {
+                Shortcut(i) => {
+                    let recording = shortcuts.recording == Some(i);
+                    let error = shortcuts.error.as_ref().filter(|(j, _)| *j == i);
+                    let label = if recording {
+                        "请按组合键 · Esc 取消".into()
+                    } else if let Some((_, msg)) = error {
+                        msg.clone()
+                    } else {
+                        let mut name = s.hotkeys[i].map(crate::platform::key_name).unwrap_or_else(|| "未设置".into());
+                        if shortcuts.busy[i] {
+                            name.push_str(" · 被占用");
+                        }
+                        name
+                    };
+                    p.rect(502, y - 17, 266, 34, 10, if recording { RED } else { 0xfbf5ef });
+                    p.text_fit(
+                        514,
+                        y,
+                        242,
+                        &label,
+                        14,
+                        if recording {
+                            WHITE
+                        } else if error.is_some() || shortcuts.busy[i] {
+                            RED
+                        } else {
+                            INK
+                        },
+                        true,
+                    );
+                    p.hit(502, y - 17, 266, 34, Record(i));
+                    p.button(780, y - 17, 56, "清除", Bind(i, None), false);
+                    p.button(844, y - 17, 82, "恢复默认", Bind(i, cat_settings::DEFAULT_KEYS[i]), false);
+                }
                 Size | Opacity | OutlineWidth | Volume | TrackTime => {
                     input::slider_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
                 }

@@ -4,11 +4,11 @@ pub mod input;
 mod pages;
 mod paint;
 mod wardrobe;
-pub use input::Key;
-pub use paint::Patches;
 use cat_core::{Character, Garment, Look, Outfit, Slot, Wardrobe, Worn};
 use cat_settings::{Plaything, Settings};
+pub use input::Key;
 use paint::Canvas;
+pub use paint::Patches;
 use std::collections::VecDeque;
 use tiny_skia::Pixmap;
 
@@ -108,6 +108,7 @@ fn unused(s: &Settings) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
+    Shortcut(usize),
     Size,
     Opacity,
     OutlineWidth,
@@ -141,6 +142,8 @@ pub const LIMITS: [f64; 3] = [1200., 1600., 2400.];
 use Field::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    Record(usize),
+    Bind(usize, Option<cat_settings::Hotkey>),
     Page(usize),
     Pick(usize),
     /// 角色页分类筛选；`None` 表示全部。
@@ -207,12 +210,12 @@ impl Action {
         match self {
             Wear(..) | Color(..) | Load(_) | LoadSet(_) | Clear | Random => true,
             // Pick 重建场景，毛色及描边由 Scene::apply 单独同步。
-            Page(_) | Pick(_) | CategoryFilter(_) | CoatTab(_) | CoatColor(..) | CoatPalette(_) | CoatReset
-            | SelectIdleMove(_) | ToggleIdleMove(_) | TryIdleMove(_) | Follow(_) | Toggle(_) | Slide(_)
-            | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate | InstallUpdate | ToyPick(_)
-            | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_) | OutlinePalette | Shade
-            | Hue | FocusColorInput | CopyColor | Save | ConfirmSave(_) | Delete(_) | ConfirmDelete(_) | Cancel
-            | Hold | Close => false,
+            Record(_) | Bind(..) | Page(_) | Pick(_) | CategoryFilter(_) | CoatTab(_) | CoatColor(..)
+            | CoatPalette(_) | CoatReset | SelectIdleMove(_) | ToggleIdleMove(_) | TryIdleMove(_) | Follow(_)
+            | Toggle(_) | Slide(_) | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate
+            | InstallUpdate | ToyPick(_) | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_)
+            | OutlinePalette | Shade | Hue | FocusColorInput | CopyColor | Save | ConfirmSave(_) | Delete(_)
+            | ConfirmDelete(_) | Cancel | Hold | Close => false,
         }
     }
 }
@@ -355,7 +358,14 @@ impl MovePlay {
     }
 }
 
+#[derive(Default)]
+pub struct Shortcuts {
+    pub recording: Option<usize>,
+    pub busy: [bool; 6],
+    pub error: Option<(usize, String)>,
+}
 pub struct Studio {
+    pub shortcuts: Shortcuts,
     pub settings: Settings,
     update: crate::update::UpdateInfo,
     autostart: crate::autostart::AutostartState,
@@ -404,6 +414,7 @@ impl Studio {
     pub fn new(settings: Settings, scale: f32, gpu: cat_render::Offscreen) -> Result<Self, String> {
         Ok(Self {
             settings,
+            shortcuts: Shortcuts::default(),
             update: crate::update::UpdateInfo::off(),
             autostart: crate::autostart::AutostartState::off(),
             all: cat_core::builtins(),
@@ -508,7 +519,48 @@ impl Studio {
             self.dirty = true;
         }
     }
+    pub fn layout_changed(&mut self) {
+        self.dirty = true;
+    }
+    pub fn cancel_record(&mut self) {
+        if self.shortcuts.recording.take().is_some() {
+            self.dirty = true;
+        }
+    }
+    pub fn key_result(&mut self, keys: cat_settings::Hotkeys, busy: [bool; 6], failed: Option<usize>) {
+        self.settings.hotkeys = keys;
+        self.shortcuts.busy = busy;
+        if let Some(i) = failed {
+            self.shortcuts.error = Some((i, "系统或其他程序占用，原键保留".into()));
+        }
+        self.dirty = true;
+    }
+    pub fn record_key(&mut self, k: cat_settings::Hotkey) -> Option<Edit> {
+        let i = self.shortcuts.recording?;
+        if matches!(k.vk, 16..=18 | 91 | 92 | 160..=165) {
+            return None;
+        }
+        self.cancel_record();
+        if k.vk == 27 {
+            return None;
+        }
+        if !k.valid() {
+            self.shortcuts.error = Some((i, "请加 Ctrl、Alt 或 Win，或单按 F1–F12".into()));
+            return None;
+        }
+        self.bind(i, Some(k))
+    }
+    fn bind(&mut self, i: usize, key: Option<cat_settings::Hotkey>) -> Option<Edit> {
+        if let Some(j) =
+            self.settings.hotkeys.iter().position(|k| key.is_some() && *k == key && self.settings.hotkeys[i] != key)
+        {
+            self.shortcuts.error = Some((i, format!("与「{}」重复", pages::LABELS[j])));
+            return None;
+        }
+        Some((Bind(i, key), 0., 0))
+    }
     pub fn wheel(&mut self, delta: i32) {
+        self.cancel_record();
         if self.popup.is_some() {
             return;
         }
@@ -543,6 +595,7 @@ impl Studio {
     }
     /// 设置窗口失去焦点或开始拖动标题栏时，提交当前正在编辑的数值。
     pub fn blur(&mut self) -> Option<Edit> {
+        self.cancel_record();
         if let Some(ce) = &mut self.color_edit {
             ce.focused = false;
             self.dirty = true;
@@ -614,6 +667,8 @@ impl Studio {
     }
     pub fn input(&mut self, x: i32, y: i32, down: bool) -> Option<Edit> {
         if down {
+            self.cancel_record();
+            self.shortcuts.error = None;
             self.drag = None;
             let hit = self.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).copied();
             // 再次点击当前正在编辑的数值框：取消全选、保留编辑状态
@@ -637,6 +692,14 @@ impl Studio {
                 return committed;
             };
             match a {
+                Record(i) => {
+                    self.shortcuts.recording = Some(i);
+                    return committed;
+                }
+                Bind(i, k) => {
+                    let next = self.bind(i, k);
+                    return self.emit(committed, next);
+                }
                 Page(i) => {
                     self.page = i;
                     self.scroll = 0;
@@ -1970,7 +2033,7 @@ mod tests {
         let auto = ui.settings.auto_update;
         press(&mut ui, Toggle(AutoUpdate));
         assert_ne!(auto, ui.settings.auto_update);
-        ui.wheel(-5);
+        ui.wheel(pages::field_row(SleepWait).unwrap() - ui.scroll);
         ui.frame(0.6);
         press(&mut ui, Step(SleepWait, 1));
         press(&mut ui, Step(FallWait, 1));
@@ -2287,6 +2350,59 @@ mod tests {
         assert_eq!(recovered, 1);
     }
     #[test]
+    fn shortcut_recording() {
+        use cat_settings::{DEFAULT_KEYS, Hotkey};
+        let _alone = alone();
+        for z in [100, 150] {
+            let Some(mut ui) = studio(z, "marmalade") else { return };
+            let shot = |ui: &mut Studio, name: &str| {
+                if let Some(dir) = std::env::var_os("STUDIO_SHOTS") {
+                    let dir = std::path::PathBuf::from(dir);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    ui.expose();
+                    ui.frame(0.6).2.save_png(dir.join(format!("shortcut-{name}-{z}.png"))).unwrap();
+                }
+            };
+            ui.frame(0.6);
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(pages::field_row(Shortcut(0)).unwrap() - 1);
+            ui.frame(0.6);
+            press(&mut ui, Record(1));
+            assert!(ui.record_key(Hotkey { mods: 2, vk: 17 }).is_none());
+            assert_eq!(ui.shortcuts.recording, Some(1));
+            shot(&mut ui, "record");
+            assert!(ui.record_key(DEFAULT_KEYS[0].unwrap()).is_none());
+            assert!(ui.shortcuts.error.as_ref().unwrap().1.contains(pages::LABELS[0]));
+            shot(&mut ui, "duplicate");
+            press(&mut ui, Record(1));
+            assert!(ui.record_key(Hotkey { mods: 0, vk: 27 }).is_none());
+            assert_eq!(ui.shortcuts.recording, None);
+            press(&mut ui, Record(1));
+            ui.blur();
+            assert_eq!(ui.shortcuts.recording, None);
+            for vk in [b'B', b'1'] {
+                press(&mut ui, Record(1));
+                assert!(ui.record_key(Hotkey { mods: 0, vk }).is_none());
+                assert!(ui.shortcuts.error.is_some());
+            }
+            press(&mut ui, Record(0));
+            let k = Hotkey { mods: 0, vk: 116 };
+            assert_eq!(ui.record_key(k).unwrap().0, Bind(0, Some(k)));
+            ui.key_result(DEFAULT_KEYS, [false; 6], Some(0));
+            assert_eq!(ui.settings.hotkeys, DEFAULT_KEYS);
+            assert!(ui.shortcuts.error.as_ref().unwrap().1.contains("占用"));
+            assert_eq!(press(&mut ui, Bind(0, None)).unwrap().0, Bind(0, None));
+            ui.key_result([None; 6], [false; 6], None);
+            let reset = Bind(0, DEFAULT_KEYS[0]);
+            assert_eq!(press(&mut ui, reset).unwrap().0, reset);
+            let mut busy = [false; 6];
+            busy[0] = true;
+            ui.key_result(DEFAULT_KEYS, busy, None);
+            shot(&mut ui, "busy");
+        }
+    }
+
+    #[test]
     fn screenshots() {
         let _alone = alone();
         let Some(dir) = std::env::var_os("STUDIO_SHOTS") else { return };
@@ -2477,7 +2593,7 @@ mod tests {
             assert_eq!(ui.settings.sound_volume, 1.);
             click(&mut ui, 890, 494);
             assert!(ui.settings.click_sound);
-            ui.wheel(1);
+            ui.wheel(pages::field_row(Startup).unwrap() - 9 - ui.scroll);
             ui.frame(0.6);
             click(&mut ui, 890, 586);
             assert!(!ui.settings.open_settings_on_start);
