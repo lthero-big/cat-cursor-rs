@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "beret",
+  "name": "贝雷帽",
+  "slot": "head",
+  "group": "hat",
+  "colors": ["C8454C"],
+  "shapes": [
+    { "type": "ring", "at": [-1.8, -1.8, 20.0], "size": [13.4, 14.2], "thickness": 4.4, "segments": 8, "color": 1 },
+    { "type": "capsule", "from": [-2.0, -1.8, 20.2], "to": [-2.6, -2.4, 23.4], "radii": [10.8, 8.2], "blend": 2.4, "color": 1 },
+    { "type": "capsule", "from": [-2.8, -2.6, 26.8], "to": [-3.6, -3.4, 30.2], "radii": [1.5, 1.1], "blend": 1.0, "color": 1 }
+  ]
+}

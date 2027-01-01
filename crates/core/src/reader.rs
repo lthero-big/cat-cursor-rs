@@ -132,6 +132,15 @@ impl<'a> Obj<'a> {
             None => String::new(),
         }
     }
+    pub fn maybe_text(&self, key: &str) -> Option<String> {
+        match self.optional(key)? {
+            Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+            v => {
+                self.wrong(key, "非空文字", v);
+                None
+            }
+        }
+    }
     pub fn num(&self, key: &str, min: f32, max: f32) -> f32 {
         self.required(key).map_or(min, |v| self.parse_num(key, v, min, max))
     }

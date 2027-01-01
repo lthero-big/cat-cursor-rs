@@ -42,7 +42,7 @@ pub fn needs_content_pack(settings: &cat_settings::Settings, builtins: &[Charact
     let Some(ch) = builtins.iter().find(|c| c.id == settings.selected) else {
         return true;
     };
-    let outfit = crate::studio::outfit(settings, ch);
+    let outfit = crate::studio::outfit_raw(settings, ch);
     let wardrobe = Wardrobe::builtin();
     cat_core::Slot::ALL.into_iter().any(|slot| {
         outfit.get(slot).is_some_and(|worn| wardrobe.get(&worn.item).is_none_or(|g| g.slot != slot))
@@ -105,7 +105,7 @@ impl Scene {
         };
         let mut body = Puppet::with_wardrobe(&character, wardrobe);
         if settings.outfits.contains_key(&character.id) {
-            body.wear(&crate::studio::outfit(settings, &character), wardrobe);
+            body.wear(&crate::studio::outfit_with(settings, &character, wardrobe), wardrobe);
         }
         body.set_coat(settings.coat_colors(&character.id));
         body.set_outline(settings.outline_width as f32, settings.outline_rgb());
@@ -131,7 +131,7 @@ impl Scene {
         settings: &cat_settings::Settings,
     ) {
         let next = catalog.selected(&settings.selected).clone();
-        let outfit = crate::studio::outfit(settings, &next);
+        let outfit = crate::studio::outfit_with(settings, &next, &catalog.wardrobe);
         self.character = next;
         self.catalog = Some(catalog);
         self.cat.anchor = self.character.anchor;
@@ -178,7 +178,7 @@ impl Scene {
     /// 当前角色外观发生变化时，经短暂淡出淡入再替换外形并保留姿势连续性，不跳回目标姿势。
     pub fn reload(&mut self, catalog: Arc<cat_update::content::Catalog>, settings: &cat_settings::Settings) {
         let next = catalog.selected(&settings.selected);
-        let next_outfit = crate::studio::outfit(settings, next);
+        let next_outfit = crate::studio::outfit_with(settings, next, &catalog.wardrobe);
         if !matches!(self.transition, Some(Transition { phase: FadePhase::Out { .. }, .. }))
             && next.look == self.character.look
         {
@@ -291,15 +291,15 @@ impl Scene {
         self.body.set_coat(settings.coat_colors(&self.character.id));
         self.body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         if clothes {
-            let outfit = crate::studio::outfit(settings, &self.character);
             let wardrobe = match &self.catalog {
                 Some(c) => &c.wardrobe,
                 None => Wardrobe::builtin(),
             };
+            let outfit = crate::studio::outfit_with(settings, &self.character, wardrobe);
             self.body.wear(&outfit, wardrobe);
         }
         if let Some(Transition {
-            phase: FadePhase::Out { character, outfit, coat, outline_width, outline_color, .. },
+            phase: FadePhase::Out { catalog, character, outfit, coat, outline_width, outline_color, .. },
             ..
         }) = &mut self.transition
         {
@@ -307,7 +307,7 @@ impl Scene {
             *outline_color = settings.outline_rgb();
             *coat = settings.coat_colors(&character.id).into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
             if clothes {
-                *outfit = crate::studio::outfit(settings, character);
+                *outfit = crate::studio::outfit_with(settings, character, &catalog.wardrobe);
             }
         }
     }
@@ -793,6 +793,92 @@ mod tests {
         assert_eq!(scene.character.id, "pack-cat");
         assert_eq!(scene.alpha, 255, "首帧直接显示正确外观，不经淡出淡入");
         assert!(scene.wear(&ext_outfit).is_empty());
+    }
+
+    #[test]
+    fn reloading_catalog_while_wearing_batch2_outfit_keeps_outfit_without_flicker() {
+        use cat_core::Drawing;
+        use cat_update::content::Catalog;
+        let builtins = cat_core::builtins();
+        let marmalade = builtins.iter().find(|c| c.id == "marmalade").unwrap();
+        let maid = cat_core::builtin_sets().iter().find(|s| s.id == "maid").unwrap();
+        assert_ne!(maid.outfit, marmalade.outfit, "应区别于角色默认搭配");
+
+        let mut settings = cat_settings::Settings::default();
+        settings.selected = marmalade.id.clone();
+        settings.outfits.insert(marmalade.id.clone(), maid.outfit.to_json());
+        // 仅穿内置第二批服装时，首帧不需要等待内容包
+        assert!(!needs_content_pack(&settings, &builtins));
+
+        let mut scene = Scene::new(marmalade, 1, &settings);
+        let skin_before = scene.skin_id;
+        let Drawing::Rig(before) = scene.draw() else { panic!() };
+        assert!(before.uniforms.coat[0].range[2] > 0.0 || before.uniforms.drapes[0].top[3] > 0.0);
+
+        // 安装含新角色与新服装（含第二批新形状）的内容包
+        let mut pack_cat = builtins[0].clone();
+        pack_cat.id = "pack-cat".into();
+        let mut pack_hood = Wardrobe::builtin().get("bear-hood").unwrap().clone();
+        pack_hood.id = "pack-hood".into();
+        let mut chars = builtins.clone();
+        chars.push(pack_cat);
+        let mut wardrobe = Wardrobe::builtin().clone();
+        wardrobe.overlay(pack_hood, true);
+        let catalog = Arc::new(Catalog { version: cat_update::Version(1, 0, 0), characters: chars, wardrobe });
+
+        scene.reload(catalog, &settings);
+        assert!(scene.transition.is_none(), "穿着第二批服装安装内容包不应触发淡出淡入闪烁");
+        assert_eq!(scene.alpha, 255, "透明度应保持满值不闪烁");
+        assert_eq!(scene.skin_id, skin_before, "不应重建皮肤");
+        let Drawing::Rig(after) = scene.draw() else { panic!() };
+        assert_eq!(after.prims, before.prims, "安装内容包后图元不应变回默认搭配");
+        assert_eq!(after.uniforms, before.uniforms, "安装内容包后扩展服装着色器参数应完全保留");
+    }
+
+    #[test]
+    fn removing_required_pack_garment_keeps_scene_and_studio_safe() {
+        use cat_core::{Slot, Worn};
+        use cat_update::content::Catalog;
+        let builtins = cat_core::builtins();
+        let ch = &builtins[0];
+
+        // v1 内容包含扩展连衣裙 pack-dress
+        let mut pack_dress = Wardrobe::builtin().get("maid-dress").unwrap().clone();
+        pack_dress.id = "pack-dress".into();
+        let mut w_v1 = Wardrobe::builtin().clone();
+        w_v1.overlay(pack_dress, true);
+        let v1 = Arc::new(Catalog {
+            version: cat_update::Version(1, 0, 0),
+            characters: builtins.clone(),
+            wardrobe: w_v1,
+        });
+
+        // 存档里穿着 pack-dress（body）+ 内置 maid-apron（back，requires body）
+        let mut o = Outfit::default();
+        o.wear_slot(Slot::Body, Some(Worn::new("pack-dress")), &v1.wardrobe);
+        o.wear_slot(Slot::Back, Some(Worn::new("maid-apron")), &v1.wardrobe);
+        let mut settings = cat_settings::Settings::default();
+        settings.selected = ch.id.clone();
+        settings.outfits.insert(ch.id.clone(), o.to_json());
+
+        assert!(needs_content_pack(&settings, &builtins), "依赖扩展服装时启动前应等待内容包");
+        let resolved_v1 = crate::studio::outfit_with(&settings, ch, &v1.wardrobe);
+        assert_eq!(resolved_v1.get(Slot::Body).map(|w| w.item.as_str()), Some("pack-dress"));
+        assert_eq!(resolved_v1.get(Slot::Back).map(|w| w.item.as_str()), Some("maid-apron"));
+
+        let mut scene = Scene::with_catalog(ch, Some(v1), 1, &settings);
+        let _ = scene.draw();
+
+        // v2 内容包去掉 pack-dress：reload、draw、outfit_with 都不能崩溃，且悬空围裙被清理
+        let v2 = Arc::new(Catalog {
+            version: cat_update::Version(2, 0, 0),
+            characters: builtins.clone(),
+            wardrobe: Wardrobe::builtin().clone(),
+        });
+        scene.reload(v2.clone(), &settings);
+        let _ = scene.draw();
+        let resolved_v2 = crate::studio::outfit_with(&settings, ch, &v2.wardrobe);
+        assert!(resolved_v2.get(Slot::Back).is_none(), "被依赖的扩展衣服移除后，依赖它的围裙应被清理");
     }
 
     #[test]

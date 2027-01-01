@@ -40,7 +40,51 @@ pub fn bar(p: &mut Canvas, y: i32, h: i32, scroll: i32, max: i32) {
         p.rect(943, y + (h - len) * scroll / max, 4, len, 2, 0xb7a69a)
     }
 }
+/// 套装标签的序号（紧跟在全部部位之后）。
+pub const SETS_TAB: usize = Slot::ALL.len();
+
+const HEAD_GROUPS: [&str; 4] = ["全部", "帽饰", "头套", "主题"];
+
+fn head_group_of(g: &Garment) -> usize {
+    match g.group {
+        cat_core::HeadGroup::Hat => 1,
+        cat_core::HeadGroup::Hood => 2,
+        cat_core::HeadGroup::Theme => 3,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preset_card(
+    p: &mut Canvas,
+    c: &Character,
+    w: &Wardrobe,
+    o: &Outfit,
+    coat: &[(&str, [f32; 3])],
+    x: i32,
+    y: i32,
+    name: &str,
+    look: &Outfit,
+    load: Action,
+    delete: Option<Action>,
+) {
+    let picked = look == o;
+    p.panel(x, y, 190, 94, picked);
+    p.hit(x, y, 190, 94, load);
+    p.icon(c, look, w, coat, x + 43, y + 47, 70, 68);
+    p.label(x + 126, y + 47, 92, name, 16, INK);
+    if picked {
+        p.check(x + 174, y + 16)
+    }
+    if let Some(del) = delete {
+        let (a, b) = (x + 174, y + 78);
+        p.line(&[(a - 4, b - 4), (a + 4, b + 4)], MUTED);
+        p.line(&[(a - 4, b + 4), (a + 4, b - 4)], MUTED);
+        p.hit(a - 15, b - 15, 30, 30, del)
+    }
+}
+
 /// 画出整页，返回最多能滚动多远。
+#[allow(clippy::too_many_arguments)]
 pub fn paint(
     p: &mut Canvas,
     c: &Character,
@@ -48,35 +92,73 @@ pub fn paint(
     s: &Settings,
     o: &Outfit,
     tab: usize,
+    head_group: usize,
     scroll: &mut i32,
 ) -> i32 {
-    let slot = Slot::ALL[tab];
-    let items: Vec<_> = w.items().iter().enumerate().filter(|(_, g)| g.slot == slot).collect();
-    let on = worn(w, o, slot);
-    let presets: Vec<_> = s.presets.iter().enumerate().filter_map(|(i, v)| Some((i, preset(v)?))).collect();
-
+    let coat = s.coat_colors(&c.id);
+    let sets = cat_core::builtin_sets();
+    let presets: Vec<_> = s.presets.iter().enumerate().filter_map(|(i, v)| Some((i, preset_with(v, w)?))).collect();
     let rows = |n: usize, per: usize| n.div_ceil(per) as i32;
-    let cards = 142 + 52 * rows(Slot::ALL.len(), 6) + 8;
+    let tab_count = Slot::ALL.len() + 1;
+    let content_y = 142 + 52 * rows(tab_count, 4) + 10;
+
+    if tab == SETS_TAB {
+        let sets_grid = content_y + 30;
+        let saved = sets_grid + 106 * rows(sets.len(), 3) + 24;
+        let max = (saved + 32 + 106 * rows(presets.len().max(1), 3) + 12 - 640).max(0);
+        *scroll = (*scroll).clamp(0, max);
+        let [tabs, sets_title, sets_grid, saved] = [142, content_y, sets_grid, saved].map(|y| y - *scroll);
+
+        draw_tabs(p, c, w, o, &coat, tab, tabs);
+        p.text(344, sets_title + 8, "主题套装", 18, INK, true);
+        p.text(430, sets_title + 9, "点击一键穿齐，穿后可自由改色或单件替换", 13, MUTED, false);
+        for (j, set) in sets.iter().enumerate() {
+            let (x, y) = (344 + j as i32 % 3 * 201, sets_grid + j as i32 / 3 * 106);
+            preset_card(p, c, w, o, &coat, x, y, set.name, &set.outfit, LoadSet(j), None);
+        }
+        draw_saved(p, c, w, o, &coat, &presets, saved);
+        return max;
+    }
+
+    let slot = Slot::ALL[tab];
+    let all_in_slot: Vec<_> = w.items().iter().enumerate().filter(|(_, g)| g.slot == slot).collect();
+    let filter_bar = slot == Slot::Head;
+    let items: Vec<_> = if filter_bar && head_group > 0 {
+        all_in_slot.iter().copied().filter(|(_, g)| head_group_of(g) == head_group).collect()
+    } else {
+        all_in_slot.clone()
+    };
+    let on = worn(w, o, slot);
+
+    let cards = content_y + if filter_bar { 42 } else { 0 };
     let colors = cards + 148 * rows(items.len() + 1, 5);
     let saved = colors + on.as_ref().map_or(30, |(_, v)| 36 * v.len() as i32 + 67);
     let max = (saved + 32 + 106 * rows(presets.len().max(1), 3) + 12 - 640).max(0);
     *scroll = (*scroll).clamp(0, max);
-    let [tabs, cards, colors, saved] = [142, cards, colors, saved].map(|y| y - *scroll);
+    let [tabs, filters, cards, colors, saved] = [142, content_y, cards, colors, saved].map(|y| y - *scroll);
 
-    for (i, slot) in Slot::ALL.into_iter().enumerate() {
-        let (x, y) = (344 + i as i32 % 6 * 100, tabs + i as i32 / 6 * 52);
-        if i == tab {
-            p.rect(x, y, 92, 48, 13, PALE)
+    draw_tabs(p, c, w, o, &coat, tab, tabs);
+
+    if filter_bar {
+        for (gi, title) in HEAD_GROUPS.iter().enumerate() {
+            let count = if gi == 0 {
+                all_in_slot.len()
+            } else {
+                all_in_slot.iter().filter(|(_, g)| head_group_of(g) == gi).count()
+            };
+            let x = 344 + gi as i32 * 116;
+            let active = gi == head_group;
+            p.panel(x, filters, 108, 32, active);
+            p.text(
+                -x - 54,
+                filters + 16,
+                &format!("{title} {count}"),
+                13,
+                if active { RED } else { MUTED },
+                active,
+            );
+            p.hit(x, filters, 108, 32, HeadGroup(gi));
         }
-        match worn(w, o, slot) {
-            Some((g, v)) => p.garment(g, w, &v, x + 6, y + 5, true),
-            None => {
-                p.rect(x + 6, y + 5, TAB, TAB, 12, TILE);
-                p.none(x + 25, y + 24, 8)
-            }
-        }
-        p.text(x + 50, y + 24, slot_name(slot), 14, if i == tab { RED } else { MUTED }, true);
-        p.hit(x, y, 92, 48, Tab(i))
     }
 
     for j in 0..=items.len() {
@@ -132,28 +214,62 @@ pub fn paint(
         }
     }
 
+    draw_saved(p, c, w, o, &coat, &presets, saved);
+    max
+}
+
+fn draw_tabs(p: &mut Canvas, c: &Character, w: &Wardrobe, o: &Outfit, coat: &[(&str, [f32; 3])], tab: usize, tabs: i32) {
+    for (i, slot) in Slot::ALL.into_iter().enumerate() {
+        let (x, y) = (344 + i as i32 % 4 * 150, tabs + i as i32 / 4 * 52);
+        if i == tab {
+            p.rect(x, y, 142, 48, 13, PALE)
+        }
+        match worn(w, o, slot) {
+            Some((g, v)) => p.garment(g, w, &v, x + 6, y + 5, true),
+            None => {
+                p.rect(x + 6, y + 5, TAB, TAB, 12, TILE);
+                p.none(x + 25, y + 24, 8)
+            }
+        }
+        p.text(x + 52, y + 24, slot_name(slot), 14, if i == tab { RED } else { MUTED }, true);
+        let count = w.in_slot(slot).count();
+        p.text(-x - 122, y + 24, &count.to_string(), 12, if i == tab { RED } else { 0xa5968a }, false);
+        p.hit(x, y, 142, 48, Tab(i))
+    }
+    let i = SETS_TAB;
+    let (x, y) = (344 + i as i32 % 4 * 150, tabs + i as i32 / 4 * 52);
+    if i == tab {
+        p.rect(x, y, 142, 48, 13, PALE)
+    }
+    p.rect(x + 6, y + 5, TAB, TAB, 12, TILE);
+    let sets = cat_core::builtin_sets();
+    let preview = sets.iter().find(|s| &s.outfit == o).or_else(|| sets.first());
+    if let Some(set) = preview {
+        p.icon(c, &set.outfit, w, coat, x + 25, y + 24, 34, 34);
+    }
+    p.text(x + 52, y + 24, "套装", 14, if i == tab { RED } else { MUTED }, true);
+    p.text(-x - 122, y + 24, &sets.len().to_string(), 12, if i == tab { RED } else { 0xa5968a }, false);
+    p.hit(x, y, 142, 48, Tab(i))
+}
+
+fn draw_saved(
+    p: &mut Canvas,
+    c: &Character,
+    w: &Wardrobe,
+    o: &Outfit,
+    coat: &[(&str, [f32; 3])],
+    presets: &[(usize, (String, Outfit))],
+    saved: i32,
+) {
     p.text(344, saved, "已保存的搭配", 18, INK, true);
     p.button(806, saved - 17, 130, "＋ 保存当前搭配", Save, false);
     if presets.is_empty() {
         p.text(346, saved + 66, "保存一套搭配后，可以在这里一键换上。", 15, MUTED, false)
     }
-    let coat = s.coat_colors(&c.id);
     for (j, (i, (name, look))) in presets.iter().enumerate() {
         let (x, y) = (344 + j as i32 % 3 * 201, saved + 33 + j as i32 / 3 * 106);
-        let picked = look == o;
-        p.panel(x, y, 190, 94, picked);
-        p.hit(x, y, 190, 94, Load(*i));
-        p.icon(c, look, w, &coat, x + 43, y + 47, 70, 68);
-        p.label(x + 126, y + 47, 92, name, 16, INK);
-        if picked {
-            p.check(x + 174, y + 16)
-        }
-        let (a, b) = (x + 174, y + 78);
-        p.line(&[(a - 4, b - 4), (a + 4, b + 4)], MUTED);
-        p.line(&[(a - 4, b + 4), (a + 4, b - 4)], MUTED);
-        p.hit(a - 15, b - 15, 30, 30, Delete(*i))
+        preset_card(p, c, w, o, coat, x, y, name, look, Load(*i), Some(Delete(*i)));
     }
-    max
 }
 pub(super) fn swatch(p: &mut Canvas, x: i32, y: i32, color: u32, on: bool) {
     if on {
@@ -238,7 +354,7 @@ pub fn popup(
             }
         }
         Delete(i) => {
-            if let Some((name, look)) = s.presets.get(i).and_then(preset) {
+            if let Some((name, look)) = s.presets.get(i).and_then(|v| preset_with(v, w)) {
                 dialog(p, c, w, &look, &coat, &format!("删除“{name}”？"), ConfirmDelete(i), "删除")
             }
         }

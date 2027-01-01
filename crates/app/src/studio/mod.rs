@@ -63,11 +63,22 @@ pub fn name(c: &Character) -> &str {
 fn selected(s: &Settings, all: &[Character]) -> usize {
     all.iter().position(|c| c.id == s.selected).unwrap_or(0)
 }
-pub fn outfit(s: &Settings, c: &Character) -> Outfit {
+/// 读取存档里的原始搭配（不做内置衣橱裁剪，用于判断是否依赖内容包服装）。
+pub fn outfit_raw(s: &Settings, c: &Character) -> Outfit {
     s.outfits
         .get(&c.id)
         .and_then(|v| Outfit::parse("outfit", v.to_string().as_bytes()).ok())
         .unwrap_or_else(|| c.outfit.clone())
+}
+/// 按当前有效衣橱读取搭配并清理不满足 `requires` 的服装。
+pub fn outfit_with(s: &Settings, c: &Character, w: &Wardrobe) -> Outfit {
+    let mut o = outfit_raw(s, c);
+    o.sanitize(w);
+    o
+}
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn outfit(s: &Settings, c: &Character) -> Outfit {
+    outfit_with(s, c, Wardrobe::builtin())
 }
 /// 搭配的名称，最多八个字，空位为 `\0`。
 pub type Label = [char; 8];
@@ -76,15 +87,21 @@ fn label(s: &str) -> Label {
     v.iter_mut().zip(s.trim().chars()).for_each(|(to, c)| *to = c);
     v
 }
-/// 保存的搭配：在搭配的内容之外多一个 `name`。
-fn preset(v: &serde_json::Value) -> Option<(String, Outfit)> {
+/// 保存的搭配：在搭配的内容之外多一个 `name`，按当前衣橱清理失效依赖。
+fn preset_with(v: &serde_json::Value, w: &Wardrobe) -> Option<(String, Outfit)> {
     let mut v = v.as_object()?.clone();
     let name = v.remove("name").and_then(|n| n.as_str().map(str::to_owned)).unwrap_or_else(|| "搭配".into());
-    Some((name, Outfit::parse("preset", serde_json::Value::Object(v).to_string().as_bytes()).ok()?))
+    let mut o = Outfit::parse("preset", serde_json::Value::Object(v).to_string().as_bytes()).ok()?;
+    o.sanitize(w);
+    Some((name, o))
+}
+#[cfg(test)]
+fn preset(v: &serde_json::Value) -> Option<(String, Outfit)> {
+    preset_with(v, Wardrobe::builtin())
 }
 /// 还没用过的默认名称。
 fn unused(s: &Settings) -> String {
-    let taken: Vec<_> = s.presets.iter().filter_map(preset).map(|v| v.0).collect();
+    let taken: Vec<_> = s.presets.iter().filter_map(|v| preset_with(v, Wardrobe::builtin())).map(|v| v.0).collect();
     (1..).map(|n| format!("搭配 {n}")).find(|n| !taken.contains(n)).unwrap()
 }
 
@@ -153,8 +170,10 @@ pub enum Action {
     InstallUpdate,
     ToyPick(usize),
     TrackPick(cat_settings::Track),
-    /// 换装页切换部位。
+    /// 换装页切换部位（0..7 为部位，7 为套装）。
     Tab(usize),
+    /// 头饰分组筛选（0 全部、1 帽饰、2 头套、3 主题）。
+    HeadGroup(usize),
     Wear(Slot, Option<usize>),
     Palette(Slot, usize),
     Color(Slot, usize, u32),
@@ -170,6 +189,8 @@ pub enum Action {
     Save,
     ConfirmSave(Label),
     Load(usize),
+    /// 一键穿齐内置套装。
+    LoadSet(usize),
     Delete(usize),
     ConfirmDelete(usize),
     Cancel,
@@ -251,7 +272,7 @@ pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value:
         }
         ConfirmSave(label) => {
             let name: String = label.iter().take_while(|c| **c != '\0').collect();
-            let mut v = outfit(s, c).to_json();
+            let mut v = outfit_with(s, c, w).to_json();
             v["name"] = if name.is_empty() { unused(s) } else { name }.into();
             s.presets.push(v)
         }
@@ -259,12 +280,17 @@ pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value:
             s.presets.remove(i);
         }
         Load(i) if i < s.presets.len() => {
-            if let Some((_, o)) = preset(&s.presets[i]) {
+            if let Some((_, o)) = preset_with(&s.presets[i], w) {
                 s.outfits.insert(c.id.clone(), o.to_json());
             }
         }
+        LoadSet(i) => {
+            if let Some(set) = cat_core::builtin_sets().get(i) {
+                s.outfits.insert(c.id.clone(), set.outfit.to_json());
+            }
+        }
         Wear(..) | Color(..) | Random | Clear => {
-            let mut o = outfit(s, c);
+            let mut o = outfit_with(s, c, w);
             match a {
                 Wear(slot, i) => {
                     let worn = i
@@ -272,7 +298,7 @@ pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value:
                         .filter(|g| g.slot == slot)
                         .map(|g| Worn::new(&g.id));
                     if i.is_none() || worn.is_some() {
-                        o.set(slot, worn);
+                        o.wear_slot(slot, worn, w);
                     }
                 }
                 Color(slot, k, rgb) => {
@@ -318,8 +344,10 @@ pub struct Studio {
     wardrobe: Wardrobe,
     page: usize,
     scroll: i32,
-    /// 换装页正在看的部位，`Slot::ALL` 里的序号。
+    /// 换装页正在看的标签，`0..Slot::ALL.len()` 为部位，`Slot::ALL.len()` 为套装。
     slot: usize,
+    /// 头饰分组筛选（0 全部、1 帽饰、2 头套、3 主题）。
+    head_group: usize,
     /// 角色页正在编辑的毛色部位序号。
     coat_slot: usize,
     /// 动作页当前鼠标悬停或选中的闲置小动作（平时静止，悬停或选中时才播放）。
@@ -363,6 +391,7 @@ impl Studio {
             page: PAGE_CHARACTERS,
             scroll: 0,
             slot: 0,
+            head_group: 0,
             coat_slot: 0,
             hovered_move: None,
             hover_suppressed: None,
@@ -413,7 +442,7 @@ impl Studio {
         self.wardrobe = catalog.wardrobe.clone();
         self.canvas.clear_catalog_cache();
         if let Some(Palette(slot, k)) = self.popup {
-            let o = outfit(&self.settings, &self.all[selected(&self.settings, &self.all)]);
+            let o = outfit_with(&self.settings, &self.all[selected(&self.settings, &self.all)], &self.wardrobe);
             if wardrobe::worn(&self.wardrobe, &o, slot).and_then(|w| w.1.get(k).copied()).is_none() {
                 self.popup = None;
                 self.color_edit = None;
@@ -620,6 +649,12 @@ impl Studio {
                 }
                 Tab(i) => {
                     self.slot = i;
+                    self.head_group = 0;
+                    self.scroll = 0;
+                    return None;
+                }
+                HeadGroup(g) => {
+                    self.head_group = g;
                     self.scroll = 0;
                     self.color_edit = None;
                     return committed;
@@ -643,7 +678,7 @@ impl Studio {
                 Palette(slot, k) => {
                     // 点在取色框自己的空白处时保持原样
                     if open != Some(a) {
-                        let o = outfit(&self.settings, &self.all[selected(&self.settings, &self.all)]);
+                        let o = outfit_with(&self.settings, &self.all[selected(&self.settings, &self.all)], &self.wardrobe);
                         let now = wardrobe::worn(&self.wardrobe, &o, slot).and_then(|w| w.1.get(k).copied());
                         let color = now?;
                         self.hsv = wardrobe::to_hsv(color);
@@ -1092,6 +1127,11 @@ impl Studio {
     // 按实际输出帧计数，首帧耗时和最小化期间的等待都不计入。
     const REPLAY_DELAY: u8 = 1 + 8;
     pub fn window_patches(&mut self, time: f32) -> Patches<'_> {
+        if self.canvas.gpu().renderer().poll_extras_ready() {
+            self.canvas.clear_icons();
+            self.dirty = true;
+            self.full = true;
+        }
         if self.replay_in > 0 {
             self.replay_in -= 1;
             if self.replay_in == 0 {
@@ -1115,7 +1155,7 @@ impl Studio {
             }
         }
         let i = selected(&self.settings, &self.all);
-        let o = outfit(&self.settings, &self.all[i]);
+        let o = outfit_with(&self.settings, &self.all[i], &self.wardrobe);
         if self.dirty {
             self.paint(i, &o);
             self.dirty = false;
@@ -1299,7 +1339,7 @@ mod tests {
         Some(Wardrobe::builtin().items().iter().position(|g| g.id == id).unwrap())
     }
     fn current(ui: &Studio) -> Outfit {
-        outfit(&ui.settings, &ui.all[selected(&ui.settings, &ui.all)])
+        outfit_with(&ui.settings, &ui.all[selected(&ui.settings, &ui.all)], &ui.wardrobe)
     }
     fn sample_picture_character() -> Character {
         let mut png = Vec::new();
@@ -1386,6 +1426,52 @@ mod tests {
         // 脱下全部后再穿回来，然后删除
         press(&mut ui, Clear);
         assert!(current(&ui).is_empty());
+        // 头饰分组筛选：切到头套只显示 5 款头套，切回全部恢复显示
+        press(&mut ui, Tab(0));
+        press(&mut ui, HeadGroup(2));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Wear(Slot::Head, garment("shark-hood"))));
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Wear(Slot::Head, garment("beanie"))));
+        press(&mut ui, HeadGroup(0));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Wear(Slot::Head, garment("beanie"))));
+        // 套装标签：一键穿齐女仆套装，随后可单独改裙子与围裙颜色
+        press(&mut ui, Tab(wardrobe::SETS_TAB));
+        press(&mut ui, LoadSet(0));
+        assert_eq!(current(&ui).get(Slot::Head).unwrap().item, "maid-headband");
+        assert_eq!(current(&ui).get(Slot::Neck).unwrap().item, "maid-collar");
+        assert_eq!(current(&ui).get(Slot::Body).unwrap().item, "maid-dress");
+        assert_eq!(current(&ui).get(Slot::Back).unwrap().item, "maid-apron");
+        assert_eq!(current(&ui).get(Slot::Feet).unwrap().item, "maid-shoes");
+        press(&mut ui, Tab(4));
+        press(&mut ui, Color(Slot::Body, 0, 0xee5e90));
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Body).unwrap().1[0], 0xee5e90);
+        // 围裙只能套在衣服外面：裸身点围裙自动配女仆连衣裙、换衣服保留围裙、脱衣服连带脱围裙、围裙独立改色
+        press(&mut ui, Clear);
+        press(&mut ui, Tab(5));
+        press(&mut ui, Wear(Slot::Back, garment("maid-apron")));
+        assert_eq!(current(&ui).get(Slot::Body).unwrap().item, "maid-dress");
+        assert_eq!(current(&ui).get(Slot::Back).unwrap().item, "maid-apron");
+        press(&mut ui, Color(Slot::Back, 0, 0x8a5cc2));
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Back).unwrap().1[0], 0x8a5cc2);
+        press(&mut ui, Tab(4));
+        press(&mut ui, Wear(Slot::Body, garment("sweater")));
+        assert_eq!(current(&ui).get(Slot::Body).unwrap().item, "sweater");
+        assert_eq!(current(&ui).get(Slot::Back).unwrap().item, "maid-apron");
+        press(&mut ui, Wear(Slot::Body, None));
+        assert_eq!(current(&ui).get(Slot::Body), None);
+        assert_eq!(current(&ui).get(Slot::Back), None);
+        // 旧配置与已保存搭配里若存在单穿围裙，读取时自动清理，不出现单穿围裙
+        let solo_json = serde_json::json!({ "schema_version": 1, "back": { "item": "maid-apron" } });
+        let mut legacy = Settings::default();
+        legacy.outfits.insert("marmalade".into(), solo_json.clone());
+        let mut legacy_preset = solo_json.clone();
+        legacy_preset["name"] = "旧围裙".into();
+        legacy.presets.push(legacy_preset);
+        let cat = &ui.all[0];
+        assert!(outfit(&legacy, cat).is_empty(), "旧配置里的单穿围裙应被清理");
+        assert!(preset(&legacy.presets[0]).unwrap().1.is_empty(), "旧保存搭配里的单穿围裙应被清理");
+        let sc = crate::scene::Scene::new(cat, 1, &legacy);
+        let _ = sc;
+        press(&mut ui, Tab(0));
         press(&mut ui, Load(0));
         assert_eq!(current(&ui).get(Slot::Eyes).unwrap().item, "round-glasses");
         press(&mut ui, Delete(0));
@@ -1562,11 +1648,20 @@ mod tests {
         assert_eq!(ui.settings.coat_hex("marmalade", "fur"), Some(0x8f99a6));
 
         press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, Tab(wardrobe::SETS_TAB));
+        let sets_custom = ui.frame(0.6).2.data().to_vec();
         press(&mut ui, Random);
         assert_eq!(ui.settings.coat_hex("shiba", "fur"), Some(0x16171c), "随机换装不能改毛色");
 
-        // 5. 恢复默认只恢复当前角色，回到默认后与原始预览逐像素一致
+        // 5. 恢复默认只恢复当前角色，回到默认后与原始预览逐像素一致；且换装页套装缩略图随毛色更新
         press(&mut ui, Page(PAGE_CHARACTERS));
+        press(&mut ui, CoatReset);
+        press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, Tab(wardrobe::SETS_TAB));
+        let sets_default = ui.frame(0.6).2.data().to_vec();
+        assert_ne!(sets_custom, sets_default, "换装页套装缩略图应显示改过的毛色");
+        press(&mut ui, Page(PAGE_CHARACTERS));
+        press(&mut ui, CoatColor(0, 0x16171c));
         ui.wheel(-10);
         ui.frame(0.6);
         press(&mut ui, Pick(marmalade_idx));
@@ -2207,11 +2302,21 @@ mod tests {
                 format!("preview {time:.2?}, page {:.2?}", before.elapsed()),
             )
             .unwrap();
+            ui.wheel(-100);
+            ui.frame(0.6);
             for (i, slot) in Slot::ALL.into_iter().enumerate() {
                 press(&mut ui, Tab(i));
                 shot(&mut ui, &format!("03-{}", slot.key()));
             }
             press(&mut ui, Tab(0));
+            press(&mut ui, HeadGroup(2));
+            shot(&mut ui, "03-head-hoods");
+            press(&mut ui, HeadGroup(0));
+            press(&mut ui, Tab(wardrobe::SETS_TAB));
+            shot(&mut ui, "03-sets");
+            press(&mut ui, Tab(0));
+            ui.wheel(14);
+            ui.frame(0.6);
             press(&mut ui, Color(Slot::Head, 0, 0xfbfaf5));
             shot(&mut ui, "04-recolored");
             press(&mut ui, Palette(Slot::Head, 1));
@@ -2336,6 +2441,12 @@ mod tests {
         for (slot, id) in [(Slot::Head, "top-hat"), (Slot::Back, "cape"), (Slot::Feet, "rain-boots")] {
             dressed.set(slot, Some(Worn::new(id)));
         }
+        let mut wizard_hat = Outfit::default();
+        wizard_hat.set(Slot::Head, Some(Worn::new("wizard-hat")));
+        let mut bunny_hood = Outfit::default();
+        bunny_hood.set(Slot::Head, Some(Worn::new("bunny-hood")));
+        let mut grand_cloak = Outfit::default();
+        grand_cloak.set(Slot::Back, Some(Worn::new("grand-cloak")));
         let [cl, cu, cw, ch] = paint::MOVE_CROP;
         let (x_min, x_max) = (cl as u32, (cl + cw) as u32);
         let (y_min, y_max) = (cu as u32, (cu + ch) as u32);
@@ -2344,7 +2455,13 @@ mod tests {
             .iter()
             .filter(|c| matches!(c.id.as_str(), "marmalade" | "bunny" | "bear" | "golden" | "samoyed" | "husky" | "corgi"))
         {
-            for o in [Outfit::default(), dressed.clone()] {
+            for o in [
+                Outfit::default(),
+                dressed.clone(),
+                wizard_hat.clone(),
+                bunny_hood.clone(),
+                grand_cloak.clone(),
+            ] {
                 for spec in cat_core::IdleMove::SPECS {
                     for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
                         let t = if frac == 1.0 { spec.preview_at } else { spec.duration * frac };
@@ -2364,5 +2481,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn content_pack_wardrobe_supports_head_filter_requires_and_removal() {
+        use cat_update::content::Catalog;
+        let gpu = cat_render::Offscreen::new().expect("无可用显卡或软件渲染");
+        let mut ui = Studio::new(Settings::default(), 1., gpu).unwrap();
+        let builtins = cat_core::builtins();
+        let mut pack_hat = Wardrobe::builtin().get("santa-hat").unwrap().clone();
+        pack_hat.id = "pack-hat".into();
+        let mut pack_dress = Wardrobe::builtin().get("maid-dress").unwrap().clone();
+        pack_dress.id = "pack-dress".into();
+        let mut pack_apron = Wardrobe::builtin().get("maid-apron").unwrap().clone();
+        pack_apron.id = "pack-apron".into();
+        pack_apron.requires = Some(cat_core::Requires { slot: Slot::Body, default: Some("pack-dress".into()) });
+        let mut w_v1 = Wardrobe::builtin().clone();
+        w_v1.overlay(pack_hat, true);
+        w_v1.overlay(pack_dress, true);
+        w_v1.overlay(pack_apron, true);
+        let v1 = Catalog { version: cat_update::Version(1, 0, 0), characters: builtins.clone(), wardrobe: w_v1 };
+        ui.set_catalog(&v1);
+        ui.frame(0.6);
+
+        // 切到换装页，用桌面端到端测试同样的坐标点「帽饰」分组 (514, 272) 再点 pack-hat (761, 514)
+        press(&mut ui, Page(PAGE_WARDROBE));
+        ui.input(514, 272, true);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.head_group, 1);
+        ui.input(761, 514, true);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(current(&ui).get(Slot::Head).map(|w| w.item.as_str()), Some("pack-hat"));
+
+        // 裸身点内容包里的 pack-apron，自动穿齐 pack-dress
+        press(&mut ui, Clear);
+        let apron_idx = ui.wardrobe.items().iter().position(|g| g.id == "pack-apron").unwrap();
+        press(&mut ui, Tab(5));
+        press(&mut ui, Wear(Slot::Back, Some(apron_idx)));
+        assert_eq!(current(&ui).get(Slot::Body).map(|w| w.item.as_str()), Some("pack-dress"));
+        assert_eq!(current(&ui).get(Slot::Back).map(|w| w.item.as_str()), Some("pack-apron"));
+
+        // 情况 A：内容包移除被依赖的 pack-dress，保留 pack-apron（改为默认依赖内置连衣裙）-> 悬空 pack-apron 被清理，渲染不崩溃
+        let mut pack_apron_v2 = Wardrobe::builtin().get("maid-apron").unwrap().clone();
+        pack_apron_v2.id = "pack-apron".into();
+        let mut w_v2 = Wardrobe::builtin().clone();
+        w_v2.overlay(pack_apron_v2, true);
+        let v2 = Catalog { version: cat_update::Version(2, 0, 0), characters: builtins.clone(), wardrobe: w_v2 };
+        ui.set_catalog(&v2);
+        ui.frame(0.6);
+        assert!(current(&ui).get(Slot::Back).is_none(), "被依赖的 pack-dress 移除后，悬空的 pack-apron 应被清理");
+
+        // 情况 B：内容包同时移除 pack-dress 和 pack-apron -> 存档不崩溃，界面视为未穿戴
+        let v3 = Catalog {
+            version: cat_update::Version(3, 0, 0),
+            characters: builtins,
+            wardrobe: Wardrobe::builtin().clone(),
+        };
+        ui.set_catalog(&v3);
+        ui.frame(0.6);
+        assert!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Back).is_none());
     }
 }

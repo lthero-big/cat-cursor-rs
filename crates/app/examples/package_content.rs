@@ -20,6 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let g = catalog.wardrobe.in_slot(slot).max_by_key(|g| g.shapes.iter().map(|s| s.cost()).sum::<usize>());
         heavy.set(slot, g.map(|g| Worn::new(&g.id)));
     }
+    heavy.sanitize(&catalog.wardrobe);
     let view = cat_render::View { scale: 1., origin: [0.; 2], height: 220 };
     let size = wgpu::Extent3d { width: 240, height: 220, depth_or_array_layers: 1 };
     let mut areas = Vec::new();
@@ -45,6 +46,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err(format!("{} 超预算，骨头 {}，面积 {area}", c.id, r.prims.len()).into());
                 }
                 areas.push(area);
+            }
+        }
+    }
+    // 校验所有使用扩展形状（hood/coat/drape）或 requires 的服装均可正常穿戴且不超单帧预算
+    if let Some(sample) = catalog.characters.iter().find(|c| !matches!(c.look, Look::Picture(_))) {
+        let state = State::still(Act::Idle, 0.6, -0.8, 1.6);
+        for g in catalog.wardrobe.items().iter().filter(|g| g.uses_extras() || g.requires.is_some()) {
+            let mut o = Outfit::default();
+            if let Some(req) = &g.requires {
+                if req.default.is_none() {
+                    if let Some(dep) = catalog.wardrobe.in_slot(req.slot).next() {
+                        o.set(req.slot, Some(Worn::new(&dep.id)));
+                    }
+                }
+            }
+            o.wear_slot(g.slot, Some(Worn::new(&g.id)), &catalog.wardrobe);
+            let mut p = Puppet::new(sample);
+            let problems = p.wear(&o, &catalog.wardrobe);
+            if !problems.is_empty() {
+                return Err(format!("服装 {} 穿戴失败：{problems:?}", g.id).into());
+            }
+            p.snap(&state);
+            let Drawing::Rig(r) = p.draw(&state) else { unreachable!() };
+            let [_, _, w, h] = cat_render::bounds(&r, view, size);
+            let area = f64::from(w * h) / (240. * 220.);
+            if r.prims.len() > 128 || area > 0.52 {
+                return Err(format!("服装 {} 超预算，骨头 {}，面积 {area}", g.id, r.prims.len()).into());
             }
         }
     }

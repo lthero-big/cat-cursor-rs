@@ -84,6 +84,15 @@ pub(super) fn decode_with_base(
         }
         if path.starts_with("outfits/") {
             let g = Garment::parse(path, bytes).map_err(invalid)?;
+            let drapes = g.shapes.iter().filter(|s| matches!(s, cat_core::Shape::Drape { .. })).count();
+            let coats = g.shapes.iter().filter(|s| matches!(s, cat_core::Shape::Coat { .. })).count();
+            let hoods = g.shapes.iter().filter(|s| matches!(s, cat_core::Shape::Hood { .. })).count();
+            if drapes > 1 || coats > 1 || hoods > 1 {
+                return Err(invalid(format!(
+                    "{} 含 drape={drapes}/coat={coats}/hood={hoods}，单件同类扩展形状上限为 1",
+                    g.id
+                )));
+            }
             let slot_limit = base_wardrobe.max_slot_cost(g.slot);
             if g.cost() > slot_limit {
                 return Err(invalid(format!(
@@ -130,6 +139,20 @@ pub(super) fn decode_with_base(
     }
     if entries.len() != ids.len() + images.len() {
         return Err(invalid("存在未引用图片"));
+    }
+    for g in wardrobe.items() {
+        if let Some(req) = &g.requires {
+            if let Some(def_id) = req.default.as_deref() {
+                if !wardrobe.get(def_id).is_some_and(|target| target.slot == req.slot) {
+                    return Err(invalid(format!(
+                        "{} 的 requires.default \"{}\" 不存在或不属于 {} 部位",
+                        g.id,
+                        def_id,
+                        req.slot.key()
+                    )));
+                }
+            }
+        }
     }
     for c in &characters {
         let total = c.max_prims(&wardrobe);

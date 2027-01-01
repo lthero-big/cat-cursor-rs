@@ -56,15 +56,48 @@ impl Slot {
     }
 }
 
+/// 头饰在换装页中的分组，直接由服装数据声明以便新增服装自动归类。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeadGroup {
+    /// 日常帽饰、发箍、头巾。
+    #[default]
+    Hat,
+    /// 动物头套。
+    Hood,
+    /// 主题套装帽盔。
+    Theme,
+}
+
+/// 穿这件服装前必须先穿的部位，以及未穿该部位时自动补上的默认服装。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requires {
+    pub slot: Slot,
+    pub default: Option<String>,
+}
+
 /// 一件服装，来自一个数据文件。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Garment {
     pub id: String,
     pub name: String,
     pub slot: Slot,
+    /// 头饰分组（仅 `Slot::Head` 使用，缺省为 `HeadGroup::Hat`）。
+    pub group: HeadGroup,
+    /// 是否盖住角色原有的耳朵和头顶蓬毛（动物头套、头巾、头盔等）。
+    pub hides_ears: bool,
+    /// 必须搭配穿着的前置部位规则（如围裙必须套在 `body` 衣服外面）。
+    pub requires: Option<Requires>,
     /// 默认颜色：主色，以及可能有的辅色。
     pub colors: Vec<Rgb>,
     pub shapes: Vec<Shape>,
+}
+
+/// 一套内置主题搭配，供一键穿齐，与用户“已保存的搭配”共用同一套 `Outfit` 结构。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutfitSet {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub outfit: Outfit,
 }
 
 /// 圆环朝哪边。
@@ -87,6 +120,24 @@ pub enum Limb {
     Shin,
 }
 
+/// 连续躯干染色的样式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoatMode {
+    /// 连续上衣：躯干、肩与臀共用一条前后衣边。
+    Tunic,
+    /// 女仆围裙：正面胸前围裙片 + 双肩带 + 360° 连续腰带。
+    Apron,
+}
+
+/// 3D 垂坠面（裙摆或披风）的挂载方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrapeAnchor {
+    /// 挂在腰部向下展开的裙摆/围裙半裙。
+    Skirt,
+    /// 从颈部向下向后展开的披风/斗篷。
+    Cloak,
+}
+
 /// 服装的一部分。点的三个数是前、左、上；`color` 从 0 数起。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -100,6 +151,8 @@ pub enum Shape {
         blend: f32,
         mirror: bool,
         color: usize,
+        /// 可选的固定颜色（例如珍珠耳环或金属剑身），不随主/辅色改色。
+        fixed_color: Option<Rgb>,
     },
     Ring {
         at: [f32; 3],
@@ -121,6 +174,40 @@ pub enum Shape {
         stripes: f32,
         color: usize,
     },
+    /// 给头部表面整片上色并按前/左/上坐标留出脸部开口，不占形状数量。
+    Hood {
+        face_center: [f32; 2],
+        face_size: [f32; 2],
+        min_front: f32,
+        trim_width: f32,
+        color: usize,
+    },
+    /// 按连续躯干脊柱坐标上色（躯干、肩、腿共享连续边缘），不占形状数量。
+    Coat {
+        mode: CoatMode,
+        from: f32,
+        to: f32,
+        up_range: [f32; 2],
+        trim_width: f32,
+        color: usize,
+    },
+    /// 解析 3D 垂坠圆台（百褶裙摆、披风或半围裙），不占 pr[] 形状配额。
+    Drape {
+        anchor: DrapeAnchor,
+        top: [f32; 3],
+        bot: [f32; 3],
+        radii: [f32; 2],
+        aspect: f32,
+        open: f32,
+        pleats: f32,
+        scallop: f32,
+        trim_width: f32,
+        collar_close: f32,
+        collar_trim: f32,
+        clasp_size: f32,
+        sway: f32,
+        color: usize,
+    },
 }
 
 impl Shape {
@@ -129,7 +216,7 @@ impl Shape {
         match *self {
             Shape::Capsule { mirror, .. } => 1 + mirror as usize,
             Shape::Ring { segments, mirror, .. } => segments * (1 + mirror as usize),
-            Shape::Paint { .. } => 0,
+            Shape::Paint { .. } | Shape::Hood { .. } | Shape::Coat { .. } | Shape::Drape { .. } => 0,
         }
     }
 }
@@ -140,6 +227,13 @@ impl Garment {
     /// 这件服装在单个挂点上占用的图元数量。
     pub fn cost(&self) -> usize {
         self.shapes.iter().map(Shape::cost).sum()
+    }
+
+    /// 是否使用了扩展着色器才支持的新形状（头套、连续上衣、垂坠面）。
+    pub fn uses_extras(&self) -> bool {
+        self.shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Hood { .. } | Shape::Coat { .. } | Shape::Drape { .. }))
     }
 
     /// 读取一件服装。`file` 只用于错误信息。
@@ -170,7 +264,25 @@ impl Garment {
                     painted.push(*on);
                 }
             }
-            Garment { id: o.text("id"), name: o.text("name"), slot, colors, shapes }
+            let group = o.choice_or(
+                "group",
+                &[("hat", HeadGroup::Hat), ("hood", HeadGroup::Hood), ("theme", HeadGroup::Theme)],
+            );
+            if group != HeadGroup::Hat && slot != Slot::Head {
+                o.problem("group", "只能用于 head 部位");
+            }
+            let hides_ears = o.flag("hides_ears");
+            if hides_ears && slot != Slot::Head {
+                o.problem("hides_ears", "只能用于 head 部位");
+            }
+            let requires = o.maybe_group("requires", |o| {
+                let req_slot = o.choice("slot", &Slot::ALL.map(|s| (s.key(), s)));
+                if req_slot == slot {
+                    o.problem("slot", "不能依赖服装自己的部位");
+                }
+                Requires { slot: req_slot, default: o.maybe_text("default") }
+            });
+            Garment { id: o.text("id"), name: o.text("name"), slot, group, hides_ears, requires, colors, shapes }
         })
     }
 }
@@ -185,7 +297,10 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
         o.problem("color", "用了辅色，但 colors 里只有一种颜色");
     }
     let color = color.saturating_sub(1);
-    match o.choice("type", &[("capsule", 0), ("ring", 1), ("paint", 2)]) {
+    match o.choice(
+        "type",
+        &[("capsule", 0), ("ring", 1), ("paint", 2), ("hood", 3), ("coat", 4), ("drape", 5)],
+    ) {
         0 => Shape::Capsule {
             from: o.nums("from", -FAR, FAR),
             to: o.nums("to", -FAR, FAR),
@@ -194,6 +309,7 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
             blend: o.num_or("blend", 0.0, 10.0, 0.0),
             mirror: o.flag("mirror"),
             color,
+            fixed_color: o.maybe_color("fixed_color"),
         },
         1 => {
             let segments = o.num_or("segments", 4.0, 12.0, 10.0);
@@ -210,7 +326,7 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
                 color,
             }
         }
-        _ => {
+        2 => {
             if !matches!(slot, Slot::Body | Slot::Feet) {
                 o.problem("type", "为 paint 时，slot 只能是 body 或 feet");
             }
@@ -234,6 +350,58 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
                 ],
             );
             Shape::Paint { on, from, to, stripes, color }
+        }
+        3 => {
+            if slot != Slot::Head {
+                o.problem("type", "为 hood 时，slot 只能是 head");
+            }
+            let trim_width = o.num_or("trim_width", 0.0, 0.3, 0.0);
+            if trim_width > 0.0 && colors < 2 {
+                o.problem("trim_width", "要用辅色，但 colors 里只有一种颜色");
+            }
+            Shape::Hood {
+                face_center: o.nums_or("face_center", -1.0, 1.0, [0.0, -0.06]),
+                face_size: o.nums_or("face_size", 0.2, 1.2, [0.76, 0.66]),
+                min_front: o.num_or("min_front", -0.5, 0.9, 0.2),
+                trim_width,
+                color,
+            }
+        }
+        4 => {
+            if !matches!(slot, Slot::Body | Slot::Back) {
+                o.problem("type", "为 coat 时，slot 只能是 body 或 back");
+            }
+            let mode = o.choice_or("mode", &[("tunic", CoatMode::Tunic), ("apron", CoatMode::Apron)]);
+            let from = o.num_or("from", -2.0, 1.6, 0.12);
+            let to = o.num_or("to", -0.5, 2.2, 1.32);
+            let up_range = o.nums_or("up_range", -3.0, 3.0, [-3.0, 3.0]);
+            let trim_width = o.num_or("trim_width", 0.0, 5.0, 0.0);
+            if trim_width > 0.0 && colors < 2 {
+                o.problem("trim_width", "要用辅色，但 colors 里只有一种颜色");
+            }
+            Shape::Coat { mode, from, to, up_range, trim_width, color }
+        }
+        _ => {
+            if !matches!(slot, Slot::Body | Slot::Back) {
+                o.problem("type", "为 drape 时，slot 只能是 body 或 back");
+            }
+            let anchor = o.choice_or("anchor", &[("skirt", DrapeAnchor::Skirt), ("cloak", DrapeAnchor::Cloak)]);
+            Shape::Drape {
+                anchor,
+                top: o.nums_or("top", -FAR, FAR, [0.0; 3]),
+                bot: o.nums_or("bot", -FAR, FAR, [0.0, 0.0, -16.0]),
+                radii: o.nums("radii", 2.0, 36.0),
+                aspect: o.num_or("aspect", 0.5, 2.5, 1.0),
+                open: o.num_or("open", -1.0, 1.0, 0.0),
+                pleats: o.num_or("pleats", 0.0, 24.0, 0.0),
+                scallop: o.num_or("scallop", 0.0, 0.25, 0.0),
+                trim_width: o.num_or("trim_width", 0.0, 0.5, 0.0),
+                collar_close: o.num_or("collar_close", 0.0, 1.0, 0.0),
+                collar_trim: o.num_or("collar_trim", 0.0, 0.4, 0.0),
+                clasp_size: o.num_or("clasp_size", 0.0, 0.6, 0.0),
+                sway: o.num_or("sway", 0.0, 8.0, 0.0),
+                color,
+            }
         }
     }
 }
@@ -320,9 +488,51 @@ impl Outfit {
     pub fn get(&self, slot: Slot) -> Option<&Worn> {
         self.0[slot as usize].as_ref()
     }
-    /// 穿上或脱下（`None`）。
+    /// 穿上或脱下（`None`）。直接修改部位，不处理前置部位规则。
     pub fn set(&mut self, slot: Slot, worn: Option<Worn>) {
         self.0[slot as usize] = worn;
+    }
+    /// 按服装的前置部位规则穿上或脱下：
+    /// - 穿上需要前置部位的服装时，若前置部位为空且声明了默认搭配，则自动一起穿上；
+    /// - 脱下某部位时，依赖它的其他服装会自动一起脱下；换穿同部位另一件服装时保留依赖项。
+    pub fn wear_slot(&mut self, slot: Slot, worn: Option<Worn>, wardrobe: &Wardrobe) {
+        self.set(slot, worn);
+        if let Some(req) = self.get(slot).and_then(|w| wardrobe.get(&w.item)).and_then(|g| g.requires.as_ref()) {
+            let has_req =
+                self.get(req.slot).and_then(|w| wardrobe.get(&w.item)).is_some_and(|g| g.slot == req.slot);
+            if !has_req {
+                if let Some(def_id) = req.default.as_deref() {
+                    if wardrobe.get(def_id).is_some_and(|g| g.slot == req.slot) {
+                        self.set(req.slot, Some(Worn::new(def_id)));
+                    }
+                }
+            }
+        }
+        self.sanitize(wardrobe);
+    }
+    /// 清理不满足前置部位规则的服装（例如旧配置或手工数据里单独穿着的围裙）。返回是否有改动。
+    pub fn sanitize(&mut self, wardrobe: &Wardrobe) -> bool {
+        let mut changed = false;
+        for _ in 0..Slot::ALL.len() {
+            let mut removed = false;
+            for slot in Slot::ALL {
+                let Some(w) = self.get(slot) else { continue };
+                let Some(g) = wardrobe.get(&w.item).filter(|g| g.slot == slot) else { continue };
+                if let Some(req) = &g.requires {
+                    let ok =
+                        self.get(req.slot).and_then(|rw| wardrobe.get(&rw.item)).is_some_and(|rg| rg.slot == req.slot);
+                    if !ok {
+                        self.set(slot, None);
+                        removed = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !removed {
+                break;
+            }
+        }
+        changed
     }
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(Option::is_none)
@@ -343,18 +553,38 @@ impl Outfit {
             return out;
         }
         let always = pick(filled.len());
+        let mut ears_hidden = false;
         for (i, (slot, items)) in filled.into_iter().enumerate() {
+            if *slot == Slot::Ears && ears_hidden {
+                continue;
+            }
             let chance = if *slot == Slot::Ears { 2 } else { 7 };
             if pick(10) >= chance && i != always {
                 continue;
             }
-            let item = items[pick(items.len())];
+            let eligible: Vec<_> = items
+                .iter()
+                .copied()
+                .filter(|g| {
+                    g.requires.as_ref().is_none_or(|req| {
+                        out.get(req.slot).and_then(|w| wardrobe.get(&w.item)).is_some_and(|rg| rg.slot == req.slot)
+                    })
+                })
+                .collect();
+            if eligible.is_empty() {
+                continue;
+            }
+            let item = eligible[pick(eligible.len())];
+            if item.hides_ears {
+                ears_hidden = true;
+            }
             // 辅色从剩下的颜色里选，不会与主色相同
             let first = pick(PALETTE.len());
             let second = (first + 1 + pick(PALETTE.len() - 1)) % PALETTE.len();
             let colors = [first, second].iter().take(item.colors.len()).map(|&c| reader::rgb(PALETTE[c])).collect();
             out.set(*slot, Some(Worn { item: item.id.clone(), colors }));
         }
+        out.sanitize(wardrobe);
         out
     }
 
@@ -388,7 +618,7 @@ impl Outfit {
         Value::Object(m)
     }
 
-    /// 找出每个部位要穿的服装和颜色。衣柜里没有的、部位不对的不穿，并说明原因。
+    /// 找出每个部位要穿的服装和颜色。衣柜里没有的、部位不对或缺少前置部位的不穿，并说明原因。
     pub(crate) fn dress<'a>(&self, wardrobe: &'a Wardrobe) -> (Vec<(&'a Garment, [Rgb; 2])>, Vec<String>) {
         let (mut on, mut problems) = (Vec::new(), Vec::new());
         for slot in Slot::ALL {
@@ -405,6 +635,64 @@ impl Outfit {
                 }
             }
         }
+        // 校验前置部位依赖（反复收敛，防止多层依赖残余）
+        loop {
+            let mut removed = Vec::new();
+            for (i, (g, _)) in on.iter().enumerate() {
+                if let Some(req) = &g.requires {
+                    if !on.iter().any(|(other, _)| other.slot == req.slot) {
+                        removed.push((i, g.id.clone(), req.slot.key()));
+                    }
+                }
+            }
+            if removed.is_empty() {
+                break;
+            }
+            for (i, id, req_key) in removed.into_iter().rev() {
+                on.remove(i);
+                problems.push(format!("\"{id}\" 需要先穿 {req_key} 部位的服装"));
+            }
+        }
         (on, problems)
     }
+}
+
+/// 内置套装，均由衣柜里的可单穿部件组成。
+pub fn builtin_sets() -> &'static [OutfitSet] {
+    static SETS: OnceLock<Vec<OutfitSet>> = OnceLock::new();
+    SETS.get_or_init(|| {
+        let make = |id: &'static str, name: &'static str, pieces: &[(Slot, &str)]| {
+            let mut outfit = Outfit::default();
+            for &(slot, item) in pieces {
+                outfit.set(slot, Some(Worn::new(item)));
+            }
+            OutfitSet { id, name, outfit }
+        };
+        vec![
+            make(
+                "maid",
+                "女仆",
+                &[
+                    (Slot::Head, "maid-headband"),
+                    (Slot::Neck, "maid-collar"),
+                    (Slot::Body, "maid-dress"),
+                    (Slot::Back, "maid-apron"),
+                    (Slot::Feet, "maid-shoes"),
+                ],
+            ),
+            make("wizard", "巫师", &[(Slot::Head, "wizard-hat"), (Slot::Back, "wizard-cloak")]),
+            make(
+                "pirate",
+                "海盗",
+                &[(Slot::Head, "pirate-hat"), (Slot::Eyes, "eyepatch"), (Slot::Body, "pirate-coat")],
+            ),
+            make("musketeer", "火枪手", &[(Slot::Head, "musketeer-hat"), (Slot::Body, "musketeer-tabard")]),
+            make("knight", "骑士", &[(Slot::Head, "knight-helm"), (Slot::Body, "knight-armor")]),
+            make(
+                "merchant",
+                "行商",
+                &[(Slot::Head, "merchant-cap"), (Slot::Body, "merchant-vest"), (Slot::Back, "merchant-pack")],
+            ),
+        ]
+    })
 }

@@ -179,6 +179,94 @@ fn rejects_character_exceeding_prim_limit_with_full_wardrobe() {
 }
 
 #[test]
+fn batch2_shapes_and_requires_are_validated_and_installable() {
+    let hood_json = include_str!("../../core/outfits/18-bear-hood.json").replace("\"bear-hood\"", "\"pack-hood\"");
+    let dress_json = include_str!("../../core/outfits/44-maid-dress.json").replace("\"maid-dress\"", "\"pack-dress\"");
+    let apron_json = include_str!("../../core/outfits/55-maid-apron.json")
+        .replace("\"maid-apron\"", "\"pack-apron\"")
+        .replace("\"maid-dress\"", "\"pack-dress\"");
+    let cloak_json = include_str!("../../core/outfits/53-grand-cloak.json").replace("\"grand-cloak\"", "\"pack-cloak\"");
+
+    // 1. 通过 pack + decode + Store::refresh 安装含第二批新形状（hood/coat/drape）与 requires 的内容包
+    let pack_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(pack_dir.path().join("outfits")).unwrap();
+    fs::write(pack_dir.path().join("outfits/pack-hood.json"), &hood_json).unwrap();
+    fs::write(pack_dir.path().join("outfits/pack-dress.json"), &dress_json).unwrap();
+    fs::write(pack_dir.path().join("outfits/pack-apron.json"), &apron_json).unwrap();
+    fs::write(pack_dir.path().join("outfits/pack-cloak.json"), &cloak_json).unwrap();
+    let v1_bytes = content::pack(pack_dir.path()).unwrap();
+
+    let site = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(site.path(), 0, Fault::None).unwrap();
+    let s = store(home.path(), &server.base_url, BUILTIN);
+    let http = client(Duration::from_secs(5));
+    publish(site.path(), 1, "deskpaw-content", "0.1.0", &v1_bytes);
+    let Status::Installed(v1) = s.refresh(&*http).unwrap() else { panic!() };
+    assert!(v1.wardrobe.get("pack-hood").unwrap().uses_extras());
+    assert!(v1.wardrobe.get("pack-dress").unwrap().uses_extras());
+    assert!(v1.wardrobe.get("pack-cloak").unwrap().uses_extras());
+    assert_eq!(
+        v1.wardrobe.get("pack-apron").unwrap().requires,
+        Some(cat_core::Requires { slot: cat_core::Slot::Body, default: Some("pack-dress".into()) })
+    );
+
+    // 2. requires.default 指向不存在的服装或错误部位的服装时，打包校验（decode）和安装（refresh）都必须拒绝
+    for bad_default in ["no-such-dress", "beanie"] {
+        let bad_apron = include_str!("../../core/outfits/55-maid-apron.json")
+            .replace("\"maid-apron\"", "\"bad-apron\"")
+            .replace("\"maid-dress\"", &format!("\"{bad_default}\""));
+        let bad_bytes = entry("outfits/bad-apron.json", bad_apron.as_bytes());
+        let err = content::decode(&bad_bytes, Version(2, 0, 0), BUILTIN)
+            .err()
+            .expect("requires.default 无效时打包校验应拒绝");
+        assert!(matches!(err, Error::BadManifest(ref m) if m.contains("requires.default")), "{err:?}");
+
+        publish(site.path(), 2, "deskpaw-content", "0.1.0", &bad_bytes);
+        assert!(
+            matches!(s.refresh(&*http), Err(Error::BadManifest(ref m)) if m.contains("requires.default")),
+            "requires.default 无效时安装应拒绝"
+        );
+        assert_eq!(s.load().unwrap().version, Version(1, 0, 0), "拒绝后应保留原可用快照");
+    }
+
+    // 3. 单件含多个同类扩展形状（如 2 个 drape）应被拒绝
+    let mut double_drape: serde_json::Value = serde_json::from_str(&cloak_json).unwrap();
+    double_drape["id"] = "double-drape".into();
+    let first_drape = double_drape["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["type"] == "drape")
+        .unwrap()
+        .clone();
+    double_drape["shapes"].as_array_mut().unwrap().push(first_drape);
+    let dd_bytes = entry("outfits/double-drape.json", double_drape.to_string().as_bytes());
+    assert!(matches!(content::decode(&dd_bytes, Version(2, 0, 0), BUILTIN), Err(Error::BadManifest(_))));
+
+    // 4. 用户穿了 pack-dress + maid-apron（依赖 body），新内容包移除 pack-dress 后，存档可安全清理与穿戴，不崩溃
+    let mut saved = cat_core::Outfit::default();
+    saved.wear_slot(cat_core::Slot::Body, Some(cat_core::Worn::new("pack-dress")), &v1.wardrobe);
+    saved.wear_slot(cat_core::Slot::Back, Some(cat_core::Worn::new("maid-apron")), &v1.wardrobe);
+    assert_eq!(saved.get(cat_core::Slot::Body).map(|w| w.item.as_str()), Some("pack-dress"));
+    assert_eq!(saved.get(cat_core::Slot::Back).map(|w| w.item.as_str()), Some("maid-apron"));
+
+    let v2_bytes = entry("outfits/pack-hood.json", hood_json.as_bytes());
+    publish(site.path(), 2, "deskpaw-content", "0.1.0", &v2_bytes);
+    let Status::Installed(v2) = s.refresh(&*http).unwrap() else { panic!() };
+    assert!(v2.wardrobe.get("pack-dress").is_none());
+
+    let mut puppet = cat_core::Puppet::with_wardrobe(&v2.characters[0], &v2.wardrobe);
+    let problems = puppet.wear(&saved, &v2.wardrobe);
+    assert!(problems.len() >= 2, "缺失依赖衣服及连带围裙应被跳过：{problems:?}");
+    let _ = puppet.draw(&cat_core::State::default());
+
+    let mut sanitized = saved.clone();
+    assert!(sanitized.sanitize(&v2.wardrobe), "移除被依赖衣服后 sanitize 应清掉悬空围裙");
+    assert!(sanitized.get(cat_core::Slot::Back).is_none());
+}
+
+#[test]
 fn read_only_folder_skips_pack_download() {
     let site = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
