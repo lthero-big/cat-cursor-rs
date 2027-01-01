@@ -150,7 +150,8 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, aa: f32) -> vec3f {
     var col = base;
     let radius = u.head_c.w; let pupil = u.p2.z; let size = 0.245 * u.p2.w;
     if abs(l) < 1 {
-        let e = vec2f(abs(l) - 0.43, up - 0.03) / size;
+        let eye_sep = select(0.43, u.head_l.w, u.head_l.w > 0.0);
+        let e = vec2f(abs(l) - eye_sep, up - 0.03) / size;
         let fw = max(aa / radius / size * 1.1 / max(0.3, abs(f)), 0.02);
         let open = u.p1.w;
         var mode = i32(u.p1.z);

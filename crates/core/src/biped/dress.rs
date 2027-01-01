@@ -1,7 +1,7 @@
 //! 把服装挂接到两足骨骼上（含两脚鞋子方案 A、宽眼距眼镜精确对准与披风防穿模）。
 
 use super::{
-    rig::{rgb, Extra, Part, Rig, UP},
+    rig::{rgb, Extra, Part, Rig, EYE_PITCH_COMP, EYE_SPHERE_R, UP},
     BipedSpec,
 };
 use crate::{
@@ -31,10 +31,11 @@ struct Mount {
     thick: f32,
     ring: f32,
     from_left: bool,
-    /// 用于宽眼距眼镜：前镜片按眼距张开、镜腿往后自然收拢贴合脸颊并水平回落，防止陷头或从后脑勺翘出。
-    front_l_scale: f32,
-    back_l_scale: f32,
-    temple_drop: f32,
+    /// 用于眼镜：镜片沿圆头表面弧形包裹（f_wrap），刚性平移至眼心不拉扯爱心瓣；背向镜头一侧平滑收入头内防穿出头廓。
+    lens_l_shift: f32,
+    temple_l_back: f32,
+    f_wrap: f32,
+    occlude_back: bool,
     apply_waddle: bool,
 }
 
@@ -43,14 +44,23 @@ impl Mount {
         (self.axes[0] * f + self.axes[1] * l + self.axes[2] * u) * scale
     }
     fn at(&self, [f, l, u]: [f32; 3]) -> V3 {
-        let (l, u) = if (self.front_l_scale - self.back_l_scale).abs() > 1e-4 || self.temple_drop.abs() > 1e-4 {
-            let back = ((15.0 - f) / 11.0).clamp(0.0, 1.0);
-            let l_out = l * (self.front_l_scale + (self.back_l_scale - self.front_l_scale) * back);
-            let u_out = u - self.temple_drop * (15.0 - f).max(0.0);
-            (l_out, u_out)
-        } else {
-            (l * self.front_l_scale, u)
-        };
+        let mut f = f;
+        let mut l = l;
+        let mut u = u;
+        if self.lens_l_shift.abs() > 1e-4 || self.temple_l_back > 0.0 {
+            if f < 10.0 {
+                // 镜腿后端（f=4）贴合脸颊外侧并略向下回落，避免从背面或侧面额头翘出
+                l = l.signum() * self.temple_l_back;
+                u -= 2.4;
+            } else {
+                if l.abs() > 3.5 {
+                    // 镜片刚性外移至眼心，不拉伸爱心眼镜内部两瓣间距
+                    l += l.signum() * self.lens_l_shift;
+                }
+                // 随横向距离沿圆球面自然向后弯曲，既不让镜桥/上缘埋进额头，也不让外缘在正侧/背面翘出头廓
+                f -= self.f_wrap * l * l;
+            }
+        }
         self.origin + self.offset([f, l, u], self.scale)
     }
 }
@@ -70,23 +80,19 @@ impl Rig<'_> {
                 if *slot == Slot::Feet && matches!(on, Limb::UpperArm | Limb::Forearm) {
                     continue;
                 }
-                // 翅膀全部用 Part::Forelow 绘制（自动带轮廓折线与浅色明暗），因此上臂染色映射至 Forelow 根部。
+                // 翅根用 Foreleg、翅尖用 Forelow，与毛衣/条纹衫袖子分段严格对应
                 let (part, from, to) = match on {
                     Limb::Torso => {
                         let to = if from == 0.0 && to <= 0.65 { 0.72 } else { to };
                         (Part::Body, from, to)
                     }
                     Limb::Neck => (Part::Neck, from, to),
-                    Limb::UpperArm => (Part::Forelow, from * 0.72, to * 0.72),
-                    Limb::Forearm => (Part::Forelow, 0.58 + from * 0.42, 0.58 + to * 0.42),
+                    Limb::UpperArm => (Part::Foreleg, from, to),
+                    Limb::Forearm => (Part::Forelow, from, to),
                     Limb::Thigh => (Part::Hindleg, from, to),
                     Limb::Shin => (Part::Hindlow, from, to),
                 };
                 let idx = part as usize + if *slot == Slot::Feet { 7 } else { 0 };
-                // 同一部位（如毛衣同时染 UpperArm 和 Forearm）保留已写主袖时让后者覆盖对应段
-                if *slot == Slot::Body && on == Limb::Forearm && paint[idx].color[3] > 0.0 {
-                    continue;
-                }
                 paint[idx] = Paint {
                     color: rgb(colors[color], 1.0),
                     stripe: rgb(colors[1], stripes),
@@ -103,7 +109,7 @@ impl Rig<'_> {
         match slot {
             Slot::Head => {
                 // 圆润无耳头顶：帽檐贴合头顶圆弧，高礼帽也在 240×220 画布内
-                let shift = self.u * (-1.4 * self.hs) + self.f * (-0.8 * self.hs);
+                let shift = self.u * (-1.0 * self.hs) + self.f * (-0.4 * self.hs);
                 vec![Mount {
                     origin: pose.head + shift,
                     center: pose.head + shift,
@@ -112,61 +118,64 @@ impl Rig<'_> {
                     thick: spec.head * 0.98,
                     ring: self.hs * 0.96,
                     from_left: true,
-                    front_l_scale: 1.0,
-                    back_l_scale: 1.0,
-                    temple_drop: 0.0,
+                    lens_l_shift: 0.0,
+                    temple_l_back: 0.0,
+                    f_wrap: 0.0,
+                    occlude_back: false,
                     apply_waddle: true,
                 }]
             }
             Slot::Eyes => {
-                // 精确按眼睛球面真实 3D 坐标对准：
-                // 眼睛在 eye_center + eye_f*(R*f_u) ± eye_l*(R*l_u) + eye_u*(R*u_u)
-                // 服装镜片中心固定在 [18.0, ±8.2, 0.6]，据此求解原点与横向倍率，让三种眼镜全部正中眼睛。
-                let eye_r = 18.0;
-                let l_unit = spec.eye_sep.clamp(0.35, 0.72);
-                let u_unit = 0.03 * (l_unit / 0.43) * 1.06;
+                // 使用真实头部水平正交基 [f, l, u] 并沿圆头球面弧形包裹（f_wrap），
+                // 背向镜头的一侧镜片平滑收入头内由头部自然遮挡，正侧/背斜侧/背面绝不翘出头顶或头廓。
+                let l_unit = spec.eye_sep.clamp(0.35, 0.65);
+                let u_unit = 0.03;
                 let f_unit = (1.0 - l_unit * l_unit - u_unit * u_unit).max(0.05).sqrt();
-                let eye_f_dist = eye_r * f_unit;
-                let eye_l_dist = eye_r * l_unit;
-                let eye_u_dist = eye_r * u_unit;
-                let eye_center = self.eye_center_local();
-                // 镜片前表面比眼表多留 2.4 骨骼单位，避免墨镜/爱心镜陷进白脸，同时不悬空太远
-                let origin = eye_center
-                    + self.eye_f * ((eye_f_dist + 2.4 - 18.0) * self.hs)
-                    + self.eye_u * ((eye_u_dist - 0.6) * self.hs);
-                let front_l = eye_l_dist / 8.2;
-                // 镜腿后端（f=4, l=18.5）贴合脸颊外缘，同时抵消 EYE_PITCH_COMP 倾角，沿头侧水平向后不翘到头顶
-                let cheek_half = 4.6 * spec.head_width + 15.8;
-                let back_l = ((cheek_half + 1.1) / 18.5).clamp(1.0, front_l.max(1.12));
+                let (ec_s, ec_c) = (sin(EYE_PITCH_COMP), cos(EYE_PITCH_COMP));
+                let eye_l = EYE_SPHERE_R * l_unit;
+                let eye_u = -4.2 + EYE_SPHERE_R * (f_unit * ec_s + u_unit * ec_c);
+                let cheek = 4.8 * spec.head_width;
+
+                let scale_factor = 0.78;
+                let f_wrap = 0.015;
+                let l_eye_json = eye_l / scale_factor;
+                let f_crown_center = 16.9;
+                let origin = pose.head
+                    + self.f * ((f_crown_center + 1.2 - 18.0 * scale_factor) * self.hs)
+                    + self.u * ((eye_u + 0.15 - 0.6 * scale_factor) * self.hs);
+                let lens_l_shift = l_eye_json - 8.2;
+                let temple_l_back = (cheek + 15.8) / scale_factor;
                 vec![Mount {
                     origin,
                     center: origin,
-                    axes: [self.eye_f, self.eye_l, self.eye_u],
-                    scale: self.hs,
-                    thick: spec.head,
-                    ring: self.hs,
+                    axes: [self.f, self.l, self.u],
+                    scale: self.hs * scale_factor,
+                    thick: spec.head * 0.99,
+                    ring: self.hs * 0.70,
                     from_left: true,
-                    front_l_scale: front_l,
-                    back_l_scale: back_l,
-                    temple_drop: 0.34,
+                    lens_l_shift,
+                    temple_l_back,
+                    f_wrap,
+                    occlude_back: true,
                     apply_waddle: true,
                 }]
             }
             Slot::Ears => {
                 // 头戴式/入耳式耳机贴合圆脸颊两侧，头梁紧贴圆头顶外侧且入耳式耳机不悬空
-                let hw = 1.0 + (spec.head_width - 1.0) * 0.5 + 0.03;
-                let origin = pose.head + self.f * (-1.5 * self.hs) + self.u * (-0.5 * self.hs);
+                let hw = 1.0 + (spec.head_width - 1.0) * 0.5;
+                let origin = pose.head + self.f * (-1.0 * self.hs) + self.u * (-0.3 * self.hs);
                 vec![Mount {
                     origin,
                     center: origin,
                     axes: [self.f, self.l * hw, self.u],
-                    scale: self.hs * 1.02,
+                    scale: self.hs * 1.03,
                     thick: spec.head,
-                    ring: self.hs * 1.02,
+                    ring: self.hs * 1.03,
                     from_left: true,
-                    front_l_scale: 1.0,
-                    back_l_scale: 1.0,
-                    temple_drop: 0.0,
+                    lens_l_shift: 0.0,
+                    temple_l_back: 0.0,
+                    f_wrap: 0.0,
+                    occlude_back: false,
                     apply_waddle: true,
                 }]
             }
@@ -184,9 +193,10 @@ impl Rig<'_> {
                     thick: 1.0,
                     ring: r,
                     from_left: false,
-                    front_l_scale: 1.0,
-                    back_l_scale: 1.0,
-                    temple_drop: 0.0,
+                    lens_l_shift: 0.0,
+                    temple_l_back: 0.0,
+                    f_wrap: 0.0,
+                    occlude_back: false,
                     apply_waddle: true,
                 }]
             }
@@ -202,9 +212,10 @@ impl Rig<'_> {
                     thick: spec.chub,
                     ring: spec.chub,
                     from_left: false,
-                    front_l_scale: 1.0,
-                    back_l_scale: 1.0,
-                    temple_drop: 0.0,
+                    lens_l_shift: 0.0,
+                    temple_l_back: 0.0,
+                    f_wrap: 0.0,
+                    occlude_back: false,
                     apply_waddle: true,
                 }]
             }
@@ -222,9 +233,10 @@ impl Rig<'_> {
                     thick: spec.chub * 1.08,
                     ring: spec.chub * 1.06,
                     from_left: false,
-                    front_l_scale: 1.0,
-                    back_l_scale: 1.0,
-                    temple_drop: 0.0,
+                    lens_l_shift: 0.0,
+                    temple_l_back: 0.0,
+                    f_wrap: 0.0,
+                    occlude_back: false,
                     apply_waddle: true,
                 }]
             }
@@ -243,14 +255,37 @@ impl Rig<'_> {
                         thick: 1.04,
                         ring: 1.04,
                         from_left: false,
-                        front_l_scale: 1.0,
-                        back_l_scale: 1.0,
-                        temple_drop: 0.0,
+                        lens_l_shift: 0.0,
+                        temple_l_back: 0.0,
+                        f_wrap: 0.0,
+                        occlude_back: false,
                         apply_waddle: false,
                     }
                 })
                 .into(),
         }
+    }
+
+    /// 背向镜头一侧的眼镜点平滑收入头球内，由头部深度自然遮挡（消除正侧面远侧镜片竖出与背面/背斜侧镜框冒头）。
+    fn tuck_backfacing(&self, p: V3, r: f32, m: &Mount) -> (V3, f32) {
+        if !m.occlude_back {
+            return (p, r);
+        }
+        let head_c = self.pose.head + self.u * (-0.5 * self.hs);
+        let rel = p - head_c;
+        let len = rel.length();
+        if len < 1e-3 {
+            return (p, r);
+        }
+        let dir = rel * (1.0 / len);
+        let facing = self.view_dir(dir, m.apply_waddle).z;
+        // facing >= +0.28 时完全不动；接近侧缘并转到头部背面（facing -> +0.02）时平滑收入头球内部，无硬切跳变
+        let hide = smooth((0.28 - facing) / 0.26);
+        if hide <= 1e-4 {
+            return (p, r);
+        }
+        let tucked = V3::mix(p, head_c + dir * (len * 0.45), hide);
+        (tucked, r * (1.0 - 0.6 * hide))
     }
 
     fn shape(&mut self, m: &Mount, s: &Shape, colors: &[Rgb; 2], trails: bool, time: f32) {
@@ -268,7 +303,7 @@ impl Rig<'_> {
                         if trails && !self.rolling {
                             p.z = p.z.max(r * 0.65 + 1.5);
                         }
-                        (p, r)
+                        self.tuck_backfacing(p, r, m)
                     };
                     let (a, b) = (end(from, sway[0], radii[0]), end(to, sway[1], radii[1]));
                     self.add_with(a, b, part, blend, e, m.apply_waddle);
@@ -278,7 +313,8 @@ impl Rig<'_> {
                 let (part, e) = look(color);
                 let r = thickness * m.thick;
                 for side in sides(mirror) {
-                    let l_center = l * side * m.front_l_scale;
+                    let l_raw = l * side;
+                    let l_center = if l_raw.abs() > 3.5 { l_raw + l_raw.signum() * m.lens_l_shift } else { l_raw };
                     let point = |i: usize| {
                         let a = i as f32 / segments as f32 * 2.0 * PI;
                         let (x, y) = if m.from_left { (-sin(a), cos(a)) } else { (cos(a), sin(a)) };
@@ -287,10 +323,14 @@ impl Rig<'_> {
                             Facing::Up => [x, y, 0.0],
                             Facing::Front => [0.0, y, x],
                         };
-                        m.center + m.offset([f, l_center, u], m.scale) + m.offset(ring, m.ring)
+                        let l_pt = l_center + ring[1] * (m.ring / m.scale.max(1e-4));
+                        let f_pt = f - m.f_wrap * l_pt * l_pt;
+                        m.center + m.offset([f_pt, l_center, u], m.scale) + m.offset(ring, m.ring)
                     };
                     for i in 0..segments {
-                        self.add_with((point(i), r), (point(i + 1), r), part, 0.0, e, m.apply_waddle);
+                        let a = self.tuck_backfacing(point(i), r, m);
+                        let b = self.tuck_backfacing(point(i + 1), r, m);
+                        self.add_with(a, b, part, 0.0, e, m.apply_waddle);
                     }
                 }
             }

@@ -5,8 +5,8 @@ use crate::{
     Act, Slot, State, ORIGIN,
 };
 
-/// 两足裸体最大图元数：躯干 1 + 脖子 1 + 头 2 + 扁嘴 4 + 口鼻 1 + 耳朵 4 + 双臂/翅 4 + 双腿脚 8 + 尾巴 2 = 27。
-const BARE_PRIMS: usize = 27;
+/// 两足裸体最大图元数：躯干 1 + 脖子 1 + 头 2 + 扁嘴 2 + 口鼻 1 + 耳朵 4 + 双臂/翅 4 + 双腿脚 8 + 尾巴 2 = 25。
+const BARE_PRIMS: usize = 25;
 // 穿满全部 7 个部位（含两只脚鞋子）也不会超过着色器上限 MAX_PRIMS = 128。
 const _: () = {
     let (mut most, mut i) = (BARE_PRIMS, 0);
@@ -37,8 +37,10 @@ pub(super) enum Part {
 }
 
 const WHITE: Rgb = [0.985, 0.98, 0.96];
-/// 嘴部与眼平面的固定俯视补偿角：抵消镜头 25° 俯视在球面经线上带来的内倾，让正面豆豆眼保持竖直圆润。
-const EYE_PITCH_COMP: f32 = 0.25;
+/// 眼睛投影球面的固定俯视补偿角：抵消镜头 25° 俯视带来的正面眼倾斜，保持单位正交基不变形。
+pub(super) const EYE_PITCH_COMP: f32 = 0.26;
+/// 眼睛投影球面半径（略大于头颊外廓，确保斜侧面与闭眼弧线远离球面奇异边缘，不拉扁、无灰拖影）。
+pub(super) const EYE_SPHERE_R: f32 = 21.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct Extra {
@@ -141,7 +143,7 @@ impl Rig<'_> {
         q.z = q.z * (1.0 + squash) + self.pose.lift;
         self.turn(q)
     }
-    fn view_dir(&self, d: V3, apply_waddle: bool) -> V3 {
+    pub(super) fn view_dir(&self, d: V3, apply_waddle: bool) -> V3 {
         let w = self.turn(self.rot(self.rot_vec_body(d, apply_waddle)));
         v3(w.x, w.y * CAM_SIN + w.z * CAM_COS, -w.y * CAM_COS + w.z * CAM_SIN)
     }
@@ -153,7 +155,7 @@ impl Rig<'_> {
         self.pose.head + (self.f * f + self.l * l + self.u * u) * self.hs
     }
     pub(super) fn eye_center_local(&self) -> V3 {
-        self.on_head(-2.6, 0.0, 0.6)
+        self.on_head(-0.4, 0.0, -4.2)
     }
     pub(super) fn add_with(
         &mut self,
@@ -263,7 +265,8 @@ impl Rig<'_> {
                     let r2 = (if pillow { 6.2 } else { 5.2 }) * width;
                     let e0 = Extra { t0: 0.0, t1: 0.5, side: side_sign, ..UP };
                     let e1 = Extra { t0: 0.5, t1: 1.0, side: side_sign, ..UP };
-                    self.add((sh, r0), (mid, r1), Part::Forelow, 2.4, e0);
+                    // 上段翅根用 Foreleg 与躯干柔顺衔接，外段翅尖用 Forelow 保留轮廓折线与羽色明暗，避免背面肘部自画碎线
+                    self.add((sh, r0), (mid, r1), Part::Foreleg, 2.4, e0);
                     self.add((mid, r1), (tip, r2), Part::Forelow, 2.8, e1);
                 }
                 ArmStyle::Arm { length: _, thickness } => {
@@ -369,55 +372,41 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
     let neck_r = pose.neck_r * spec.chub.min(spec.head);
     r.add((neck_bot, neck_r + 1.8), (neck_top, neck_r), Part::Neck, 3.6, back);
 
-    // 5. 圆脸颊雪球头
+    // 5. 圆脸颊雪球头（饱满圆润，额头与头顶完整包裹眼眶区域）
     let crown = Extra { up: r.u, ..UP };
-    let cheek = 4.6 * spec.head_width;
+    let cheek = 4.8 * spec.head_width;
     r.add(
-        (r.on_head(-0.5, cheek, -2.0), 15.8 * hs),
-        (r.on_head(-0.5, -cheek, -2.0), 15.8 * hs),
+        (r.on_head(-0.5, cheek, -2.0), 16.0 * hs),
+        (r.on_head(-0.5, -cheek, -2.0), 16.0 * hs),
         Part::Head,
         4.2,
         crown,
     );
-    r.add((r.on_head(-1.5, 0.0, 1.5), 16.5 * hs), (r.on_head(1.0, 0.0, -1.5), 16.0 * hs), Part::Head, 5.5, crown);
+    r.add((r.on_head(-0.4, 0.0, 1.2), 17.0 * hs), (r.on_head(0.8, 0.0, -1.6), 16.4 * hs), Part::Head, 5.5, crown);
 
-    // 6. 扁嘴（由平滑横置胶囊与中央厚桥融合而成，正面/斜侧/侧面均无锯齿、不脱节；张嘴时下嘴平滑张开）
+    // 6. 扁嘴：单一平滑横向胶囊（blend=0 消除与白脸间的阶梯状着色接缝与散落橙点）；下嘴闭嘴时完全收进上嘴内部
     if let Some(bill) = &spec.bill {
         let be = Extra { up: r.u, color: bill.color, ..UP };
-        let w_root = bill.width * 0.92;
-        let w_tip = bill.width * 0.66;
-        let f_root = 10.5;
-        let f_tip = bill.length;
-        let u_root = -bill.drop;
-        let u_tip = -bill.drop - 1.5;
-        let r_root = bill.thickness * 1.24 * hs;
-        let r_tip = bill.thickness * 1.02 * hs;
-        // 嘴根深入脸颊内侧 + 横向圆润嘴尖 + 中央过渡桥，任何角度（含斜侧面）都是单一光滑凸曲面
+        let f_bill = bill.length - bill.thickness * 1.08;
+        let u_bill = -bill.drop;
+        let r_bill = bill.thickness * hs;
         r.add(
-            (r.on_head(f_root, w_root, u_root), r_root),
-            (r.on_head(f_root, -w_root, u_root), r_root),
+            (r.on_head(f_bill, bill.width, u_bill), r_bill),
+            (r.on_head(f_bill, -bill.width, u_bill), r_bill),
             Part::Trim,
-            2.2,
-            be,
-        );
-        r.add((r.on_head(f_tip, w_tip, u_tip), r_tip), (r.on_head(f_tip, -w_tip, u_tip), r_tip), Part::Trim, 4.8, be);
-        r.add(
-            (r.on_head(f_root + 0.8, 0.0, u_root), r_root),
-            (r.on_head(f_tip + 0.8, 0.0, u_tip), r_tip),
-            Part::Trim,
-            4.6,
+            0.0,
             be,
         );
 
-        // 下嘴：闭嘴时缩进上嘴内部，叫声/进食时平滑张开（恒定图元数，过渡零跳变）
+        // 下嘴：闭嘴时严格缩进上嘴胶囊内部（零露像素、零 Z-fighting），张嘴叫声/进食时平滑探出
         let open = pose.mouth.clamp(0.0, 1.0);
         let lower_col = bill.lower_color.unwrap_or(bill.color);
         let le = Extra { up: r.u, color: lower_col, ..UP };
-        let drop = open * 4.8;
-        let l_r = (bill.thickness * (0.68 + 0.14 * open)) * hs;
-        let l_tip = r.on_head(f_tip - 1.8 - open * 1.0, 0.0, u_tip - 0.8 - drop);
-        let l_base = r.on_head(f_root + 2.5, 0.0, u_root - 1.0 - drop * 0.25);
-        r.add((l_base, l_r), (l_tip, l_r * 0.9), Part::Cloth, 1.5 * (1.0 - open * 0.6), le);
+        let l_f = f_bill - 2.0 + 1.2 * open;
+        let l_w = bill.width * (0.35 + 0.42 * open);
+        let l_u = u_bill - 4.6 * open;
+        let l_r = bill.thickness * (0.38 + 0.36 * open) * hs;
+        r.add((r.on_head(l_f, l_w, l_u), l_r), (r.on_head(l_f, -l_w, l_u), l_r), Part::Cloth, 0.0, le);
     }
 
     if let Some(m) = &spec.muzzle {
@@ -435,8 +424,7 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
     let paint = r.dress(worn, spec, pelvis_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
 
-    // 9. Uniforms：复用现有 cat.wgsl，不加任何着色器分支！
-    //    通过 CPU 端按 eye_sep 缩放 head_l / head_u 与 eyes.size，实现宽眼距竖直豆豆眼。
+    // 9. Uniforms：保持 head_f / head_l / head_u 严格单位正交，用 head_l.w 传眼距（零缩放畸变、零边缘发糊）
     let hc = project(r.world(r.eye_center_local(), true));
     let coat = &spec.coat;
     let lum = coat.fur[0] * 0.3 + coat.fur[1] * 0.59 + coat.fur[2] * 0.11;
@@ -444,21 +432,19 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
     let nose = spec.nose.as_ref();
     let spinner = if state.act == Act::Loading { frac(time * 1.1) } else { -1.0 };
 
-    let l_scale = 0.43 / spec.eye_sep.clamp(0.35, 0.72);
-    // 略微拉长竖向比例，使正面豆豆眼圆润竖直
-    let u_scale = l_scale * 0.94;
+    let eye_sep = spec.eye_sep.clamp(0.35, 0.65);
     let eye_f_v = r.view_dir(r.eye_f, true);
-    let eye_l_v = r.view_dir(r.eye_l, true) * l_scale;
-    let eye_u_v = r.view_dir(r.eye_u, true) * u_scale;
+    let eye_l_v = r.view_dir(r.eye_l, true);
+    let eye_u_v = r.view_dir(r.eye_u, true);
 
     // 有扁嘴的角色使用 3D 下嘴开合，关闭 2D 猫嘴尖牙绘制（p2.x = 0）。
     let mouth_2d = if spec.bill.is_some() { 0.0 } else { pose.mouth };
 
     let uniforms = Uniforms {
         view: [0.0, 0.0, r.prims.len() as f32, time],
-        head_c: hc.with(18.0 * hs),
+        head_c: hc.with(EYE_SPHERE_R * hs),
         head_f: eye_f_v.with(0.0),
-        head_l: eye_l_v.with(0.0),
+        head_l: eye_l_v.with(eye_sep),
         head_u: eye_u_v.with(0.0),
         fur: rgb(coat.fur, 1.0),
         fur2: rgb(coat.fur2, 1.0),
@@ -471,7 +457,7 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
         muzzle: maybe(spec.muzzle.as_ref().and_then(|m| m.color)),
         nose: nose.map_or([0.0; 4], |n| rgb(n.color, n.reach)),
         p1: [coat.pattern as u8 as f32, 3.4 * spec.outline_width, eyes as u8 as f32, pose.eye_open],
-        p2: [mouth_2d, spinner, spec.eyes.pupil_size, spec.eyes.size * l_scale],
+        p2: [mouth_2d, spinner, spec.eyes.pupil_size, spec.eyes.size],
         p3: [
             0.17,
             flag(spec.ears.as_ref().is_some_and(|e| e.shape == EarShape::Round)),

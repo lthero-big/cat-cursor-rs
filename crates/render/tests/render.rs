@@ -707,3 +707,175 @@ fn looking_up_stays_whole_and_in_bounds() {
         sheet.save(path).unwrap();
     }
 }
+
+/// 柯尔鸭像素级外观回归测试：
+/// 1) 斜侧面近侧眼睛圆润清晰（不横向拉扁、不发糊）且闭眼线无大面积灰拖影；
+/// 2) 斜侧面鸭嘴单一连通、无散落橙色碎点；
+/// 3) 正侧/背斜侧/背面戴三种眼镜不翘出头部轮廓，正面与斜侧爱心镜完整盖住黑眼睛。
+#[test]
+fn call_duck_eyes_beak_and_glasses_pixel_quality() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let duck = builtins().into_iter().find(|c| c.id == "duck").expect("内置应有柯尔鸭");
+    let skin = gpu.load(&duck).unwrap();
+    let bare = Outfit::default();
+
+    let render_duck = |outfit: &Outfit, state: &State, scale: f32| -> (RgbaImage, cat_core::quadruped::RigFrame) {
+        let mut puppet = cat_core::Puppet::new(&duck);
+        assert!(puppet.wear(outfit, Wardrobe::builtin()).is_empty());
+        puppet.snap(state);
+        let drawing = puppet.draw(state);
+        let Drawing::Rig(rig) = &drawing else { unreachable!() };
+        let img = gpu.image(&drawing, &skin, scale).unwrap();
+        (img, (**rig).clone())
+    };
+
+    // 4-连通分量统计工具：返回每个连通块的面积与外接框 (area, x0, y0, x1, y1)
+    let components = |img: &RgbaImage, pred: &dyn Fn(u32, u32, image::Rgba<u8>) -> bool| -> Vec<(usize, u32, u32, u32, u32)> {
+        let (w, h) = img.dimensions();
+        let mut seen = vec![false; (w * h) as usize];
+        let mut out = Vec::new();
+        for sy in 0..h {
+            for sx in 0..w {
+                let idx = (sy * w + sx) as usize;
+                if seen[idx] || !pred(sx, sy, *img.get_pixel(sx, sy)) {
+                    continue;
+                }
+                let mut stack = vec![(sx, sy)];
+                seen[idx] = true;
+                let (mut area, mut x0, mut y0, mut x1, mut y1) = (0usize, sx, sy, sx, sy);
+                while let Some((x, y)) = stack.pop() {
+                    area += 1;
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x);
+                    y1 = y1.max(y);
+                    for (nx, ny) in [
+                        (x.saturating_sub(1), y),
+                        ((x + 1).min(w - 1), y),
+                        (x, y.saturating_sub(1)),
+                        (x, (y + 1).min(h - 1)),
+                    ] {
+                        let ni = (ny * w + nx) as usize;
+                        if !seen[ni] && pred(nx, ny, *img.get_pixel(nx, ny)) {
+                            seen[ni] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+                out.push((area, x0, y0, x1, y1));
+            }
+        }
+        out
+    };
+
+    // 1. 斜侧面（静止/走/跑/拖动/打字/左右扭动）近侧睁眼应保持圆润豆豆眼，宽高比接近 1:1 且核心像素清晰深黑
+    let mut sway = State::still(Act::Idle, cat_core::IdleMove::Sway.duration() * 0.35, -0.85, 1.6);
+    sway.idle_move = Some(cat_core::IdleMove::Sway);
+    let mut typing_s = State::still(Act::Type, 0.4, -0.85, 1.6);
+    typing_s.key_show = 1.0;
+    let eye_cases = [
+        ("front_idle", State::still(Act::Idle, 0.5, -PI / 2.0, 1.6)),
+        ("3/4_idle", State::still(Act::Idle, 0.5, -0.85, 1.6)),
+        ("3/4_walk", State::still(Act::Walk, 0.25, -0.75, 1.6)),
+        ("3/4_run", State::still(Act::Run, 0.25, -0.75, 1.6)),
+        ("3/4_drag", State::still(Act::Drag, 0.3, -0.85, 1.6)),
+        ("3/4_type", typing_s),
+        ("3/4_sway", sway),
+    ];
+    for (name, s) in &eye_cases {
+        let (img, rig) = render_duck(&bare, s, 2.0);
+        let (_, h) = img.dimensions();
+        let hy = h as f32 - rig.head.y * 2.0;
+        let comps = components(&img, &|_x, y, p| {
+            (y as f32) < hy + 36.0
+                && p[3] > 220
+                && p[0] < 110
+                && p[1] < 110
+                && p[2] < 110
+        });
+        // 近侧眼睛为面积最大的黑色连通块
+        let near = comps.iter().copied().max_by_key(|c| c.0).unwrap_or_else(|| panic!("{name} 未检测到眼睛"));
+        let ew = (near.3 - near.1 + 1) as f32;
+        let eh = (near.4 - near.2 + 1) as f32;
+        let ratio = ew / eh;
+        eprintln!("eye[{name}]: area={} box={ew:.0}x{eh:.0} ratio={ratio:.2}", near.0);
+        assert!(
+            (0.76..=1.28).contains(&ratio) && near.0 >= 40,
+            "{name} 近侧眼睛拉扁或过糊: area={} box={ew:.0}x{eh:.0} ratio={ratio:.2}",
+            near.0
+        );
+    }
+
+    // 2. 斜侧面与正侧面鸭嘴：橙色像素必须为单一连通块（零散落橙点）
+    for (name, heading) in [("front", -PI / 2.0), ("3/4-R", -0.85), ("3/4-L", -2.29), ("side", 0.0)] {
+        let s = State::still(Act::Idle, 0.5, heading, 1.6);
+        let (img, rig) = render_duck(&bare, &s, 2.0);
+        let (_, h) = img.dimensions();
+        // 头部下缘以上的橙色像素全部属于鸭嘴（排除下方橙色鸭脚）
+        let neck_y = (h as f32 - (rig.head.y - 24.0) * 2.0) as u32;
+        let orange = components(&img, &|_x, y, p| {
+            y < neck_y && p[3] > 200 && p[0] > 185 && p[1] > 95 && p[2] < 115 && (p[0] as i32 - p[2] as i32) > 95
+        });
+        assert_eq!(
+            orange.len(),
+            1,
+            "鸭嘴 {name} 存在碎点或分裂（连通块 {} 个）: {orange:?}",
+            orange.len()
+        );
+        assert!(orange[0].0 >= 120, "鸭嘴 {name} 面积过小: {}", orange[0].0);
+    }
+
+    // 3. 三种眼镜在背面、背斜侧和正侧面不翘出头部上方轮廓；爱心眼镜在正面与斜侧面完整盖住黑眼珠
+    for item in ["round-glasses", "sunglasses", "heart-glasses"] {
+        let mut o = Outfit::default();
+        o.set(Slot::Eyes, Some(Worn::new(item)));
+
+        for (vname, heading) in [("back", PI / 2.0), ("back-3/4", 2.25), ("side", 0.0)] {
+            let s = State::still(Act::Idle, 0.5, heading, 1.6);
+            let (bare_img, rig) = render_duck(&bare, &s, 1.0);
+            let (worn_img, _) = render_duck(&o, &s, 1.0);
+            let (w, h) = bare_img.dimensions();
+            // 背面/背斜侧：眼镜绝对不得在裸身轮廓之外多出任何不透明像素；
+            // 正侧面：眼镜不得在额头上方（y < 眼心以上 3px）多出任何突出像素。
+            let eye_top_y = (h as f32 - (rig.head.y + 7.0)) as u32;
+            let mut extra = 0usize;
+            let mut min_y = h;
+            for y in 0..h {
+                for x in 0..w {
+                    let wp = worn_img.get_pixel(x, y);
+                    let bp = bare_img.get_pixel(x, y);
+                    if wp[3] > 180 && bp[3] < 40 {
+                        if vname != "side" || y < eye_top_y {
+                            extra += 1;
+                            min_y = min_y.min(y);
+                        }
+                    }
+                }
+            }
+            eprintln!("glasses[{item} {vname}]: extra={extra} min_y={min_y} eye_top_y={eye_top_y}");
+            assert_eq!(
+                extra, 0,
+                "{item} 在 {vname} 视角超出头部轮廓（多出 {extra} 个不透明像素，最高 y={min_y} vs eye_top_y={eye_top_y}）"
+            );
+        }
+    }
+
+    // 爱心眼镜在正面与斜侧面应完全盖住黑眼珠（不露黑眼）
+    let mut heart = Outfit::default();
+    heart.set(Slot::Eyes, Some(Worn::new("heart-glasses")));
+    for (vname, heading) in [("front", -PI / 2.0), ("3/4-R", -0.85), ("3/4-L", -2.29)] {
+        let s = State::still(Act::Idle, 0.5, heading, 1.6);
+        let (img, rig) = render_duck(&heart, &s, 2.0);
+        let (_, h) = img.dimensions();
+        let hy = h as f32 - rig.head.y * 2.0;
+        let exposed_dark = img
+            .enumerate_pixels()
+            .filter(|&(_x, y, p)| (y as f32) < hy + 36.0 && p[3] > 220 && p[0] < 75 && p[1] < 75 && p[2] < 75)
+            .count();
+        assert_eq!(
+            exposed_dark, 0,
+            "爱心眼镜在 {vname} 视角仍有 {exposed_dark} 个黑眼珠像素露出"
+        );
+    }
+}

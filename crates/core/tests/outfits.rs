@@ -555,16 +555,18 @@ fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
         let hu = ff.uniforms.head_u;
         let l_len = (hl[0] * hl[0] + hl[1] * hl[1] + hl[2] * hl[2]).sqrt();
         let u_len = (hu[0] * hu[0] + hu[1] * hu[1] + hu[2] * hu[2]).sqrt();
-        let eye_l = 0.43 / l_len;
-        let eye_u = 0.03 / u_len;
+        assert!((l_len - 1.0).abs() < 1e-3 && (u_len - 1.0).abs() < 1e-3, "两足眼睛正交基应保持单位长度避免拉伸变形");
+        let eye_l = if hl[3] > 0.0 { hl[3] } else { 0.43 };
+        let eye_u = 0.03;
         let eye_dx = hc[3] * eye_l;
-        let eye_dy = hc[3] * eye_u * (hu[1] / u_len);
+        let eye_dy = hc[3] * eye_u * hu[1];
         // 收集镜片图元（去掉鼻梁和镜腿）
         let lens_pts: Vec<(f32, f32)> = ff.prims[bare_count..]
             .iter()
             .filter(|p| p.info[0] == CLOTH && (p.a[0] - hc[0]).abs() > 3.5 && (p.b[0] - hc[0]).abs() > 3.5)
             .filter(|p| {
-                ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt() < 10.0
+                let len = ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt();
+                !(p.a[3] < 1.2 && p.b[3] < 1.2 && len > 6.5)
             })
             .map(|p| (0.5 * (p.a[0] + p.b[0]), 0.5 * (p.a[1] + p.b[1])))
             .collect();
@@ -583,7 +585,7 @@ fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
             );
         }
 
-        // 镜腿不埋入头部且不夸张外翘
+        // 朝向镜头侧的镜腿不埋入头部且不夸张外翘（背向镜头侧由头部自然遮挡收拢）
         let fs = frame(&duck, &o, &side);
         let heads: Vec<_> = fs.prims[..bare_count].iter().filter(|p| p.info[0] == HEAD).collect();
         let temples: Vec<_> = fs.prims[bare_count..]
@@ -592,22 +594,25 @@ fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
                 p.info[0] == CLOTH
                     && p.a[3] < 1.5
                     && p.b[3] < 1.5
-                    && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt() > 10.0
+                    && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt() > 6.5
             })
             .collect();
-        assert_eq!(temples.len(), 2, "柯尔鸭戴 {item} 应有 2 条眼镜腿");
-        for seg in temples {
-            for k in 0..=16 {
-                let t = k as f32 / 16.0;
-                let pt = [
-                    seg.a[0] + (seg.b[0] - seg.a[0]) * t,
-                    seg.a[1] + (seg.b[1] - seg.a[1]) * t,
-                    seg.a[2] + (seg.b[2] - seg.a[2]) * t,
-                ];
-                let d_head = heads.iter().map(|h| capsule_sdf(pt, h.a, h.b)).fold(f32::INFINITY, f32::min);
-                assert!(d_head > -0.8, "柯尔鸭戴 {item} 镜腿埋入头部: {d_head:.2}");
-                assert!(d_head < 6.5, "柯尔鸭戴 {item} 镜腿外翘过远: {d_head:.2}");
-            }
+        assert!(!temples.is_empty(), "柯尔鸭戴 {item} 应有可见镜腿");
+        // 取离镜头更近的可见镜腿检验贴合度
+        let near_temple = temples
+            .into_iter()
+            .max_by(|a, b| (a.a[2] + a.b[2]).total_cmp(&(b.a[2] + b.b[2])))
+            .unwrap();
+        for k in 0..=16 {
+            let t = k as f32 / 16.0;
+            let pt = [
+                near_temple.a[0] + (near_temple.b[0] - near_temple.a[0]) * t,
+                near_temple.a[1] + (near_temple.b[1] - near_temple.a[1]) * t,
+                near_temple.a[2] + (near_temple.b[2] - near_temple.a[2]) * t,
+            ];
+            let d_head = heads.iter().map(|h| capsule_sdf(pt, h.a, h.b)).fold(f32::INFINITY, f32::min);
+            assert!(d_head > -0.8, "柯尔鸭戴 {item} 镜腿埋入头部: {d_head:.2}");
+            assert!(d_head < 6.5, "柯尔鸭戴 {item} 镜腿外翘过远: {d_head:.2}");
         }
     }
 

@@ -58,7 +58,7 @@ const REST: BipedPose = BipedPose {
     foot_l_pitch: 0.0,
     foot_r_pitch: 0.0,
     head_yaw: 0.0,
-    head_pitch: 0.16,
+    head_pitch: 0.06,
     head_roll: 0.0,
     body_roll: 0.0,
     body_pitch: 0.0,
@@ -436,18 +436,18 @@ fn target(s: &State) -> BipedPose {
             p.wing_r_tip = V3::mix(p.wing_r_tip, v3(-11.0, -30.0, 39.0), k);
         }
         Act::Purr => {
-            // 被抚摸：开心抖翅、橙色小脚原地踩踩
+            // 被抚摸：开心抖翅、橙色小脚微微原地踩踩（保持在肚子下方完整露出，不半截陷进肚皮）
             let w = sin(time * 28.0);
             p.head.y = w * 0.6;
             p.body_roll = sin(time * 10.0) * 0.08;
-            p.head_pitch = 0.20;
+            p.head_pitch = 0.12;
             p.tail_wag = sin(time * 12.0) * 0.5;
-            let (fl, flp) = foot_step(s.phase, 2.5, 3.8);
-            let (fr, frp) = foot_step(s.phase + 0.5, 2.5, 3.8);
-            p.foot_l += fl;
-            p.foot_l_pitch += flp;
-            p.foot_r += fr;
-            p.foot_r_pitch += frp;
+            let (fl, flp) = foot_step(s.phase, 2.0, 2.0);
+            let (fr, frp) = foot_step(s.phase + 0.5, 2.0, 2.0);
+            p.foot_l += fl + v3(2.2, 0.0, 0.0);
+            p.foot_l_pitch += flp * 0.6;
+            p.foot_r += fr + v3(2.2, 0.0, 0.0);
+            p.foot_r_pitch += frp * 0.6;
             p.wing_l_mid.y += 3.0 + w.abs() * 2.5;
             p.wing_l_tip.y += 4.5 + w.abs() * 3.0;
             p.wing_r_mid.y -= 3.0 + w.abs() * 2.5;
@@ -527,7 +527,7 @@ fn walk(p: &mut BipedPose, phase: f32) {
     p.chest.z += bob * 0.8;
     p.head.z += bob * 0.6;
     p.head_roll = -0.10 * sway;
-    p.head_pitch = 0.14;
+    p.head_pitch = 0.04;
     p.squash = bob * 0.02;
     p.tail_wag = -0.65 * sway;
 
@@ -576,7 +576,7 @@ fn sit(p: &mut BipedPose, time: f32) {
     p.pelvis_r = 23.2 + b * 0.2;
     p.chest_r = 18.8;
     p.body_pitch = 0.06;
-    p.head_pitch = 0.16;
+    p.head_pitch = 0.06;
     p.foot_l = v3(9.5, 10.2, 3.2);
     p.foot_r = v3(9.5, -10.2, 3.2);
     p.foot_l_pitch = -0.06;
@@ -596,9 +596,9 @@ fn sleep_pose(p: &mut BipedPose, time: f32, view_side: f32) {
     p.pelvis_r = 23.0 + b * 0.35;
     p.chest_r = 19.0;
     p.neck_r = 12.2;
-    p.head = v3(1.5, view_side * 1.5, 40.0 + b * 0.45);
-    p.head_yaw = view_side * 1.82;
-    p.head_pitch = -0.22;
+    p.head = v3(1.5, view_side * 1.5, 40.5 + b * 0.45);
+    p.head_yaw = view_side * 1.72;
+    p.head_pitch = -0.08;
     p.head_roll = view_side * 0.04;
     p.foot_l = v3(3.0, 9.2, 3.2);
     p.foot_r = v3(3.0, -9.2, 3.2);

@@ -902,9 +902,11 @@ fn call_duck_tail_wings_and_beak_stay_smooth_across_transitions() {
         let pick = |part: f32| {
             r.prims.iter().filter(|p| (p.info[0] - part).abs() < 0.1).map(|p| (p.a, p.b, p.up)).collect::<Vec<_>>()
         };
-        let mut beak = pick(11.0); // 上嘴 3 段 (Trim)
+        let mut wings = pick(3.0); // 翅根 2 段 (Foreleg)
+        wings.extend(pick(4.0)); // 翅尖 2 段 (Forelow)
+        let mut beak = pick(11.0); // 上嘴 1 段 (Trim)
         beak.extend(pick(10.0)); // 下嘴 1 段 (Cloth, 裸身无服装)
-        Parts { tail: pick(9.0), wings: pick(4.0), beak }
+        Parts { tail: pick(9.0), wings, beak }
     };
 
     let seg_dir = |a: [f32; 4], b: [f32; 4]| {
@@ -940,7 +942,7 @@ fn call_duck_tail_wings_and_beak_stay_smooth_across_transitions() {
             let now = extract(&body, &cat.state);
             assert_eq!(now.tail.len(), 2, "{label} 尾巴图元数应恒定");
             assert_eq!(now.wings.len(), 4, "{label} 翅膀图元数应恒定");
-            assert_eq!(now.beak.len(), 4, "{label} 鸭嘴图元数应恒定");
+            assert_eq!(now.beak.len(), 2, "{label} 鸭嘴图元数应恒定");
 
             if let Some((prev_act, old)) = &prev {
                 let measure_group =
