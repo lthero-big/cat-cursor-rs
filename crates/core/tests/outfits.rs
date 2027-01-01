@@ -14,6 +14,9 @@ fn broken(change: impl FnOnce(&mut Value)) -> String {
 fn animals() -> Vec<Character> {
     builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect()
 }
+fn rig_characters() -> Vec<Character> {
+    builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_) | Look::Biped(_))).collect()
+}
 fn frame(c: &Character, o: &Outfit, s: &State) -> RigFrame {
     let mut p = Puppet::new(c);
     assert_eq!(p.wear(o, Wardrobe::builtin()), Vec::<String>::new());
@@ -48,7 +51,7 @@ fn default_outfits_exist() {
 #[test]
 fn six_garments_fit_the_limit_in_every_move() {
     let (outfit, mut most) = (fullest(), 0);
-    for c in animals() {
+    for c in rig_characters() {
         for act in Act::ALL {
             for i in 0..12 {
                 let f = frame(&c, &outfit, &State::still(act, i as f32 * 0.21, i as f32 * PI / 6.0, 1.6));
@@ -169,6 +172,12 @@ fn characters_survive_saving() {
                     s.eyes.color = [0.2, 0.8, 0.4];
                     // 正好取到允许范围的两端
                     (s.eyes.pupil_size, s.eyes.size, s.ears.size) = (1.0, 0.3, 0.2);
+                } else if let Look::Biped(s) = &mut c.look {
+                    s.coat.fur = [1.0, 0.8, 0.2];
+                    s.coat.fur2 = [0.8, 0.6, 0.2];
+                    s.coat.pattern = Pattern::Feather;
+                    s.eyes.color = [0.2, 0.2, 0.2];
+                    (s.eyes.pupil_size, s.eyes.size) = (1.0, 0.3);
                 }
             }
             let text = c.to_json().to_string();
@@ -370,9 +379,8 @@ fn headphone_band_stays_outside_head_and_ears_for_every_character() {
         assert_eq!(band.len(), 6, "{} 头梁段数异常", c.id);
 
         // 左右两半在头顶相连，且各自与下一段首尾连续
-        let gap = |u: [f32; 4], v: [f32; 4]| {
-            ((u[0] - v[0]).powi(2) + (u[1] - v[1]).powi(2) + (u[2] - v[2]).powi(2)).sqrt()
-        };
+        let gap =
+            |u: [f32; 4], v: [f32; 4]| ((u[0] - v[0]).powi(2) + (u[1] - v[1]).powi(2) + (u[2] - v[2]).powi(2)).sqrt();
         assert!(gap(band[0].a, band[1].a) < 1e-2, "{} 头梁顶部左右未闭合", c.id);
         for side in 0..2 {
             assert!(gap(band[side].b, band[2 + side].a) < 1e-2, "{} 头梁第 1-2 段断开", c.id);
@@ -418,8 +426,7 @@ fn glasses_temples_stay_outside_head_for_every_character() {
                 p.info[0] == CLOTH
                     && p.a[3] < 1.5
                     && p.b[3] < 1.5
-                    && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt()
-                        > 10.0
+                    && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt() > 10.0
             })
             .collect();
         assert_eq!(temples.len(), 2, "{} 戴 {item} 应有 2 条眼镜腿", c.id);
@@ -490,6 +497,138 @@ fn sneakers_follow_the_paw_batting_the_dot() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// 柯尔鸭（两足体型）换装校验：两脚穿鞋贴合不穿模、三种眼镜镜片对准眼睛且镜腿贴合头部、头戴式耳机不埋头。
+#[test]
+fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
+    const HEAD: f32 = 2.0;
+    let duck = builtins().into_iter().find(|c| c.id == "duck").expect("内置应有柯尔鸭");
+
+    // 1. 方案 A：两只脚鞋子在全部动作下各 2 只，且鸭蹼收拢在鞋腔内不穿模
+    let bare_count = frame(&duck, &Outfit::default(), &State::default()).prims.len();
+    for shoe_id in ["sneakers", "rain-boots", "ankle-boots"] {
+        let mut o = Outfit::default();
+        o.set(Slot::Feet, Some(Worn::new(shoe_id)));
+        for act in Act::ALL {
+            for i in 0..8 {
+                let f = frame(&duck, &o, &State::still(act, i as f32 * 0.27, i as f32 * 0.8, 1.6));
+                let shoes: Vec<_> = f.prims[bare_count..].iter().filter(|p| p.info[0] == CLOTH).collect();
+                // 鞋子（尤其是雨靴）绝不把前腿染色涂到两足角色的翅膀（Part::Forelow = 4）上
+                assert_eq!(f.uniforms.paint[4 + 7].color[3], 0.0, "{shoe_id} 不应给两足翅膀染色");
+                // sneakers 1 段主色/脚，rain-boots 1 段主色/脚，ankle-boots 2 段主色/脚
+                let per_foot = if shoe_id == "ankle-boots" { 2 } else { 1 };
+                assert_eq!(shoes.len(), per_foot * 2, "{shoe_id} {act:?} 应只穿在两只脚上");
+                // 脚蹼 6 段脚趾应全部靠近对应鞋子中心且半径小于鞋面
+                let paws: Vec<_> = f.prims[..bare_count].iter().filter(|p| p.info[0] == PAW).collect();
+                assert_eq!(paws.len(), 8, "两腿 2 段 + 两脚收拢脚蹼 6 段");
+                for foot_idx in 0..2 {
+                    let shoe = shoes[foot_idx * per_foot];
+                    for toe in &paws[foot_idx * 4 + 1..foot_idx * 4 + 4] {
+                        let gap_a = (0..3).map(|k| (toe.a[k] - shoe.a[k]).powi(2)).sum::<f32>().sqrt();
+                        let gap_b = (0..3).map(|k| (toe.b[k] - shoe.b[k]).powi(2)).sum::<f32>().sqrt();
+                        assert!(
+                            gap_a < 4.5 && gap_b < 5.5 && toe.b[3] < shoe.b[3],
+                            "{shoe_id} {act:?} foot#{foot_idx} 鸭蹼未收进鞋内: gap=({gap_a:.2},{gap_b:.2}) r=({:.2},{:.2})",
+                            toe.b[3],
+                            shoe.b[3]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 三种眼镜：正面镜片中心对准眼睛，侧面镜腿在头部表面外且不夸张外翘
+    let front = State::still(Act::Idle, 0.6, -PI / 2.0, 1.6);
+    let side = State::still(Act::Idle, 0.6, -2.35, 1.6);
+    for item in ["round-glasses", "sunglasses", "heart-glasses"] {
+        let mut o = Outfit::default();
+        o.set(Slot::Eyes, Some(Worn::new(item)));
+
+        // 正面镜片中心对准眼球投影位置
+        let ff = frame(&duck, &o, &front);
+        let hc = ff.uniforms.head_c;
+        let hl = ff.uniforms.head_l;
+        let hu = ff.uniforms.head_u;
+        let l_len = (hl[0] * hl[0] + hl[1] * hl[1] + hl[2] * hl[2]).sqrt();
+        let u_len = (hu[0] * hu[0] + hu[1] * hu[1] + hu[2] * hu[2]).sqrt();
+        let eye_l = 0.43 / l_len;
+        let eye_u = 0.03 / u_len;
+        let eye_dx = hc[3] * eye_l;
+        let eye_dy = hc[3] * eye_u * (hu[1] / u_len);
+        // 收集镜片图元（去掉鼻梁和镜腿）
+        let lens_pts: Vec<(f32, f32)> = ff.prims[bare_count..]
+            .iter()
+            .filter(|p| p.info[0] == CLOTH && (p.a[0] - hc[0]).abs() > 3.5 && (p.b[0] - hc[0]).abs() > 3.5)
+            .filter(|p| {
+                ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt() < 10.0
+            })
+            .map(|p| (0.5 * (p.a[0] + p.b[0]), 0.5 * (p.a[1] + p.b[1])))
+            .collect();
+        assert!(!lens_pts.is_empty(), "柯尔鸭戴 {item} 应有镜片图元");
+        for sign in [-1.0f32, 1.0] {
+            let side_pts: Vec<_> = lens_pts.iter().copied().filter(|(x, _)| (*x - hc[0]) * sign > 0.0).collect();
+            assert!(!side_pts.is_empty());
+            let avg_x = side_pts.iter().map(|p| p.0).sum::<f32>() / side_pts.len() as f32;
+            let avg_y = side_pts.iter().map(|p| p.1).sum::<f32>() / side_pts.len() as f32;
+            let target_x = hc[0] + sign * eye_dx;
+            let target_y = hc[1] + eye_dy;
+            let err = (avg_x - target_x).hypot(avg_y - target_y);
+            assert!(
+                err < 4.5,
+                "柯尔鸭戴 {item} 正面镜片未对准眼睛：镜片中心 ({avg_x:.1},{avg_y:.1}) vs 眼心 ({target_x:.1},{target_y:.1}) 偏差 {err:.2}"
+            );
+        }
+
+        // 镜腿不埋入头部且不夸张外翘
+        let fs = frame(&duck, &o, &side);
+        let heads: Vec<_> = fs.prims[..bare_count].iter().filter(|p| p.info[0] == HEAD).collect();
+        let temples: Vec<_> = fs.prims[bare_count..]
+            .iter()
+            .filter(|p| {
+                p.info[0] == CLOTH
+                    && p.a[3] < 1.5
+                    && p.b[3] < 1.5
+                    && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt() > 10.0
+            })
+            .collect();
+        assert_eq!(temples.len(), 2, "柯尔鸭戴 {item} 应有 2 条眼镜腿");
+        for seg in temples {
+            for k in 0..=16 {
+                let t = k as f32 / 16.0;
+                let pt = [
+                    seg.a[0] + (seg.b[0] - seg.a[0]) * t,
+                    seg.a[1] + (seg.b[1] - seg.a[1]) * t,
+                    seg.a[2] + (seg.b[2] - seg.a[2]) * t,
+                ];
+                let d_head = heads.iter().map(|h| capsule_sdf(pt, h.a, h.b)).fold(f32::INFINITY, f32::min);
+                assert!(d_head > -0.8, "柯尔鸭戴 {item} 镜腿埋入头部: {d_head:.2}");
+                assert!(d_head < 6.5, "柯尔鸭戴 {item} 镜腿外翘过远: {d_head:.2}");
+            }
+        }
+    }
+
+    // 3. 头戴式耳机头梁位于头部外侧
+    let mut hp = Outfit::default();
+    hp.set(Slot::Ears, Some(Worn::new("headphones")));
+    let fh = frame(&duck, &hp, &State::still(Act::Idle, 0.6, -1.65, 1.6));
+    let heads: Vec<_> = fh.prims[..bare_count].iter().filter(|p| p.info[0] == HEAD).collect();
+    let band: Vec<_> =
+        fh.prims[bare_count..].iter().filter(|p| p.info[0] == CLOTH && p.a[3] < 4.0 && p.b[3] < 4.0).collect();
+    assert_eq!(band.len(), 6);
+    for seg in band {
+        for k in 0..=12 {
+            let t = k as f32 / 12.0;
+            let pt = [
+                seg.a[0] + (seg.b[0] - seg.a[0]) * t,
+                seg.a[1] + (seg.b[1] - seg.a[1]) * t,
+                seg.a[2] + (seg.b[2] - seg.a[2]) * t,
+            ];
+            let dh = heads.iter().map(|h| capsule_sdf(pt, h.a, h.b)).fold(f32::INFINITY, f32::min);
+            assert!(dh > -0.5, "柯尔鸭头戴式耳机头梁埋入头部: {dh:.2}");
         }
     }
 }

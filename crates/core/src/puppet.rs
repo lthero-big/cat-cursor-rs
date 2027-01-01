@@ -1,4 +1,5 @@
 use crate::{
+    biped::Biped,
     picture::{self, PictureFrame, PictureSpec},
     quadruped::{Quadruped, Rgb, RigFrame},
     Character, Look, Outfit, State, Wardrobe,
@@ -16,6 +17,7 @@ impl Body for () {
 /// 一个角色的身体。新增一类角色时，在这里加一种，状态机和跟随逻辑不用动。
 pub enum Puppet {
     Quadruped(Box<Quadruped>),
+    Biped(Box<Biped>),
     Picture(PictureSpec, Option<PictureFrame>),
 }
 
@@ -29,6 +31,7 @@ impl Puppet {
     pub fn new(c: &Character) -> Self {
         let mut p = match &c.look {
             Look::Quadruped(s) => Puppet::Quadruped(Box::new(Quadruped::new((**s).clone()))),
+            Look::Biped(s) => Puppet::Biped(Box::new(Biped::new((**s).clone()))),
             Look::Picture(s) => Puppet::Picture(s.clone(), None),
         };
         p.wear(&c.outfit, Wardrobe::builtin());
@@ -42,25 +45,34 @@ impl Puppet {
                 q.wear(&on);
                 problems
             }
+            Puppet::Biped(b) => {
+                let (on, problems) = outfit.dress(wardrobe);
+                b.wear(&on);
+                problems
+            }
             Puppet::Picture(..) => Vec::new(),
         }
     }
     /// 调整描边粗细倍率（0..=2，1 为默认）与颜色（`None` 用角色自带颜色）。图片角色不支持，什么也不做。
     pub fn set_outline(&mut self, width_scale: f32, color: Option<Rgb>) {
-        if let Puppet::Quadruped(q) = self {
-            q.set_outline(width_scale, color);
+        match self {
+            Puppet::Quadruped(q) => q.set_outline(width_scale, color),
+            Puppet::Biped(b) => b.set_outline(width_scale, color),
+            Puppet::Picture(..) => {}
         }
     }
     /// 跳过过渡，直接摆成 `state` 的样子，用来出静态图。
     pub fn snap(&mut self, state: &State) {
         match self {
             Puppet::Quadruped(q) => q.snap(state),
+            Puppet::Biped(b) => b.snap(state),
             Puppet::Picture(spec, frame) => *frame = Some(picture::draw(spec, state)),
         }
     }
     pub fn draw(&self, state: &State) -> Drawing {
         match self {
             Puppet::Quadruped(q) => Drawing::Rig(Box::new(q.draw(state))),
+            Puppet::Biped(b) => Drawing::Rig(Box::new(b.draw(state))),
             Puppet::Picture(s, frame) => Drawing::Picture(frame.unwrap_or_else(|| picture::draw(s, state))),
         }
     }
@@ -70,6 +82,7 @@ impl Body for Puppet {
     fn tick(&mut self, state: &State, dt: f32) {
         match self {
             Puppet::Quadruped(q) => q.tick(state, dt),
+            Puppet::Biped(b) => b.tick(state, dt),
             Puppet::Picture(spec, frame) => {
                 let target = picture::draw(spec, state);
                 *frame = Some(frame.map_or(target, |old| old.approach(target, dt)));

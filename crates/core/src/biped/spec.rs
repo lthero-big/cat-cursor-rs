@@ -1,0 +1,78 @@
+use crate::quadruped::{Coat, Ears, EyeSpec, Muzzle, Nose, Rgb};
+
+/// 两足角色的外观参数。只描述体型、部件与配色，不写死物种，后续企鹅、小鸭、拟人角色均可复用。
+#[derive(Clone, Debug, PartialEq)]
+pub struct BipedSpec {
+    /// 整体胖瘦，1 为标准。
+    pub chub: f32,
+    /// 下身（圆肚）相对胸部的饱满倍率，1 为标准。
+    pub belly: f32,
+    /// 头的大小，1 为标准。
+    pub head: f32,
+    /// 脸颊宽度倍率，1 为标准。
+    pub head_width: f32,
+    /// 眼距比例（相对头球半径），0.43 为四足默认，鸭子等鸟类可用约 0.56–0.62。
+    pub eye_sep: f32,
+    pub coat: Coat,
+    pub eyes: EyeSpec,
+    pub ears: Option<Ears>,
+    pub bill: Option<Bill>,
+    pub muzzle: Option<Muzzle>,
+    pub nose: Option<Nose>,
+    pub arms: ArmStyle,
+    pub feet: FootStyle,
+    pub tail: BipedTail,
+    pub outline: Rgb,
+    pub outline_width: f32,
+}
+
+/// 鸟类扁嘴或喙，单位为骨骼单位。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bill {
+    /// 半宽，决定正面扁嘴宽度。
+    pub width: f32,
+    /// 从头中心向前伸出的距离。
+    pub length: f32,
+    /// 扁嘴厚度（胶囊半径）。
+    pub thickness: f32,
+    /// 嘴相对头中心的下移距离。
+    pub drop: f32,
+    /// 上嘴（及闭嘴时整体）颜色。
+    pub color: Rgb,
+    /// 张嘴时下嘴颜色；省略则与上嘴同色。
+    pub lower_color: Option<Rgb>,
+}
+
+/// 上肢形态：翅膀或手臂。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ArmStyle {
+    /// 贴身可展开的翅膀（鸭子、企鹅、小鸟等）。
+    Wing { span: f32, width: f32 },
+    /// 通用两段式手臂（站立小动物、拟人角色等）。
+    Arm { length: f32, thickness: f32 },
+}
+
+/// 脚部形态：鸭蹼或普通双脚。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FootStyle {
+    /// 三趾扇形鸭蹼。
+    Webbed { width: f32, length: f32 },
+    /// 常规两足脚掌。
+    Paw { length: f32, radius: f32 },
+}
+
+/// 两足尾巴形态。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BipedTail {
+    None,
+    /// 微翘的短尾羽（鸭子等）。
+    Tuft {
+        size: f32,
+        lift: f32,
+    },
+    /// 短圆绒球尾。
+    Puff {
+        size: f32,
+        white: bool,
+    },
+}

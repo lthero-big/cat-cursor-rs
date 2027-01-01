@@ -49,6 +49,7 @@ fn builtins_load() {
         "samoyed",
         "frenchie",
         "poodle",
+        "duck",
     ];
     assert_eq!(ids, expected);
     assert!(!ids.contains(&"frog"), "内置青蛙应已移除");
@@ -74,11 +75,14 @@ fn errors_name_the_field_and_what_is_expected() {
         (broken(|v| drop(v.as_object_mut().unwrap().remove("tail"))), &["tail 缺少这个字段"]),
         (broken(|v| v["ears"]["size"] = json!("big")), &["ears.size", "0.2 到 2", "\"big\""]),
         (broken(|v| v["body"]["chub"] = json!(99)), &["body.chub", "0.5 到 2", "99"]),
-        (broken(|v| v["ears"]["shape"] = json!("square")), &["ears.shape", "pointed、long、round、floppy、bat、semi_flop"]),
+        (
+            broken(|v| v["ears"]["shape"] = json!("square")),
+            &["ears.shape", "pointed、long、round、floppy、bat、semi_flop"],
+        ),
         (broken(|v| v["coat"]["fur"] = json!("#E2642B")), &["coat.fur", "六位颜色"]),
         (broken(|v| v["eyes"] = json!(3)), &["eyes 应为一组字段"]),
         (broken(|v| v["ears"]["colour"] = json!("000000")), &["ears.colour 是不认识的字段"]),
-        (broken(|v| v["kind"] = json!("biped")), &["kind", "quadruped、picture", "biped"]),
+        (broken(|v| v["kind"] = json!("winged")), &["kind", "quadruped、biped、picture", "winged"]),
         (broken(|v| v["schema_version"] = json!(2)), &["schema_version 应为 1，实际是 2"]),
         (broken(|v| drop(v.as_object_mut().unwrap().remove("schema_version"))), &["schema_version 缺少"]),
     ];

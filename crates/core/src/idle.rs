@@ -1,6 +1,6 @@
 //! 闲置动作只采样姿势，并集中存放各动作的时长、权重与适用场景。
 //! 时间来自 State，打断时沿用骨骼弹簧、图片限速和 spin_offset。
-use crate::{math::*, quadruped::Pose, PictureFrame, Rng};
+use crate::{biped::BipedPose, math::*, quadruped::Pose, PictureFrame, Rng};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IdleMove {
@@ -195,6 +195,71 @@ impl IdleMove {
         p.hr.x += m.retreat_x;
         p.fr.x -= m.retreat_x;
         p.hl.x -= m.retreat_x;
+    }
+
+    pub(crate) fn biped_pose(self, t: f32, p: &mut BipedPose) {
+        let m = self.motion(t);
+        p.body_roll += 0.16 * m.sway;
+        p.pelvis.y += 4.5 * m.sway;
+        p.chest.y += 3.0 * m.sway;
+        p.head.y += 2.2 * m.sway;
+        p.head_roll += 0.14 * m.sway;
+        p.tail_wag += 0.85 * m.sway;
+
+        // 压低蓄力 / 点头 / 浮水揣翅趴着
+        p.pelvis.z -= 7.0 * m.crouch + 3.0 * m.beat + 11.5 * m.loaf;
+        p.chest.z -= 9.0 * m.crouch + 5.0 * m.beat + 13.5 * m.loaf;
+        p.head.x += 4.0 * m.beat + 1.0 * m.loaf;
+        p.head.z -= 11.0 * m.crouch + 11.0 * m.beat + 15.0 * m.loaf;
+        p.body_pitch += 0.22 * m.crouch + 0.12 * m.beat + 0.08 * m.loaf;
+        p.head_pitch -= 0.58 * m.beat + 0.06 * m.loaf;
+        p.eye_open -= 0.48 * m.loaf;
+        p.lift += m.lift * 0.9;
+        p.squash -= 0.12 * m.compress + 0.05 * m.beat;
+        p.mouth += 0.35 * m.lift / 27.0;
+
+        // 翅膀跟着扭动、扑跳、蹦跳与转圈展开，趴着时贴身收拢
+        let spread = m.reach * 8.0
+            + (m.lift / 27.0) * 9.0
+            + m.sway.abs() * 3.0
+            + (self == Self::Spin) as u8 as f32 * 5.0 * m.step.abs();
+        let wing_up = m.reach * 6.0 + (m.lift / 27.0) * 10.0 - 11.5 * m.loaf - 5.0 * m.crouch;
+        p.wing_l_mid.y += spread * 0.7;
+        p.wing_l_tip.y += spread;
+        p.wing_l_mid.z += wing_up * 0.8;
+        p.wing_l_tip.z += wing_up;
+        p.wing_r_mid.y -= spread * 0.7;
+        p.wing_r_tip.y -= spread;
+        p.wing_r_mid.z += wing_up * 0.8;
+        p.wing_r_tip.z += wing_up;
+        if m.reach > 0.0 {
+            p.wing_l_mid.x += 10.0 * m.reach;
+            p.wing_r_mid.x += 10.0 * m.reach;
+            p.wing_l_tip.x += 16.0 * m.reach;
+            p.wing_r_tip.x += 16.0 * m.reach;
+            p.wing_l_tip.y += 6.0 * m.reach;
+            p.wing_r_tip.y -= 6.0 * m.reach;
+        }
+
+        // 扑跳整体前移（收在画布安全范围内），落地后交替小碎步退回防打滑
+        let fwd = m.forward * 0.72;
+        for joint in [
+            &mut p.pelvis,
+            &mut p.chest,
+            &mut p.head,
+            &mut p.wing_l_mid,
+            &mut p.wing_l_tip,
+            &mut p.wing_r_mid,
+            &mut p.wing_r_tip,
+            &mut p.foot_l,
+            &mut p.foot_r,
+        ] {
+            joint.x += fwd;
+        }
+        p.foot_l.z += 6.5 * m.step.max(0.0);
+        p.foot_r.z += 6.5 * (-m.step).max(0.0);
+        p.foot_l.x += m.retreat_x + 4.0 * m.loaf;
+        p.foot_r.x -= m.retreat_x - 4.0 * m.loaf;
     }
 
     pub(crate) fn picture(self, t: f32, dir: f32, p: &mut PictureFrame) {

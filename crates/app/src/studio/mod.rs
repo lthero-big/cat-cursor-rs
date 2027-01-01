@@ -47,6 +47,7 @@ pub fn name(c: &Character) -> &str {
         "samoyed" => "萨摩耶",
         "frenchie" => "法斗",
         "poodle" => "泰迪",
+        "duck" => "柯尔鸭",
         _ => &c.name,
     }
 }
@@ -326,6 +327,7 @@ impl Studio {
                         let c = &self.all[selected(&self.settings, &self.all)];
                         let base = match &c.look {
                             Look::Quadruped(q) => wardrobe::hex(q.outline),
+                            Look::Biped(b) => wardrobe::hex(b.outline),
                             Look::Picture(p) => wardrobe::hex(p.outline),
                         };
                         self.hsv = wardrobe::to_hsv(self.settings.outline_hex().unwrap_or(base));
@@ -689,17 +691,27 @@ mod tests {
         ui.wheel(-100);
         ui.frame(0.6);
         assert_eq!(ui.scroll, 0);
-        // 角色页超过三行时可以滚动选到底部新狗，滚出顶部的卡片不再响应点击
+        // 角色页超过三行时可以滚动选到底部新狗和柯尔鸭，滚出顶部的卡片不再响应点击
         press(&mut ui, Page(0));
-        assert_eq!(ui.all.len(), 20);
+        assert_eq!(ui.all.len(), 21);
         assert!(ui.all.iter().all(|c| c.id != "frog"));
         let poodle = ui.all.iter().position(|c| c.id == "poodle").unwrap();
+        let duck = ui.all.iter().position(|c| c.id == "duck").unwrap();
+        assert_eq!(name(&ui.all[duck]), "柯尔鸭");
         ui.wheel(5);
         ui.frame(0.6);
         assert!(ui.scroll > 0);
         assert!(ui.canvas.hits.iter().all(|(r, a)| !matches!(a, Pick(_)) || r.y >= 138));
         press(&mut ui, Pick(poodle));
         assert_eq!(ui.settings.selected, "poodle");
+        ui.wheel(5);
+        ui.frame(0.6);
+        press(&mut ui, Pick(duck));
+        assert_eq!(ui.settings.selected, "duck");
+        // 柯尔鸭支持完整换装（含两只脚鞋子）
+        press(&mut ui, Page(1));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| matches!(a, Tab(_))));
+        press(&mut ui, Page(0));
         ui.wheel(-100);
         ui.frame(0.6);
         assert_eq!(ui.scroll, 0);

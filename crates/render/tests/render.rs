@@ -197,7 +197,9 @@ fn dressed_animals_are_whole_and_inside_the_canvas() {
         }
     }
     // 8 只新狗：每只穿满 1 套轮换服装跑全 22 动作，其余 3 套跑关键大跨度动作
-    for (idx, id) in ["shiba", "corgi", "golden", "husky", "border-collie", "samoyed", "frenchie", "poodle"].into_iter().enumerate() {
+    for (idx, id) in
+        ["shiba", "corgi", "golden", "husky", "border-collie", "samoyed", "frenchie", "poodle"].into_iter().enumerate()
+    {
         let c = all.iter().find(|c| c.id == id).unwrap();
         let primary = idx % outfits.len();
         for act in Act::ALL {
@@ -209,12 +211,9 @@ fn dressed_animals_are_whole_and_inside_the_canvas() {
             if oi == primary {
                 continue;
             }
-            for (act, t, heading) in [
-                (Act::Idle, 0.6, -0.85),
-                (Act::Run, 0.1, -2.3),
-                (Act::Sit, 0.6, PI / 2.0),
-                (Act::Fall, 1.4, PI / 2.0),
-            ] {
+            for (act, t, heading) in
+                [(Act::Idle, 0.6, -0.85), (Act::Run, 0.1, -2.3), (Act::Sit, 0.6, PI / 2.0), (Act::Fall, 1.4, PI / 2.0)]
+            {
                 check_frame(gpu, c, outfit, act, t, heading);
             }
         }
@@ -318,7 +317,7 @@ fn bat_cursor_fits_canvas_with_shoes() {
     for (row, c) in all.iter().enumerate() {
         let skin = gpu.load(c).unwrap();
         let mut puppet = Puppet::new(c);
-        if matches!(c.look, Look::Quadruped(_)) {
+        if !matches!(c.look, Look::Picture(_)) {
             let mut outfit = Outfit::default();
             outfit.set(Slot::Feet, Some(Worn::new("sneakers")));
             assert!(puppet.wear(&outfit, Wardrobe::builtin()).is_empty());
@@ -361,8 +360,10 @@ fn idle_moves_stay_whole_and_in_bounds() {
         let skin = gpu.load(&c).unwrap();
         let mut puppet = cat_core::Puppet::new(&c);
         // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机）+ 其余新狗穿满与耳机
-        let check_all_outfits =
-            matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster" | "corgi" | "samoyed");
+        let check_all_outfits = matches!(
+            c.id.as_str(),
+            "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster" | "corgi" | "samoyed" | "duck"
+        );
         let is_other_dog =
             matches!(c.id.as_str(), "shiba" | "golden" | "husky" | "border-collie" | "frenchie" | "poodle");
         let variants: Vec<Option<&Outfit>> = if check_all_outfits {
@@ -411,7 +412,13 @@ fn diff_box(a: &RgbaImage, b: &RgbaImage) -> (usize, Option<(u32, u32, u32, u32)
 }
 
 /// 通过把 `butt[3]` 置 0 与正常帧逐像素对比，精确分离小「x」的像素。
-fn butt_mark_diff(gpu: &Offscreen, c: &Character, outfit: &Outfit, state: &State, scale: f32) -> (usize, Option<(u32, u32, u32, u32)>, cat_core::quadruped::RigFrame) {
+fn butt_mark_diff(
+    gpu: &Offscreen,
+    c: &Character,
+    outfit: &Outfit,
+    state: &State,
+    scale: f32,
+) -> (usize, Option<(u32, u32, u32, u32)>, cat_core::quadruped::RigFrame) {
     let skin = gpu.load(c).unwrap();
     let mut puppet = cat_core::Puppet::new(c);
     puppet.wear(outfit, Wardrobe::builtin());
@@ -501,7 +508,8 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
         );
     }
     // 尾巴垂到臀部正中（玩毛线球 t=0 时 tail_side=0、tail_base.z=-4）时，小「x」被尾巴遮挡。
-    let (tail_blocked, _, _) = butt_mark_diff(gpu, cat, &Outfit::default(), &State::still_play(Toy::Yarn, 0.0, PI / 2.0), 1.0);
+    let (tail_blocked, _, _) =
+        butt_mark_diff(gpu, cat, &Outfit::default(), &State::still_play(Toy::Yarn, 0.0, PI / 2.0), 1.0);
     assert_eq!(tail_blocked, 0, "尾巴挡在臀部正中时小「x」应被尾巴遮挡");
 
     // 3. 服装遮挡：背带裤盖住臀部时不显示；披风在坐姿下垂盖住臀部时显著遮挡；毛衣不盖臀部时正常显示。
@@ -537,10 +545,10 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
 fn outline_width_zero_max_and_custom_color() {
     let mut lock = one_at_a_time();
     let gpu = lock.fast();
-    let quadrupeds: Vec<_> = builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect();
+    let rigged: Vec<_> = builtins().into_iter().filter(|c| !matches!(c.look, Look::Picture(_))).collect();
 
     // 1. 描边粗细为 0 时，不同描边颜色应产生逐像素完全相同的画面（证明完全无描边残留）。
-    let midnight = quadrupeds.iter().find(|c| c.id == "midnight").unwrap();
+    let midnight = rigged.iter().find(|c| c.id == "midnight").unwrap();
     let skin = gpu.load(midnight).unwrap();
     let s = State::still(Act::Idle, 0.6, -0.85, 1.6);
     let mut p_white = cat_core::Puppet::new(midnight);
@@ -576,7 +584,7 @@ fn outline_width_zero_max_and_custom_color() {
         (Toy::Mouse, &[0.8, 2.95, 3.8, 5.1]),
         (Toy::Feather, &[0.3, 1.1, 2.25, 2.55]),
     ];
-    for c in &quadrupeds {
+    for c in &rigged {
         let skin = gpu.load(c).unwrap();
         let mut puppet = cat_core::Puppet::new(c);
         puppet.set_outline(2.0, None);
@@ -610,7 +618,17 @@ fn outline_width_zero_max_and_custom_color() {
         // 小鱼周期（代表体型 0.1 秒密采，其余 0.2 秒采样，覆盖仰面蹬腿阶段）。
         let fish_step = if matches!(
             c.id.as_str(),
-            "midnight" | "bunny" | "fox" | "bear" | "puppy" | "hamster" | "corgi" | "frenchie" | "samoyed" | "husky"
+            "midnight"
+                | "bunny"
+                | "fox"
+                | "bear"
+                | "puppy"
+                | "hamster"
+                | "corgi"
+                | "frenchie"
+                | "samoyed"
+                | "husky"
+                | "duck"
         ) {
             1
         } else {
@@ -626,8 +644,9 @@ fn outline_width_zero_max_and_custom_color() {
         }
     }
     // 穿满衣服的代表体型（含兔子长耳、狐狸蓬尾、熊/仓鼠胖体型及柯基/法斗/萨摩耶/泰迪等代表新狗）在最粗描边下也不出画布。
-    for id in ["midnight", "bunny", "fox", "bear", "puppy", "hamster", "corgi", "frenchie", "samoyed", "poodle"] {
-        let c = quadrupeds.iter().find(|c| c.id == id).unwrap();
+    for id in ["midnight", "bunny", "fox", "bear", "puppy", "hamster", "corgi", "frenchie", "samoyed", "poodle", "duck"]
+    {
+        let c = rigged.iter().find(|c| c.id == id).unwrap();
         let skin = gpu.load(c).unwrap();
         for (oi, outfit) in outfits.iter().enumerate() {
             let mut puppet = cat_core::Puppet::new(c);

@@ -8,7 +8,7 @@ mod common;
 use common::one_at_a_time;
 
 fn animals() -> Vec<Character> {
-    builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect()
+    builtins().into_iter().filter(|c| !matches!(c.look, Look::Picture(_))).collect()
 }
 
 /// 每个部位里占骨头最多的一件，包括最大的帽子。
@@ -121,7 +121,7 @@ fn characters_stay_within_budget() {
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
                 // 只画一部分角色，其余的面积规律相同
-                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);
@@ -135,7 +135,7 @@ fn characters_stay_within_budget() {
                 let drawing = posed(&c, &outfit, &s);
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
-                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);
