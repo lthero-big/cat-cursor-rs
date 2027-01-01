@@ -376,10 +376,7 @@ jobs:
   site-bench-windows:
     needs: site
     runs-on: windows-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -389,20 +386,10 @@ jobs:
         with:
           name: site-dist
           path: site/dist
-      - name: Benchmark v7 on Windows D3D11 (1920x1080 @ 1.0x, 4 phases, strict gate)
+      - name: Benchmark landing page on Windows D3D11 (1920x1080 @ 1.0x, 4 phases, strict gate)
         run: node site/scripts/bench-site.mjs --runs 3 --dpr 1 --dist site/dist --gate --out site-bench-windows-1x.json
-      - name: Benchmark v7 on Windows D3D11 (1920x1080 @ 1.5x, 4 phases)
-        if: always()
-        run: node site/scripts/bench-site.mjs --runs 3 --dpr 1.5 --dist site/dist --out site-bench-windows-1.5x.json
-      - name: Measure v6 baseline (d62f9cc) on same Windows runner for comparison
-        if: always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh run download 53151335315 -n site-dist -D v6-dist
-          node site/scripts/bench-site.mjs --runs 1 --dpr 1 --dist v6-dist --out site-bench-windows-v6-1x.json
-          node site/scripts/bench-site.mjs --runs 1 --dpr 1.5 --dist v6-dist --out site-bench-windows-v6-1.5x.json
+      - name: Benchmark landing page on Windows D3D11 (1920x1080 @ 1.5x, 4 phases, strict gate)
+        run: node site/scripts/bench-site.mjs --runs 3 --dpr 1.5 --dist site/dist --gate --out site-bench-windows-1.5x.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
