@@ -185,8 +185,8 @@ fn dressed_animals_are_whole_and_inside_the_canvas() {
         assert_eq!(pieces(&i), 1, "{what}：有东西脱落");
     };
     let gpu = lock.fast();
-    // 六种原代表体型全 4 套 × 全 22 动作
-    for id in ["marmalade", "fox", "bunny", "bear", "puppy", "hamster"] {
+    // 七种代表体型（含两足柯尔鸭）全 4 套 × 全 22 动作
+    for id in ["marmalade", "fox", "bunny", "bear", "puppy", "hamster", "duck"] {
         let c = all.iter().find(|c| c.id == id).unwrap();
         for outfit in &outfits {
             for act in Act::ALL {
@@ -807,8 +807,10 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
         );
     }
 
-    // 2. 斜侧面与正侧面鸭嘴：橙色像素必须为单一连通块（零散落橙点）
-    for (name, heading) in [("front", -PI / 2.0), ("3/4-R", -0.85), ("3/4-L", -2.29), ("side", 0.0)] {
+    // 2. 多个朝向（正面、-1.2、-0.85、-0.5、左斜侧、正侧面）鸭嘴：橙色像素必须为单一连通块（零散落橙点）
+    for (name, heading) in
+        [("front", -PI / 2.0), ("-1.2", -1.2), ("-0.85", -0.85), ("-0.5", -0.5), ("-2.29", -2.29), ("side", 0.0)]
+    {
         let s = State::still(Act::Idle, 0.5, heading, 1.6);
         let (img, rig) = render_duck(&bare, &s, 2.0);
         let (_, h) = img.dimensions();

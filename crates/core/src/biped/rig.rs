@@ -249,7 +249,7 @@ impl Rig<'_> {
         }
     }
 
-    fn arms(&mut self, style: ArmStyle, is_sleep: bool, view_side: f32) {
+    fn arms(&mut self, style: ArmStyle) {
         let p = self.pose;
         let sh_l = p.chest + v3(-1.0, 15.8, 1.0);
         let sh_r = p.chest + v3(-1.0, -15.8, 1.0);
@@ -258,11 +258,11 @@ impl Rig<'_> {
         {
             match style {
                 ArmStyle::Wing { span: _, width } => {
-                    // 睡姿护嘴侧的翅膀略微饱满，完整包住藏进去的嘴尖；正常姿势保持清晰贴身折线。
-                    let pillow = is_sleep && side_sign * view_side > 0.0;
-                    let r0 = (if pillow { 8.4 } else { 7.6 }) * width;
-                    let r1 = (if pillow { 9.5 } else { 8.4 }) * width;
-                    let r2 = (if pillow { 6.2 } else { 5.2 }) * width;
+                    // 睡姿护嘴侧的翅膀随弹簧平滑加厚包住嘴尖，入睡/醒来绝不单帧跳变粗细
+                    let pillow = (p.wing_pillow * side_sign).clamp(0.0, 1.0);
+                    let r0 = (7.6 + 0.8 * pillow) * width;
+                    let r1 = (8.4 + 1.1 * pillow) * width;
+                    let r2 = (5.2 + 1.0 * pillow) * width;
                     let e0 = Extra { t0: 0.0, t1: 0.5, side: side_sign, ..UP };
                     let e1 = Extra { t0: 0.5, t1: 1.0, side: side_sign, ..UP };
                     // 上段翅根用 Foreleg 与躯干柔顺衔接，外段翅尖用 Forelow 保留轮廓折线与羽色明暗，避免背面肘部自画碎线
@@ -350,8 +350,6 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
 
     let wearing_shoes = worn.has(Slot::Feet);
     let wearing_cape = worn.has(Slot::Back);
-    let view_side = if cos(state.heading) <= 0.0 { 1.0 } else { -1.0 };
-    let is_sleep = state.act == Act::Sleep && state.t >= 0.45;
 
     // 1. 躯干（pr[0]）
     let axis = (pose.chest - pose.pelvis).unit();
@@ -418,7 +416,7 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
     }
 
     // 7. 翅膀/手臂
-    r.arms(spec.arms, is_sleep, view_side);
+    r.arms(spec.arms);
 
     // 8. 换装
     let paint = r.dress(worn, spec, pelvis_r, chest_r, time);

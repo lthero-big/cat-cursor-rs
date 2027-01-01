@@ -588,15 +588,16 @@ fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
         // 朝向镜头侧的镜腿不埋入头部且不夸张外翘（背向镜头侧由头部自然遮挡收拢）
         let fs = frame(&duck, &o, &side);
         let heads: Vec<_> = fs.prims[..bare_count].iter().filter(|p| p.info[0] == HEAD).collect();
-        let temples: Vec<_> = fs.prims[bare_count..]
-            .iter()
-            .filter(|p| {
-                p.info[0] == CLOTH
-                    && p.a[3] < 1.5
-                    && p.b[3] < 1.5
-                    && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt() > 6.5
-            })
-            .collect();
+        let is_temple = |p: &Prim, hc: [f32; 4], hl: [f32; 4]| {
+            let len = ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt();
+            let mx = 0.5 * (p.a[0] + p.b[0]) - hc[0];
+            let my = 0.5 * (p.a[1] + p.b[1]) - hc[1];
+            let mz = 0.5 * (p.a[2] + p.b[2]) - hc[2];
+            // 位于脸颊一侧（横向偏离头心 > 6，排除居中鼻梁）且为细长镜腿
+            p.info[0] == CLOTH && p.a[3] < 1.5 && p.b[3] < 1.5 && len > 6.5 && (mx * hl[0] + my * hl[1] + mz * hl[2]).abs() > 6.0
+        };
+        let temples: Vec<_> =
+            fs.prims[bare_count..].iter().filter(|p| is_temple(p, fs.uniforms.head_c, fs.uniforms.head_l)).collect();
         assert!(!temples.is_empty(), "柯尔鸭戴 {item} 应有可见镜腿");
         // 取离镜头更近的可见镜腿检验贴合度
         let near_temple = temples
@@ -613,6 +614,64 @@ fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
             let d_head = heads.iter().map(|h| capsule_sdf(pt, h.a, h.b)).fold(f32::INFINITY, f32::min);
             assert!(d_head > -0.8, "柯尔鸭戴 {item} 镜腿埋入头部: {d_head:.2}");
             assert!(d_head < 6.5, "柯尔鸭戴 {item} 镜腿外翘过远: {d_head:.2}");
+        }
+
+        // 正侧面（heading=0）与斜侧面（heading=-0.5）：近侧镜腿接近水平（倾角 <= 20°），近侧镜片中心对准近侧眼心
+        for (hname, h) in [("side", 0.0f32), ("-0.5", -0.5)] {
+            let f_side = frame(&duck, &o, &State::still(Act::Idle, 0.6, h, 1.6));
+            let s_temples: Vec<_> = f_side.prims[bare_count..]
+                .iter()
+                .filter(|p| is_temple(p, f_side.uniforms.head_c, f_side.uniforms.head_l))
+                .collect();
+            let near_t = s_temples
+                .into_iter()
+                .max_by(|a, b| (a.a[2] + a.b[2]).total_cmp(&(b.a[2] + b.b[2])))
+                .unwrap_or_else(|| panic!("柯尔鸭 {item} {hname} 缺少近侧镜腿"));
+            let dx = (near_t.a[0] - near_t.b[0]).abs().max(1e-3);
+            let dy = (near_t.a[1] - near_t.b[1]).abs();
+            let tilt_deg = dy.atan2(dx).to_degrees();
+            assert!(
+                tilt_deg <= 20.0,
+                "柯尔鸭戴 {item} 在 {hname} 视角近侧镜腿倾角过大: {tilt_deg:.1}° (dx={dx:.1}, dy={dy:.1})"
+            );
+
+            // 计算近侧眼球在头部表面（约 0.80 * head_c.w 前伸半径）上的 2D 投影位置，校验近侧镜片中心对准眼睛
+            let shc = f_side.uniforms.head_c;
+            let shf = f_side.uniforms.head_f;
+            let shl = f_side.uniforms.head_l;
+            let shu = f_side.uniforms.head_u;
+            let sep = if shl[3] > 0.0 { shl[3] } else { 0.43 };
+            let up_u = 0.03f32;
+            let fwd_u = (1.0 - sep * sep - up_u * up_u).sqrt() * 0.80;
+            // heading=0/-0.5 时右侧眼（-l）朝向镜头
+            let near_eye_x = shc[0] + shc[3] * (fwd_u * shf[0] - sep * shl[0] + up_u * shu[0]);
+            let near_eye_y = shc[1] + shc[3] * (fwd_u * shf[1] - sep * shl[1] + up_u * shu[1]);
+            let near_lens: Vec<_> = f_side.prims[bare_count..]
+                .iter()
+                .filter(|p| p.info[0] == CLOTH)
+                .filter(|p| {
+                    let len =
+                        ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt();
+                    !(p.a[3] < 1.5 && p.b[3] < 1.5 && len > 6.5)
+                })
+                // 仅取位于近侧脸颊（沿 -shl 方向偏移 > 6）的镜片图元，排除鼻梁与远侧镜片
+                .filter(|p| {
+                    let mx = 0.5 * (p.a[0] + p.b[0]) - shc[0];
+                    let my = 0.5 * (p.a[1] + p.b[1]) - shc[1];
+                    let mz = 0.5 * (p.a[2] + p.b[2]) - shc[2];
+                    -(mx * shl[0] + my * shl[1] + mz * shl[2]) > 6.0
+                })
+                .map(|p| (0.5 * (p.a[0] + p.b[0]), 0.5 * (p.a[1] + p.b[1])))
+                .collect();
+            assert!(!near_lens.is_empty(), "柯尔鸭戴 {item} 在 {hname} 视角应有近侧镜片");
+            let lx = near_lens.iter().map(|p| p.0).sum::<f32>() / near_lens.len() as f32;
+            let ly = near_lens.iter().map(|p| p.1).sum::<f32>() / near_lens.len() as f32;
+            let err = (lx - near_eye_x).hypot(ly - near_eye_y);
+            println!("duck_glasses[{item} {hname}]: temple_tilt={tilt_deg:.1}° near_lens_err={err:.2}");
+            assert!(
+                err < 4.5,
+                "柯尔鸭戴 {item} 在 {hname} 视角近侧镜片未对准眼睛: 镜片 ({lx:.1},{ly:.1}) vs 眼心 ({near_eye_x:.1},{near_eye_y:.1}) 偏差 {err:.2}"
+            );
         }
     }
 

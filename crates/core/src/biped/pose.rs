@@ -38,6 +38,8 @@ pub struct BipedPose {
     pub squash: f32,
     pub tail_wag: f32,
     pub paw_lead: f32,
+    /// 睡姿护嘴侧翅膀平滑饱满系数（-1 右翅饱满，0 正常，+1 左翅饱满），避免入睡/醒来单帧突变。
+    pub wing_pillow: f32,
 }
 const JOINTS: usize = size_of::<BipedPose>() / 4;
 
@@ -74,6 +76,7 @@ const REST: BipedPose = BipedPose {
     squash: 0.0,
     tail_wag: 0.0,
     paw_lead: 0.5,
+    wing_pillow: 0.0,
 };
 
 const SPEED: BipedPose = BipedPose {
@@ -105,6 +108,7 @@ const SPEED: BipedPose = BipedPose {
     squash: 0.9,
     tail_wag: 0.9,
     paw_lead: 0.9,
+    wing_pillow: 0.85,
 };
 
 const CALM: BipedPose = BipedPose {
@@ -136,6 +140,7 @@ const CALM: BipedPose = BipedPose {
     squash: 0.42,
     tail_wag: 0.82,
     paw_lead: 0.95,
+    wing_pillow: 0.92,
 };
 
 fn spring(a: &mut BipedPose, v: &mut BipedPose, goal: &BipedPose, rate: f32, dt: f32) {
@@ -247,6 +252,7 @@ impl Body for Biped {
         p.mouth = p.mouth.clamp(0.0, 1.0);
         p.tuck = p.tuck.clamp(0.0, 1.0);
         p.paw_lead = p.paw_lead.clamp(0.0, 1.0);
+        p.wing_pillow = p.wing_pillow.clamp(-1.0, 1.0);
     }
 }
 
@@ -629,6 +635,7 @@ fn sleep_pose(p: &mut BipedPose, time: f32, view_side: f32) {
         p.wing_l_tip = tuck_tip;
     }
     p.tail_wag = 0.0;
+    p.wing_pillow = view_side;
 }
 
 /// 伸懒腰 / 醒来舒展：挺胸抬头、双翅向后上方大幅展开。

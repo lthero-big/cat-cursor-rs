@@ -932,7 +932,7 @@ fn call_duck_tail_wings_and_beak_stay_smooth_across_transitions() {
 
         let mut prev: Option<(Act, Parts)> = None;
         let (mut max_tail_mv, mut max_tail_deg) = (0.0f32, 0.0f32);
-        let (mut max_wing_mv, mut max_wing_deg) = (0.0f32, 0.0f32);
+        let (mut max_wing_mv, mut max_wing_deg, mut max_wing_dr) = (0.0f32, 0.0f32, 0.0f32);
         let (mut max_beak_mv, mut max_beak_deg) = (0.0f32, 0.0f32);
 
         for n in 0..(secs * 60.0) as usize {
@@ -946,30 +946,33 @@ fn call_duck_tail_wings_and_beak_stay_smooth_across_transitions() {
 
             if let Some((prev_act, old)) = &prev {
                 let measure_group =
-                    |a: &[([f32; 4], [f32; 4], [f32; 4])], b: &[([f32; 4], [f32; 4], [f32; 4])]| -> (f32, f32) {
+                    |a: &[([f32; 4], [f32; 4], [f32; 4])], b: &[([f32; 4], [f32; 4], [f32; 4])]| -> (f32, f32, f32) {
                         let mut mv = 0.0f32;
                         let mut deg = 0.0f32;
+                        let mut dr = 0.0f32;
                         for ((pa0, pb0, up0), (pa1, pb1, up1)) in a.iter().zip(b) {
                             mv = mv.max((pa0[0] - pa1[0]).hypot(pa0[1] - pa1[1]));
                             mv = mv.max((pb0[0] - pb1[0]).hypot(pb0[1] - pb1[1]));
+                            dr = dr.max((pa0[3] - pa1[3]).abs()).max((pb0[3] - pb1[3]).abs());
                             let u0 = [up0[0], up0[1], up0[2]];
                             let u1 = [up1[0], up1[1], up1[2]];
                             deg = deg.max(angle_deg(u0, u1));
                             deg = deg.max(angle_deg(seg_dir(*pa0, *pb0), seg_dir(*pa1, *pb1)));
                         }
-                        (mv, deg)
+                        (mv, deg, dr)
                     };
-                let (tmv, tdeg) = measure_group(&old.tail, &now.tail);
-                let (wmv, wdeg) = measure_group(&old.wings, &now.wings);
-                let (bmv, bdeg) = measure_group(&old.beak, &now.beak);
+                let (tmv, tdeg, _) = measure_group(&old.tail, &now.tail);
+                let (wmv, wdeg, wdr) = measure_group(&old.wings, &now.wings);
+                let (bmv, bdeg, _) = measure_group(&old.beak, &now.beak);
                 max_tail_mv = max_tail_mv.max(tmv);
                 max_tail_deg = max_tail_deg.max(tdeg);
                 max_wing_mv = max_wing_mv.max(wmv);
                 max_wing_deg = max_wing_deg.max(wdeg);
+                max_wing_dr = max_wing_dr.max(wdr);
                 max_beak_mv = max_beak_mv.max(bmv);
                 max_beak_deg = max_beak_deg.max(bdeg);
 
-                // 单帧不得发生剧烈硬切（排除晕倒高速自旋时固有的角速度）
+                // 单帧不得发生剧烈硬切（含翅膀粗细半径平滑过渡，排除晕倒高速自旋时固有的角速度）
                 let fast_spin =
                     matches!(cat.state.act, Act::Fall | Act::Roll) || matches!(prev_act, Act::Fall | Act::Roll);
                 let mv_lim = if fast_spin { 26.0 } else { 15.0 };
@@ -980,8 +983,8 @@ fn call_duck_tail_wings_and_beak_stay_smooth_across_transitions() {
                     cat.state.act
                 );
                 assert!(
-                    wmv <= mv_lim + 3.0 && wdeg <= deg_lim + 5.0,
-                    "{label} t={t:.2} {prev_act:?}->{:?} 翅膀单帧跳变: mv={wmv:.2}px deg={wdeg:.1}°",
+                    wmv <= mv_lim + 3.0 && wdeg <= deg_lim + 5.0 && wdr <= 0.25,
+                    "{label} t={t:.2} {prev_act:?}->{:?} 翅膀单帧跳变: mv={wmv:.2}px deg={wdeg:.1}° dr={wdr:.2}",
                     cat.state.act
                 );
                 assert!(
@@ -993,7 +996,7 @@ fn call_duck_tail_wings_and_beak_stay_smooth_across_transitions() {
             prev = Some((cat.state.act, now));
         }
         eprintln!(
-            "duck[{label}] max_mv/deg: tail=({max_tail_mv:.2}px,{max_tail_deg:.1}°) wings=({max_wing_mv:.2}px,{max_wing_deg:.1}°) beak=({max_beak_mv:.2}px,{max_beak_deg:.1}°)"
+            "duck[{label}] max_mv/deg: tail=({max_tail_mv:.2}px,{max_tail_deg:.1}°) wings=({max_wing_mv:.2}px,{max_wing_deg:.1}°,dr={max_wing_dr:.2}) beak=({max_beak_mv:.2}px,{max_beak_deg:.1}°)"
         );
     };
 
