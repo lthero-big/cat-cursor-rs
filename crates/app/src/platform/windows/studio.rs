@@ -4,7 +4,7 @@ use crate::studio::{Action, Edit, Field, Key, Studio, NAME};
 use cat_render::Offscreen;
 use cat_settings::Settings;
 use std::{
-    sync::mpsc::{channel, Receiver, Sender, TryRecvError},
+    sync::{atomic::{AtomicPtr, Ordering}, mpsc::{channel, Receiver, Sender, TryRecvError}},
     time::{Duration, Instant},
 };
 use windows::{
@@ -36,7 +36,26 @@ use crate::update::UpdateInfo;
 use cat_update::content::Catalog;
 use std::sync::Arc;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const RECORDED: u32 = WM_APP + 10;
+static RECORDER: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// 已登记的组合键由系统截走，录制期间转交给设置窗口，避免执行原命令。
+pub fn forward_key(key: LPARAM) -> bool {
+    let hwnd = HWND(RECORDER.load(Ordering::Acquire));
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let _ = unsafe { PostMessageW(Some(hwnd), RECORDED, WPARAM(0), key) };
+    true
+}
+fn recording(hwnd: HWND, on: bool) {
+    if on {
+        RECORDER.store(hwnd.0, Ordering::Release)
+    } else if RECORDER.load(Ordering::Acquire) == hwnd.0 {
+        let _ = RECORDER.compare_exchange(hwnd.0, std::ptr::null_mut(), Ordering::AcqRel, Ordering::Relaxed);
+    }
+}
 enum Request {
+    Keys(cat_settings::Hotkeys, [bool; 6], Option<usize>),
     Info(UpdateInfo),
     Catalog(Arc<Catalog>),
     Focus,
@@ -48,13 +67,14 @@ struct Session {
     events: Receiver<Edit>,
 }
 pub struct Host {
+    pub busy: [bool; 6],
     session: Option<Session>,
     catalog: Option<Arc<Catalog>>,
     info: UpdateInfo,
 }
 impl Default for Host {
     fn default() -> Self {
-        Self { session: None, catalog: None, info: UpdateInfo::off() }
+        Self { busy: [false; 6], session: None, catalog: None, info: UpdateInfo::off() }
     }
 }
 impl Host {
@@ -65,6 +85,7 @@ impl Host {
         let (send, requests) = channel();
         let (tx, events) = channel();
         let settings = settings.clone();
+        let _ = send.send(Request::Keys(settings.hotkeys, self.busy, None));
         let catalog = self.catalog.clone();
         let info = self.info.clone();
         let icon = icon.0 as usize;
@@ -101,6 +122,12 @@ impl Host {
             let _ = session.send.send(Request::Catalog(catalog));
         }
     }
+    pub fn key_result(&mut self, keys: cat_settings::Hotkeys, busy: [bool; 6], failed: Option<usize>) {
+        self.busy = busy;
+        if let Some(session) = &self.session {
+            let _ = session.send.send(Request::Keys(keys, busy, failed));
+        }
+    }
     pub fn sync(&self, s: &Settings) {
         if let Some(session) = &self.session {
             let _ = session.send.send(Request::Sync(s.clone()));
@@ -120,6 +147,7 @@ impl Host {
 
 // 每个设置窗口独占一个线程。同步发送的 WM_PAINT / WM_KILLFOCUS / WM_ACTIVATE 不经过 PeekMessageW。
 thread_local! {
+    static LAYOUT_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static EXPOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LOST_FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ACTIVATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -128,11 +156,16 @@ thread_local! {
 extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_INPUTLANGCHANGE => {
+                LAYOUT_CHANGED.set(true);
+                DefWindowProcW(hwnd, msg, w, l)
+            }
             WM_PAINT => {
                 EXPOSED.set(true);
                 DefWindowProcW(hwnd, msg, w, l)
             }
             WM_KILLFOCUS => {
+                recording(hwnd, false);
                 LOST_FOCUS.set(true);
                 DefWindowProcW(hwnd, msg, w, l)
             }
@@ -143,6 +176,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 DefWindowProcW(hwnd, msg, w, l)
             }
             WM_DESTROY => {
+                recording(hwnd, false);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -262,6 +296,7 @@ unsafe fn flush_studio(
     events: &Sender<Edit>,
     dirty: &mut bool,
 ) -> bool {
+    recording(hwnd, ui.shortcuts.recording.is_some());
     if let Some(text) = ui.take_copy() {
         set_clipboard(hwnd, &text);
         *dirty = true;
@@ -361,6 +396,7 @@ fn run(
                     // 小猫已经结束。更新后旧进程还要看护新版本一会儿，窗口不能留着
                     Err(TryRecvError::Disconnected) => return Ok(()),
                     Ok(request) => match request {
+                        Request::Keys(k, b, f) => ui.key_result(k, b, f),
                         Request::Focus => {
                             let _ = ShowWindow(hwnd, SW_RESTORE);
                             let _ = SetForegroundWindow(hwnd);
@@ -379,7 +415,31 @@ fn run(
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let x = msg.lParam.0 as i16 as i32 * 960 / area.right.max(1);
                 let y = (msg.lParam.0 >> 16) as i16 as i32 * 640 / area.bottom.max(1);
+                if LOST_FOCUS.get() {
+                    ui.cancel_record();
+                }
                 match msg.message {
+                    WM_KEYDOWN | WM_SYSKEYDOWN | RECORDED if ui.shortcuts.recording.is_some() => {
+                        if msg.message != RECORDED && (msg.lParam.0 & (1 << 30)) != 0 {
+                            continue;
+                        }
+                        let k = if msg.message == RECORDED {
+                            cat_settings::Hotkey { mods: msg.lParam.0 as u8 & 15, vk: (msg.lParam.0 >> 16) as u8 }
+                        } else {
+                            let held = |vk: VIRTUAL_KEY| u8::from(GetKeyState(vk.0.into()) < 0);
+                            let mods = held(VK_MENU)
+                                | held(VK_CONTROL) << 1
+                                | held(VK_SHIFT) << 2
+                                | (held(VIRTUAL_KEY(91)) | held(VIRTUAL_KEY(92))) << 3;
+                            cat_settings::Hotkey { mods, vk: msg.wParam.0 as u8 }
+                        };
+                        let e = ui.record_key(k);
+                        dirty = true;
+                        if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
+                            return Ok(());
+                        }
+                    }
+                    RECORDED => {}
                     WM_CAPTURECHANGED | WM_CANCELMODE => ui.release(),
                     WM_QUIT | WM_CLOSE => return Ok(()),
                     WM_MOUSEWHEEL => {
@@ -529,6 +589,10 @@ fn run(
                 if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
                     return Ok(());
                 }
+                dirty = true;
+            }
+            if LAYOUT_CHANGED.replace(false) {
+                ui.layout_changed();
                 dirty = true;
             }
             if EXPOSED.replace(false) {

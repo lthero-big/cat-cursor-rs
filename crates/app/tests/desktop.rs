@@ -762,6 +762,90 @@ fn choose_menu(owner: HWND, pet: bool, row: i32) {
     pump(Duration::from_millis(250));
 }
 
+fn custom_hotkeys(own: &[[u8; 4]]) {
+    use cat_settings::{Hotkey, Store};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("DeskPaw");
+    measure_windows_startup(Path::new(EXE), root.path(), "keys-default", "midnight", false, false, own);
+    let mut store = Store::open(&dir).unwrap();
+    store.update(|s| {
+        s.auto_update = false;
+        s.open_settings_on_start = false;
+        for (i, k) in s.hotkeys.iter_mut().enumerate().skip(1) {
+            *k = Some(Hotkey { mods: 7, vk: b'0' + i as u8 });
+        }
+    }).unwrap();
+    store.flush().unwrap();
+    drop(store);
+    measure_windows_startup(Path::new(EXE), root.path(), "keys-six", "midnight", false, false, own);
+    let combo = |n: u16| {
+        let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VIRTUAL_KEY(48 + n)];
+        let down = keys.iter().map(|k| key(*k, false));
+        let up = keys.iter().rev().map(|k| key(*k, true));
+        send(&down.chain(up).collect::<Vec<_>>());
+    };
+    let mut child = launch_in(root.path(), "layered", own);
+    combo(1);
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    let first = studio_shown(&mut child, "keys-open");
+    click_studio(704, 34);
+    wait_for("快捷键设置页", 60, || differs(&studio_page("keys-top"), &first) > 10);
+    let top = studio_page("keys-top");
+    let down = WPARAM(((-120 * 21i32) << 16) as u32 as usize);
+    unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
+    wait_for("快捷键分组", 60, || differs(&studio_page("keys-group"), &top) > 2);
+    let group = studio_page("keys-group");
+    click_studio(620, 218);
+    wait_for("录制快捷键", 10, || differs(&studio_page("keys-record"), &group) > 1);
+    combo(2);
+    pump(Duration::from_millis(500));
+    assert_ne!(arrow(), own, "录制时误触发切换跟随");
+    click_studio(620, 218);
+    pump(Duration::from_millis(300));
+    send(&[key(VK_F8, false), key(VK_F8, true)]);
+    wait_for("新键保存", 10, || {
+        std::fs::read(dir.join("settings.json")).ok()
+            .and_then(|b| serde_json::from_slice::<cat_settings::Settings>(&b).ok())
+            .is_some_and(|s| s.hotkeys[0] == Some(Hotkey { mods: 0, vk: 119 }))
+    });
+    unsafe { PostMessageW(studio(), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    wait_for("关闭设置", 10, || studio().is_none());
+    press_hotkey();
+    pump(Duration::from_millis(400));
+    assert!(overlay().is_some(), "旧键仍生效");
+    let toggle = || send(&[key(VK_F8, false), key(VK_F8, true)]);
+    toggle();
+    wait_for("新键隐藏", 5, || overlay().is_none());
+    toggle();
+    wait_for("新键恢复", 5, || overlay().is_some());
+    combo(2);
+    wait_for("切换为桌宠", 5, || arrow() == own);
+    combo(3);
+    let food = || unsafe { FindWindowW(w!("DeskPawFood"), None) }.is_ok_and(|w| unsafe { IsWindowVisible(w) }.as_bool());
+    wait_for("快捷键喂食", 5, food);
+    wait_for("进食结束", 30, || !food());
+    combo(4);
+    wait_for("快捷键扔球", 5, || unsafe { FindWindowW(w!("DeskPawYarn"), None) }
+        .is_ok_and(|w| unsafe { IsWindowVisible(w) }.as_bool()));
+    combo(5);
+    pump(Duration::from_millis(300));
+    combo(2);
+    wait_for("恢复跟随", 5, || arrow() != own);
+    pump(Duration::from_millis(500));
+    quit(child, own, "快捷键退出");
+    assert!(!Store::open(&dir).unwrap().settings().outfits.is_empty());
+    // 模拟其他应用占用已保存的快捷键，验证退出释放、启动降级和其余功能。
+    unsafe { RegisterHotKey(None, 77, HOT_KEY_MODIFIERS(0), 119) }.unwrap();
+    let mut child = launch_in(root.path(), "layered", own);
+    toggle();
+    pump(Duration::from_millis(400));
+    assert!(overlay().is_some());
+    combo(1);
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    quit(child, own, "快捷键占用");
+    unsafe { UnregisterHotKey(None, 77) }.unwrap();
+}
+
 fn quick_menus(own: &[[u8; 4]]) {
     let mut store = cat_settings::Store::open(test_dir().join("DeskPaw")).unwrap();
     store
@@ -2011,6 +2095,7 @@ fn works_on_a_real_desktop() {
     for display in ["wgpu", "layered"] {
         resizes_smoothly(display, &own);
     }
+    custom_hotkeys(&own);
     quick_menus(&own);
     opens_settings_on_start(&own);
     autostart_on_desktop(&own);

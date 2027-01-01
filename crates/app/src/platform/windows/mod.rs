@@ -1,5 +1,6 @@
 //! Windows 系统层：主循环，以及启动、退出和互相接替。
 mod guard;
+mod hotkeys;
 mod pointer;
 mod present;
 mod window;
@@ -283,6 +284,9 @@ fn pump(quit: &Handle, overlay: &Overlay, wait: u32) -> Option<Option<POINT>> {
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY {
+                break;
+            }
         }
     }
 
@@ -333,9 +337,7 @@ fn follow_mouse(
     if let Err(e) = overlay.listen() {
         log(&format!("点击和滚轮监听失败：{e}"));
     }
-    if let Err(e) = overlay.register_hotkey() {
-        log(&format!("快捷键 Ctrl+Alt+Shift+C 注册失败，可能已被其他程序占用：{e}"));
-    }
+
     let dir = std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?;
     // 播放内置操作时用默认设置，不读也不改用户的设置，也不触发迁移。
     let scratch =
@@ -352,6 +354,7 @@ fn follow_mouse(
         }
     };
     let mut store = Store::open(store_dir)?;
+    let mut keys = hotkeys::Registry::new(overlay.hwnd, store.settings().hotkeys);
     if scratch.is_some() {
         store.update(|s| s.sounds = false)?;
     }
@@ -504,6 +507,7 @@ fn follow_mouse(
     }
 
     let mut studio = studio::Host::default();
+    studio.busy = keys.busy;
     if let Some(loaded) = &catalog {
         studio.catalog(loaded.clone());
     }
@@ -662,7 +666,9 @@ fn follow_mouse(
             }
         }
         suppress |= popup.is_some();
-        let cmd = if let Some(active) = &mut popup {
+        let cmd = if news.hotkey != 0 {
+            keys.command(news.hotkey)
+        } else if let Some(active) = &mut popup {
             let (cmd, finished) = active.poll();
             if finished {
                 popup = None;
@@ -693,6 +699,17 @@ fn follow_mouse(
         };
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
+            if let Bind(i, k) = action {
+                let current = store.settings().hotkeys;
+                let unchanged = current[i] == k && !keys.busy[i];
+                let duplicate = k.is_some() && current[i] != k && current.contains(&k);
+                let failed = !unchanged && (duplicate || !keys.replace(i, k));
+                if !failed && current[i] != k {
+                    store.update(|s| s.hotkeys[i] = k)?;
+                }
+                studio.key_result(store.settings().hotkeys, keys.busy, failed.then_some(i));
+                continue;
+            }
             if action == InstallUpdate {
                 install = true;
                 continue;
@@ -764,7 +781,7 @@ fn follow_mouse(
             }
             tray::BALL if ball.yarn.is_present() => ball.hide(),
             tray::BALL if store.settings().enabled => {
-                let start = if from_pet { desktop::point(scene.feet()) } else { at };
+                let start = if from_pet && news.hotkey == 0 { desktop::point(scene.feet()) } else { at };
                 ball.yarn.toss_seeded(
                     start.x.into(),
                     start.y.into(),
@@ -774,7 +791,7 @@ fn follow_mouse(
             }
             _ => {}
         }
-        if (news.toggles % 2 == 1) != (cmd == tray::ENABLE) {
+        if cmd == tray::ENABLE {
             store.update(|s| s.enabled = !s.enabled)?;
             overlay.show(store.settings().enabled);
             if store.settings().enabled {
@@ -787,7 +804,7 @@ fn follow_mouse(
                 dot = None;
             }
         }
-        if cmd != 0 || news.toggles != 0 {
+        if cmd != 0 {
             studio.sync(store.settings());
         }
         if (!store.settings().enabled || store.settings().follow_cursor)
