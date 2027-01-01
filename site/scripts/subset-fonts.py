@@ -62,7 +62,7 @@ def collect_site_chars() -> str:
         ROOT / "src" / "data.ts",
         ROOT / "src" / "main.ts",
         ROOT / "index.html",
-        ROOT / "wasm" / "src" / "lib.rs",
+        ROOT / "demo-manifest.json",
         repo_root / "crates" / "core" / "src" / "character.rs",
         repo_root / "crates" / "core" / "src" / "outfit.rs",
         repo_root / "crates" / "core" / "src" / "idle.rs",

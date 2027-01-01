@@ -1,0 +1,83 @@
+{
+  "characters": [
+    { "id": "marmalade", "file": "02-marmalade.json", "en": "Marmalade", "printShape": "cat" },
+    { "id": "bunny", "file": "08-bunny.json", "en": "Bunny", "printShape": "bunny_front" },
+    { "id": "fox", "file": "07-fox.json", "en": "Fox", "printShape": "fox" },
+    { "id": "shiba", "file": "14-shiba.json", "en": "Shiba Inu", "printShape": "dog" },
+    { "id": "duck", "file": "22-duck.json", "en": "Call Duck", "printShape": "web" },
+    { "id": "corgi", "file": "15-corgi.json", "en": "Corgi", "printShape": "dog" }
+  ],
+  "looks": [
+    {
+      "id": "default",
+      "zh": "原版造型",
+      "en": "Original",
+      "tagZh": "无穿戴",
+      "tagEn": "Bare",
+      "items": []
+    },
+    {
+      "id": "casual",
+      "zh": "街头休闲",
+      "en": "Street Casual",
+      "tagZh": "贝雷帽 · 眼镜 · 条纹衫 · 雨靴",
+      "tagEn": "Beret · Glasses · Shirt · Boots",
+      "items": ["beret", "heart-glasses", "striped-shirt", "rain-boots"]
+    },
+    {
+      "id": "wizard",
+      "zh": "见习巫师",
+      "en": "Little Wizard",
+      "tagZh": "巫师帽 · 眼罩 · 斗篷 · 雨靴",
+      "tagEn": "Wizard Hat · Eyepatch · Cloak · Boots",
+      "items": ["wizard-hat", "eyepatch", "wizard-cloak", "rain-boots"]
+    },
+    {
+      "id": "cozy",
+      "zh": "耳机背带裤",
+      "en": "Cozy Walk",
+      "tagZh": "耳机 · 围巾 · 背带裤 · 运动鞋",
+      "tagEn": "Headphones · Scarf · Overalls · Sneakers",
+      "items": ["headphones", "scarf", "overalls", "sneakers"]
+    }
+  ],
+  "coats": [
+    {
+      "id": "default",
+      "zh": "原版毛色",
+      "en": "Default Coat",
+      "swatch": "#E28B3E",
+      "colors": {}
+    },
+    {
+      "id": "caramel",
+      "zh": "焦糖奶油",
+      "en": "Caramel Cream",
+      "swatch": "#D98A4E",
+      "colors": {
+        "fur": "#D98A4E",
+        "fur2": "#FFF4E3",
+        "socks": "#FFF8EE",
+        "inner": "#F4B4B4",
+        "nose": "#5B3220",
+        "bill": "#F29D38",
+        "feet": "#E57A25"
+      }
+    },
+    {
+      "id": "sakura",
+      "zh": "樱花奶白",
+      "en": "Sakura Milk",
+      "swatch": "#F4B8C8",
+      "colors": {
+        "fur": "#F4B8C8",
+        "fur2": "#FFF7F9",
+        "socks": "#FFFFFF",
+        "inner": "#E07A96",
+        "nose": "#8A4658",
+        "bill": "#F7B76B",
+        "feet": "#F09B64"
+      }
+    }
+  ]
+}

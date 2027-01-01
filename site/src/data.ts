@@ -3,33 +3,23 @@ import { GENERATED_COUNTS } from './pkg/catalog-counts';
 export type Lang = 'zh' | 'en';
 export type StageSection = 'animals' | 'outfits' | 'actions';
 
-export interface WornSpec {
-  item: string;
-  colors?: string[];
-}
-
-export type OutfitMap = Record<string, WornSpec>;
-export type CoatMap = Record<string, string>;
-
 export interface StageBeat {
   id: string;
   section: StageSection;
-  /** Index within its section (01..07 / 01..05 / 01..05). */
+  /** Index within its section (01..06 / 01..05 / 01..05). */
   indexLabel: string;
-  /** Built-in character ID from `crates/core/characters/`. */
+  /** Built-in character ID from `site/demo-manifest.json`. */
   characterId: string;
-  /** Real outfit map (undefined = character's own default outfit). */
-  outfit?: OutfitMap;
-  /** Real coat color overrides keyed by `ColorSlot.key`. */
-  coat?: CoatMap;
-  /** Optional smooth coat-color interpolation from previous beat's coat. */
-  coatLerpFrom?: CoatMap;
-  /** Showcase 3/4 facing angle in radians (-PI/2 is straight front). */
-  heading: number;
-  /** Signature idle move played while resting on this beat. */
-  idleMove: '' | 'sway' | 'hop' | 'nod' | 'pounce' | 'spin' | 'loaf';
-  /** Patrol walking loop across the stage with real paw prints (Actions Beat 1). */
+  /** Sprite sheet ID in `sprites/manifest.json` played on the Stage. */
+  stageSheetId: string;
+  /** Sprite sheet ID synced to the Cursor Pet (must be a 16-frame full sheet). */
+  cursorSheetId: string;
+  /** Footprint shape stamped by this beat when walking. */
+  printShape: string;
+  /** Whether the Stage pet walks back and forth dropping paw prints. */
   patrol?: boolean;
+  /** Whether the Stage sprite should horizontally mirror (alternating 3/4 angles). */
+  flipX?: boolean;
   /** Saturated poster field background color. */
   bg: string;
   /** High-contrast giant display headline color (WCAG AA+ on bg). */
@@ -43,7 +33,6 @@ export interface StageBeat {
   pillFg: string;
   /** Hard tactile shadow color for pill controls. */
   shadow: string;
-  /** Whether background is dark (helps tune subtle borders). */
   darkBg: boolean;
   zh: {
     poster: string;
@@ -62,35 +51,22 @@ export interface StageBeat {
 }
 
 /**
- * Tuxedo's real built-in colors (`crates/core/characters/03-tuxedo.json`) and a
- * real custom caramel coat palette from DeskPaw's studio swatches (`COAT_COLORS`).
- */
-const TUXEDO_BASE_COAT: CoatMap = {
-  fur: '#17181C',
-  fur2: '#FBFAF6',
-};
-
-const TUXEDO_CARAMEL_COAT: CoatMap = {
-  fur: '#E2742B',
-  fur2: '#FBF8F2',
-};
-
-/**
- * 17 continuous beats sharing ONE fixed stage across 3 seamless chapters:
- * - Beats 00..06: 7 visually distinct animals from `crates/core/characters/`
- * - Beats 07..11: 5 dress-up steps (Hat -> +Glasses -> +Outfit -> +Shoes -> Coat Color)
- * - Beats 12..16: 5 action beats (Footprints Walk -> Sway -> Pounce -> Spin -> Loaf)
- * Every background/ink pair is verified >= 5.1:1 WCAG AA contrast.
+ * 16 continuous beats sharing ONE fixed stage across 3 seamless chapters:
+ * - Beats 00..05: 6 curated distinct animals (Marmalade -> Bunny -> Fox -> Shiba -> Call Duck -> Corgi)
+ * - Beats 06..10: 5 progressive dress-up + coat steps continuing seamlessly on Corgi
+ * - Beats 11..15: 5 action beats (Footprints Walk -> Sway -> Pounce -> Spin -> Loaf)
+ * All frames are pre-rendered at build time by desktop `cat-render` (zero WebGL shaders at runtime).
  */
 export const STAGE_BEATS: StageBeat[] = [
-  // ─── CHAPTER 2: ANIMALS (0..6) ───────────────────────────────────────────
+  // ─── CHAPTER 1: CURATED ANIMALS (0..5) ───────────────────────────────────
   {
     id: 'marmalade',
     section: 'animals',
     indexLabel: '01',
     characterId: 'marmalade',
-    heading: -1.12,
-    idleMove: 'sway',
+    stageSheetId: 'marmalade__default',
+    cursorSheetId: 'marmalade__default',
+    printShape: 'cat',
     bg: '#3AA8FF',
     display: '#07203D',
     ink: '#07203D',
@@ -111,7 +87,7 @@ export const STAGE_BEATS: StageBeat[] = [
       name: 'Marmalade',
       chip1: 'Cat · Tabby',
       chip2: 'Gentle Sway',
-      blurb: 'Classic striped tabby running live—chases, swats, and loafs on cue.',
+      blurb: 'Classic striped tabby—chases your pointer, swats playfully, and loafs on cue.',
     },
   },
   {
@@ -119,8 +95,10 @@ export const STAGE_BEATS: StageBeat[] = [
     section: 'animals',
     indexLabel: '02',
     characterId: 'bunny',
-    heading: -2.02,
-    idleMove: 'hop',
+    stageSheetId: 'bunny__default',
+    cursorSheetId: 'bunny__default',
+    printShape: 'bunny_front',
+    flipX: true,
     bg: '#FF6B4A',
     display: '#2B0C05',
     ink: '#2B0C05',
@@ -149,8 +127,9 @@ export const STAGE_BEATS: StageBeat[] = [
     section: 'animals',
     indexLabel: '03',
     characterId: 'fox',
-    heading: -1.08,
-    idleMove: 'pounce',
+    stageSheetId: 'fox__default',
+    cursorSheetId: 'fox__default',
+    printShape: 'fox',
     bg: '#18A974',
     display: '#042A1B',
     ink: '#042A1B',
@@ -175,42 +154,14 @@ export const STAGE_BEATS: StageBeat[] = [
     },
   },
   {
-    id: 'corgi',
+    id: 'shiba',
     section: 'animals',
     indexLabel: '04',
-    characterId: 'corgi',
-    heading: -2.05,
-    idleMove: 'nod',
-    bg: '#215AE3',
-    display: '#DCEBFF',
-    ink: '#F8FBFF',
-    inkSoft: '#DDEAFF',
-    pillBg: '#FFFFFF',
-    pillFg: '#0D2259',
-    shadow: '#08173D',
-    darkBg: true,
-    zh: {
-      poster: '柯基',
-      name: '柯基',
-      chip1: '狗 · 短腿大耳',
-      chip2: '跟节奏点头',
-      blurb: '短腿长身配一对大立耳，小碎步跑起来跟节奏点头。',
-    },
-    en: {
-      poster: 'CORGI',
-      name: 'Corgi',
-      chip1: 'Dog · Short Legs',
-      chip2: 'Rhythm Nod',
-      blurb: 'Long back, quick short legs, and big ears bobbing to the beat.',
-    },
-  },
-  {
-    id: 'husky',
-    section: 'animals',
-    indexLabel: '05',
-    characterId: 'husky',
-    heading: -1.10,
-    idleMove: 'spin',
+    characterId: 'shiba',
+    stageSheetId: 'shiba__default',
+    cursorSheetId: 'shiba__default',
+    printShape: 'dog',
+    flipX: true,
     bg: '#F4D03F',
     display: '#161B24',
     ink: '#161B24',
@@ -220,57 +171,59 @@ export const STAGE_BEATS: StageBeat[] = [
     shadow: '#090C12',
     darkBg: false,
     zh: {
-      poster: '哈士奇',
-      name: '哈士奇',
-      chip1: '狗 · 灰白双色',
-      chip2: '原地转圈',
-      blurb: '冰蓝眼眸与卷尾，精力充沛，原地转圈也不嫌累。',
+      poster: '柴犬',
+      name: '柴犬',
+      chip1: '狗 · 豆眉卷尾',
+      chip2: '轻快小跑',
+      blurb: '暖黄赤毛配翘起的小卷尾，追着鼠标跑起来步子干脆利落。',
     },
     en: {
-      poster: 'HUSKY',
-      name: 'Husky',
-      chip1: 'Dog · Ice Eyes',
-      chip2: 'Spot Spin',
-      blurb: 'Slate coat, bright ice eyes, and curled tail—ready to spin on the spot.',
+      poster: 'SHIBA',
+      name: 'Shiba Inu',
+      chip1: 'Dog · Curled Tail',
+      chip2: 'Brisk Trot',
+      blurb: 'Warm red coat and a crisp curled tail—trots eagerly behind every pointer move.',
     },
   },
   {
-    id: 'hamster',
+    id: 'duck',
     section: 'animals',
-    indexLabel: '06',
-    characterId: 'hamster',
-    heading: -1.96,
-    idleMove: 'loaf',
-    bg: '#C4285D',
-    display: '#FFE3EC',
-    ink: '#FFF5F8',
-    inkSoft: '#FFDCE7',
+    indexLabel: '05',
+    characterId: 'duck',
+    stageSheetId: 'duck__default',
+    cursorSheetId: 'duck__default',
+    printShape: 'web',
+    bg: '#215AE3',
+    display: '#DCEBFF',
+    ink: '#F8FBFF',
+    inkSoft: '#DDEAFF',
     pillBg: '#FFFFFF',
-    pillFg: '#4A0B21',
-    shadow: '#380718',
+    pillFg: '#0D2259',
+    shadow: '#08173D',
     darkBg: true,
     zh: {
-      poster: '仓鼠',
-      name: '仓鼠',
-      chip1: '仓鼠 · 圆滚团子',
-      chip2: '揣手趴着',
-      blurb: '小小圆耳配团子身材，停下来揣手趴着就像一颗热呼呼的饭团。',
+      poster: '柯尔鸭',
+      name: '柯尔鸭',
+      chip1: '鸭 · 双足小摇摆',
+      chip2: '鸭蹼脚印',
+      blurb: '圆嘟嘟的雪白羽毛与橙黄扁嘴，一摇一摆走过还会印出专属小鸭蹼；同样支持换装和改毛色。',
     },
     en: {
-      poster: 'HAMSTER',
-      name: 'Hamster',
-      chip1: 'Hamster · Round Puff',
-      chip2: 'Cozy Loaf',
-      blurb: 'Tiny round ears and a compact chubby frame that folds neatly into a loaf.',
+      poster: 'CALL DUCK',
+      name: 'Call Duck',
+      chip1: 'Duck · Waddle',
+      chip2: 'Webbed Prints',
+      blurb: 'Plump white feathers and a bright orange bill, leaving webbed tracks while supporting full outfits and custom tints.',
     },
   },
   {
-    id: 'tuxedo',
+    id: 'corgi',
     section: 'animals',
-    indexLabel: '07',
-    characterId: 'tuxedo',
-    heading: -1.14,
-    idleMove: 'sway',
+    indexLabel: '06',
+    characterId: 'corgi',
+    stageSheetId: 'corgi__default',
+    cursorSheetId: 'corgi__default',
+    printShape: 'dog',
     bg: '#9BE33D',
     display: '#102408',
     ink: '#102408',
@@ -280,33 +233,30 @@ export const STAGE_BEATS: StageBeat[] = [
     shadow: '#081404',
     darkBg: false,
     zh: {
-      poster: '奶牛猫',
-      name: '奶牛猫',
-      chip1: '猫 · 默认配红蝴蝶结',
+      poster: '柯基',
+      name: '柯基',
+      chip1: '狗 · 短腿大耳',
       chip2: '准备换装',
-      blurb: `黑白燕尾服自带红色领结，往下滑继续给它一层层搭上 ${GENERATED_COUNTS.outfits} 件真实服饰里的单品。`,
+      blurb: `短腿大立耳，往下滑直接给它逐层戴上帽子、眼镜、衣服、雨靴再换毛色——完整版软件共内置 ${GENERATED_COUNTS.characters} 只动物。`,
     },
     en: {
-      poster: 'TUXEDO',
-      name: 'Tuxedo',
-      chip1: 'Cat · Red Bow Included',
+      poster: 'CORGI',
+      name: 'Corgi',
+      chip1: 'Dog · Short Legs',
       chip2: 'Ready to Dress',
-      blurb: `Crisp black-and-white coat with its built-in red bow—keep scrolling to layer real pieces from all ${GENERATED_COUNTS.outfits} garments.`,
+      blurb: `Short legs and big ears—keep scrolling to layer a hat, glasses, outfit, boots, and custom coat. All ${GENERATED_COUNTS.characters} pets live in the desktop app.`,
     },
   },
 
-  // ─── CHAPTER 3: DRESS-UP (7..11) — SEAMLESS ON TUXEDO ────────────────────
+  // ─── CHAPTER 2: DRESS-UP (6..10) — SEAMLESS ON CORGI ─────────────────────
   {
     id: 'dress-hat',
     section: 'outfits',
     indexLabel: '01',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-    },
-    heading: -1.20,
-    idleMove: 'nod',
+    characterId: 'corgi',
+    stageSheetId: 'stage__dress_hat',
+    cursorSheetId: 'corgi__casual',
+    printShape: 'dog',
     bg: '#FF9F1C',
     display: '#2B1400',
     ink: '#2B1400',
@@ -320,28 +270,25 @@ export const STAGE_BEATS: StageBeat[] = [
       name: '帽子',
       chip1: '头饰 · 贝雷帽',
       chip2: '随滑动叠穿',
-      blurb: '先扣一顶正红贝雷帽。帽饰、动物头套与主题帽盔都能按部位自由叠搭，光标宠物同步戴上。',
+      blurb: '先扣一顶正红贝雷帽。完整版软件支持帽饰、动物头套与主题帽盔自由切换，点图片即可穿脱。',
     },
     en: {
       poster: 'ADD A HAT',
       name: 'Hat',
       chip1: 'Head · Beret',
       chip2: 'Layered on Scroll',
-      blurb: 'Start with a crimson beret from the real wardrobe—caps, animal hoods, and theme hats all swap cleanly and sync to your cursor.',
+      blurb: 'Start with a crimson beret—caps, animal hoods, and theme hats all swap cleanly by clicking thumbnails in the app.',
     },
   },
   {
     id: 'dress-glasses',
     section: 'outfits',
     indexLabel: '02',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-      eyes: { item: 'heart-glasses' },
-    },
-    heading: -1.88,
-    idleMove: 'sway',
+    characterId: 'corgi',
+    stageSheetId: 'stage__dress_glasses',
+    cursorSheetId: 'corgi__casual',
+    printShape: 'dog',
+    flipX: true,
     bg: '#6C3CE9',
     display: '#F2ECFF',
     ink: '#FFFFFF',
@@ -369,15 +316,10 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'dress-body',
     section: 'outfits',
     indexLabel: '03',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-      eyes: { item: 'heart-glasses' },
-      body: { item: 'musketeer-tabard' },
-    },
-    heading: -1.04,
-    idleMove: 'hop',
+    characterId: 'corgi',
+    stageSheetId: 'stage__dress_body',
+    cursorSheetId: 'corgi__casual',
+    printShape: 'dog',
     bg: '#13A89A',
     display: '#032622',
     ink: '#032622',
@@ -389,32 +331,27 @@ export const STAGE_BEATS: StageBeat[] = [
     zh: {
       poster: '穿上衣服',
       name: '衣服',
-      chip1: '衣服 · 火枪手罩衣',
-      chip2: '衣摆随动作摆动',
-      blurb: '披上带金边的火枪手罩衣，跑动和蹦跳时下摆也会跟着自然晃动，不显僵硬。',
+      chip1: '衣服 · 条纹衫',
+      chip2: '贴身跟动作走',
+      blurb: '套上蓝白条纹衫，跑动和蹦跳时衣服跟着身子自然起伏，软件内还内置毛衣、背带裤、斗篷与主题套装。',
     },
     en: {
       poster: 'ADD OUTFIT',
       name: 'Outfit',
-      chip1: 'Body · Musketeer Tabard',
-      chip2: 'Flowing Hem',
-      blurb: 'Layer on the gold-trimmed musketeer tabard—its coat and hem swing naturally whenever your pet hops or runs.',
+      chip1: 'Body · Striped Shirt',
+      chip2: 'Moves Naturally',
+      blurb: 'Slip on a striped shirt that follows every hop and run—with sweaters, overalls, cloaks, and full theme sets in the app.',
     },
   },
   {
     id: 'dress-feet',
     section: 'outfits',
     indexLabel: '04',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-      eyes: { item: 'heart-glasses' },
-      body: { item: 'musketeer-tabard' },
-      feet: { item: 'rain-boots' },
-    },
-    heading: -1.96,
-    idleMove: 'nod',
+    characterId: 'corgi',
+    stageSheetId: 'corgi__casual',
+    cursorSheetId: 'corgi__casual',
+    printShape: 'dog',
+    flipX: true,
     bg: '#284BE0',
     display: '#E3ECFF',
     ink: '#FFFFFF',
@@ -427,33 +364,25 @@ export const STAGE_BEATS: StageBeat[] = [
       poster: '踩上鞋子',
       name: '鞋子',
       chip1: '鞋子 · 亮黄雨靴',
-      chip2: '四爪同步穿戴',
-      blurb: '四只小爪一起换上明黄雨靴。运动鞋、短靴、女仆小皮鞋都能直接点图穿脱，还能各自改色。',
+      chip2: '同步换装',
+      blurb: '四只小爪一起换上明黄雨靴。运动鞋、短靴、女仆小皮鞋都能自由混搭，软件里还能给每件单品改色。',
     },
     en: {
       poster: 'ADD SHOES',
       name: 'Shoes',
       chip1: 'Feet · Rain Boots',
-      chip2: 'All Four Paws',
-      blurb: 'Slip bright yellow rain boots onto all four paws—sneakers, ankle boots, and Mary Janes are all mix-and-match and tintable.',
+      chip2: 'Cursor Synced',
+      blurb: 'Slip bright yellow rain boots onto all four paws—sneakers, ankle boots, and Mary Janes are mix-and-match and tintable in the app.',
     },
   },
   {
     id: 'dress-coat',
     section: 'outfits',
     indexLabel: '05',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-      eyes: { item: 'heart-glasses' },
-      body: { item: 'musketeer-tabard' },
-      feet: { item: 'rain-boots' },
-    },
-    coat: TUXEDO_CARAMEL_COAT,
-    coatLerpFrom: TUXEDO_BASE_COAT,
-    heading: -1.16,
-    idleMove: 'sway',
+    characterId: 'corgi',
+    stageSheetId: 'stage__dress_coat',
+    cursorSheetId: 'stage__act_walk',
+    printShape: 'dog',
     bg: '#C82660',
     display: '#FFE4EE',
     ink: '#FFFFFF',
@@ -466,33 +395,27 @@ export const STAGE_BEATS: StageBeat[] = [
       poster: '自定义毛色',
       name: '换毛色',
       chip1: '毛色 · 焦糖奶油',
-      chip2: '各部位分别调色',
-      blurb: '衣服穿好还能直接改毛色：主毛色、浅色毛、脚爪、耳内与鼻子都能分别调成喜欢的颜色，往回滑立刻还原黑白燕尾服。',
+      chip2: '往回滑可还原',
+      blurb: '衣服穿好还能直接改毛色：在软件里，主毛色、浅色毛、脚爪、耳内与鼻子都能分别调成喜欢的颜色。',
     },
     en: {
       poster: 'CUSTOM COAT',
       name: 'Coat Color',
       chip1: 'Coat · Caramel Cream',
-      chip2: 'Tint Each Fur Area',
-      blurb: 'Recolor main fur, markings, paws, inner ears, and nose individually—and scroll back anytime to return to classic black and white.',
+      chip2: 'Scroll Back to Undo',
+      blurb: 'Recolor main fur, markings, paws, inner ears, and nose individually in the app—scroll back anytime to return to original colors.',
     },
   },
 
-  // ─── CHAPTER 4: ACTIONS & FOOTPRINTS (12..16) ────────────────────────────
+  // ─── CHAPTER 3: ACTIONS & FOOTPRINTS (11..15) ────────────────────────────
   {
     id: 'act-prints',
     section: 'actions',
     indexLabel: '01',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-      eyes: { item: 'heart-glasses' },
-      body: { item: 'musketeer-tabard' },
-    },
-    coat: TUXEDO_CARAMEL_COAT,
-    heading: -1.12,
-    idleMove: '',
+    characterId: 'corgi',
+    stageSheetId: 'stage__act_walk',
+    cursorSheetId: 'stage__act_walk',
+    printShape: 'dog',
     patrol: true,
     bg: '#53C4FF',
     display: '#062138',
@@ -506,14 +429,14 @@ export const STAGE_BEATS: StageBeat[] = [
       poster: '走过留脚印',
       name: '脚印漫步',
       chip1: '雪地 / 湿印 / 泥印',
-      chip2: '踩到哪儿印在哪儿',
-      blurb: '脱掉雨靴迈开脚步，小爪子每踩一步都会按动物脚型印下脚印——下方可切换雪地、湿印与泥印，光标宠物走动也会一起留痕。',
+      chip2: '按动物脚型留痕',
+      blurb: '脱掉雨靴迈开脚步，每踩一步都会按动物脚型印下脚印——下方可切换雪地、湿印与泥印，光标宠物走动也会一起留痕。',
     },
     en: {
       poster: 'PAW PRINTS',
       name: 'Footprints',
       chip1: 'Snow · Wet · Mud',
-      chip2: 'Stamps Every Step',
+      chip2: 'Species-Matched Tracks',
       blurb: 'Every step stamps species-matched footprints right where the paws land—switch snow, wet, or mud below as your cursor pet leaves tracks too.',
     },
   },
@@ -521,16 +444,10 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'act-sway',
     section: 'actions',
     indexLabel: '02',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-      eyes: { item: 'heart-glasses' },
-      body: { item: 'musketeer-tabard' },
-    },
-    coat: TUXEDO_CARAMEL_COAT,
-    heading: -1.14,
-    idleMove: 'sway',
+    characterId: 'corgi',
+    stageSheetId: 'stage__act_sway',
+    cursorSheetId: 'stage__act_walk',
+    printShape: 'dog',
     bg: '#6AE068',
     display: '#082908',
     ink: '#082908',
@@ -558,16 +475,11 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'act-pounce',
     section: 'actions',
     indexLabel: '03',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-      eyes: { item: 'heart-glasses' },
-      body: { item: 'musketeer-tabard' },
-    },
-    coat: TUXEDO_CARAMEL_COAT,
-    heading: -1.94,
-    idleMove: 'pounce',
+    characterId: 'corgi',
+    stageSheetId: 'stage__act_pounce',
+    cursorSheetId: 'stage__act_walk',
+    printShape: 'dog',
+    flipX: true,
     bg: '#FF8A34',
     display: '#2B1000',
     ink: '#2B1000',
@@ -595,16 +507,10 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'act-spin',
     section: 'actions',
     indexLabel: '04',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-      eyes: { item: 'heart-glasses' },
-      body: { item: 'musketeer-tabard' },
-    },
-    coat: TUXEDO_CARAMEL_COAT,
-    heading: -1.16,
-    idleMove: 'spin',
+    characterId: 'corgi',
+    stageSheetId: 'stage__act_spin',
+    cursorSheetId: 'stage__act_walk',
+    printShape: 'dog',
     bg: '#2A5BF0',
     display: '#E4EDFF',
     ink: '#FFFFFF',
@@ -618,30 +524,25 @@ export const STAGE_BEATS: StageBeat[] = [
       name: '原地转圈',
       chip1: '闲置小动作 · 活泼',
       chip2: '360° 轻快踏步',
-      blurb: '四条腿交替小步转完一整圈，披风与帽子跟着头身一起自然摆动。',
+      blurb: '四条腿交替小步转完一整圈，帽子与衣服跟着头身一起自然摆动。',
     },
     en: {
       poster: 'SPOT SPIN',
       name: 'Spin',
       chip1: 'Idle Move · Lively',
       chip2: 'Full 360° Twirl',
-      blurb: 'Quick alternating paw steps spin a full 360° on the spot while hats, collars, and capes sway along naturally.',
+      blurb: 'Quick alternating paw steps spin a full 360° on the spot while hats and outfits sway along naturally.',
     },
   },
   {
     id: 'act-loaf',
     section: 'actions',
     indexLabel: '05',
-    characterId: 'tuxedo',
-    outfit: {
-      neck: { item: 'bow' },
-      head: { item: 'beret' },
-      eyes: { item: 'heart-glasses' },
-      body: { item: 'musketeer-tabard' },
-    },
-    coat: TUXEDO_CARAMEL_COAT,
-    heading: -1.88,
-    idleMove: 'loaf',
+    characterId: 'corgi',
+    stageSheetId: 'stage__act_loaf',
+    cursorSheetId: 'stage__act_walk',
+    printShape: 'dog',
+    flipX: true,
     bg: '#F7D147',
     display: '#1C1604',
     ink: '#1C1604',
@@ -655,22 +556,22 @@ export const STAGE_BEATS: StageBeat[] = [
       name: '揣手趴着',
       chip1: '闲置小动作 · 安静',
       chip2: '收爪半闭眼',
-      blurb: '把前爪拢进胸前、尾巴贴地卷好、半闭着眼小憩一会儿——继续往下滑，直接进体验区亲手给它换装喂食。',
+      blurb: '把前爪拢进胸前、尾巴贴地卷好、半闭着眼小憩一会儿——继续往下滑，进体验区亲手换搭配、喂小鱼干、丢毛线球。',
     },
     en: {
       poster: 'COZY LOAF',
       name: 'Loaf',
       chip1: 'Idle Move · Calm',
       chip2: 'Tucked Paws & Soft Eyes',
-      blurb: 'Folds both front paws neatly underneath with half-closed eyes—keep scrolling into the live playground to dress, feed, and play.',
+      blurb: 'Folds both front paws neatly underneath with half-closed eyes—keep scrolling into the playground to dress, feed, and toss yarn.',
     },
   },
 ];
 
 export const SECTION_RANGES: Record<StageSection, { start: number; end: number }> = {
-  animals: { start: 0, end: 6 },
-  outfits: { start: 7, end: 11 },
-  actions: { start: 12, end: 16 },
+  animals: { start: 0, end: 5 },
+  outfits: { start: 6, end: 10 },
+  actions: { start: 11, end: 15 },
 };
 
 export interface CatalogCounts {
@@ -679,169 +580,21 @@ export interface CatalogCounts {
   sets: number;
   idleMoves: number;
   acts: number;
+  demoCharacters: number;
+  demoLooks: number;
+  demoCoats: number;
 }
 
 export const DEFAULT_COUNTS: CatalogCounts = { ...GENERATED_COUNTS };
 
-/** Quick coat swatches matching `crates/app/src/studio/pages.rs`. */
-export const COAT_SWATCHES: string[] = [
-  '#FBF8F2',
-  '#F2E2C6',
-  '#EDB861',
-  '#E2742B',
-  '#A86438',
-  '#5C3C2E',
-  '#8F99A6',
-  '#3F444F',
-  '#16171C',
-  '#F4B6C2',
+export const IDLE_MOVES: Array<{ id: string; zh: string; en: string }> = [
+  { id: 'sway', zh: '左右扭动', en: 'Sway' },
+  { id: 'pounce', zh: '扭屁股再扑', en: 'Pounce' },
+  { id: 'nod', zh: '跟节奏点头', en: 'Nod' },
+  { id: 'hop', zh: '开心蹦跳', en: 'Hop' },
+  { id: 'spin', zh: '原地转圈', en: 'Spin' },
+  { id: 'loaf', zh: '揣手趴着', en: 'Loaf' },
 ];
-
-export const DETAIL_SWATCHES: string[] = [
-  '#F6B8BE',
-  '#ED808C',
-  '#D96B78',
-  '#F2CCB8',
-  '#D9B48C',
-  '#9C5A3C',
-  '#5C3D2E',
-  '#3A3840',
-  '#161418',
-  '#FBF8F2',
-];
-
-export const GARMENT_SWATCHES: string[] = [
-  '#2F8F83',
-  '#D8392F',
-  '#F2C53D',
-  '#2F4B8F',
-  '#4FA751',
-  '#8A5CC2',
-  '#EE5E90',
-  '#6D4B2F',
-  '#2B2833',
-  '#FBFAF5',
-];
-
-export const SLOT_LABELS: Record<string, { zh: string; en: string }> = {
-  head: { zh: '头饰', en: 'Head' },
-  eyes: { zh: '眼镜', en: 'Eyes' },
-  ears: { zh: '耳机', en: 'Ears' },
-  neck: { zh: '颈饰', en: 'Neck' },
-  body: { zh: '衣服', en: 'Body' },
-  back: { zh: '背饰', en: 'Back' },
-  feet: { zh: '鞋子', en: 'Feet' },
-  sets: { zh: '套装', en: 'Sets' },
-};
-
-export const CATEGORY_LABELS: Record<string, { zh: string; en: string }> = {
-  all: { zh: '全部', en: 'All' },
-  cat: { zh: '猫', en: 'Cats' },
-  dog: { zh: '狗', en: 'Dogs' },
-  other: { zh: '兔和其他', en: 'Others' },
-  duck: { zh: '鸭', en: 'Ducks' },
-  custom: { zh: '自定义', en: 'Custom' },
-};
-
-export const HEAD_GROUP_LABELS: Record<string, { zh: string; en: string }> = {
-  all: { zh: '全部', en: 'All' },
-  hat: { zh: '帽饰', en: 'Hats' },
-  hood: { zh: '头套', en: 'Hoods' },
-  theme: { zh: '主题', en: 'Theme' },
-};
-
-export const COLOR_SLOT_EN: Record<string, string> = {
-  fur: 'Main Fur',
-  fur2: 'Markings',
-  bill: 'Bill',
-  socks: 'Paws',
-  muzzle: 'Muzzle',
-  inner: 'Inner Ear',
-  nose: 'Nose',
-};
-
-export const COLOR_SLOT_LABEL_EN: Record<string, string> = {
-  主毛色: 'Main Fur',
-  羽毛: 'Feathers',
-  花纹: 'Markings',
-  浅色毛: 'Light Fur',
-  肚子: 'Belly',
-  嘴: 'Bill',
-  脚爪: 'Paws',
-  脚: 'Feet',
-  口鼻: 'Muzzle',
-  耳内: 'Inner Ear',
-  耳朵: 'Ears',
-  鼻子: 'Nose',
-};
-
-/** Optional English names for known built-in garments; future items gracefully show their catalog name. */
-export const GARMENT_NAME_EN: Record<string, string> = {
-  'santa-hat': 'Santa Hat',
-  cap: 'Cap',
-  'top-hat': 'Top Hat',
-  beanie: 'Beanie',
-  beret: 'Beret',
-  'pearl-turban': 'Pearl Turban',
-  'maid-headband': 'Maid Headband',
-  'bear-hood': 'Bear Hood',
-  'bunny-hood': 'Bunny Hood',
-  'shark-hood': 'Shark Hood',
-  'dino-hood': 'Dino Hood',
-  'frog-hood': 'Frog Hood',
-  'wizard-hat': 'Wizard Hat',
-  'pirate-hat': 'Pirate Hat',
-  'musketeer-hat': 'Musketeer Hat',
-  'knight-helm': 'Knight Helm',
-  'merchant-cap': 'Merchant Cap',
-  'round-glasses': 'Round Glasses',
-  sunglasses: 'Sunglasses',
-  'heart-glasses': 'Heart Glasses',
-  eyepatch: 'Eyepatch',
-  collar: 'Bell Collar',
-  bow: 'Bow Tie',
-  scarf: 'Scarf',
-  'maid-collar': 'Maid Collar',
-  sweater: 'Sweater',
-  'striped-shirt': 'Striped Shirt',
-  overalls: 'Overalls',
-  'maid-dress': 'Maid Dress',
-  'pirate-coat': 'Pirate Coat',
-  'musketeer-tabard': 'Musketeer Tabard',
-  'knight-armor': 'Knight Armor',
-  'merchant-vest': 'Merchant Vest',
-  cape: 'Cape',
-  backpack: 'Backpack',
-  'grand-cloak': 'Grand Cloak',
-  'wizard-cloak': 'Wizard Cloak',
-  'maid-apron': 'Maid Apron',
-  'merchant-pack': 'Merchant Pack',
-  sneakers: 'Sneakers',
-  'rain-boots': 'Rain Boots',
-  'ankle-boots': 'Ankle Boots',
-  'maid-shoes': 'Maid Shoes',
-  headphones: 'Headphones',
-  earbuds: 'Earbuds',
-  earmuffs: 'Earmuffs',
-};
-
-export const SET_NAME_EN: Record<string, string> = {
-  maid: 'Maid',
-  wizard: 'Wizard',
-  pirate: 'Pirate',
-  musketeer: 'Musketeer',
-  knight: 'Knight',
-  merchant: 'Merchant',
-};
-
-export const IDLE_MOVE_EN: Record<string, string> = {
-  sway: 'Sway',
-  pounce: 'Pounce',
-  nod: 'Nod',
-  hop: 'Hop',
-  spin: 'Spin',
-  loaf: 'Loaf',
-};
 
 export interface FeatureItem {
   tag: string;
@@ -874,7 +627,6 @@ export interface CopyBundle {
   downloadNote: string;
   exploreBtn: string;
   playgroundJumpBtn: string;
-  fallbackNotice: string;
   reducedNotice: string;
   sectionEyebrows: Record<StageSection, string>;
   sectionHints: Record<StageSection, string>;
@@ -891,24 +643,18 @@ export interface CopyBundle {
     title: string;
     lead: (counts: CatalogCounts) => string;
     arenaHint: string;
-    arenaFallbackHint: string;
-    deckFallbackHint: string;
     syncBadge: string;
     feedBtn: string;
     tossBallBtn: string;
     stowBallBtn: string;
     randomBtn: string;
-    clearOutfitBtn: string;
+    resetBtn: string;
     tabAnimals: string;
-    tabWardrobe: string;
+    tabLooks: string;
     tabCoat: string;
-    garmentColorTitle: string;
-    primaryColor: string;
-    secondaryColor: string;
-    coatResetBtn: string;
-    coatUnsupported: string;
-    hexLabel: string;
-    emptySlotHint: string;
+    moreInAppAnimals: (counts: CatalogCounts) => string;
+    moreInAppLooks: (counts: CatalogCounts) => string;
+    moreInAppCoats: string;
     quickMovesLabel: string;
   };
   ending: {
@@ -955,58 +701,54 @@ export const COPY: Record<Lang, CopyBundle> = {
     cursorLabel: '切换整页宠物光标开关',
     touchHint: '轻点页面任意位置，小宠会跑过去找你',
     langSwitch: 'EN',
-    heroEyebrow: '正在此页实时运行 · 不是录播视频',
+    heroEyebrow: '桌面版同款画面 · 轻巧顺滑演示',
     heroLines: ['一只小宠', '跟着光标', '住进桌面'],
     heroLead: (c) =>
-      `这只追着你鼠标跑的小家伙不是视频，而是正在网页里实时运行的 DeskPaw 桌宠。内置 ${c.characters} 只动物、${c.outfits} 件服饰与 ${c.idleMoves} 种闲置小动作，首版面向 Windows 10/11。`,
+      `DeskPaw（桌爪）是一只轻巧可爱的 Windows 10/11 桌面宠物，打开即跟着光标奔跑、换装、喂食与玩毛线球。本页精选 ${c.demoCharacters} 只动物演示，完整版软件内置 ${c.characters} 只动物、${c.outfits} 件服饰与 ${c.idleMoves} 种闲置小动作。`,
     downloadSoon: 'Windows 版 · 即将发布',
-    downloadNote: '首个正式版发布前暂不开放下载',
+    downloadNote: '首个正式版发布前暂不开放下载 · 更多宠物和衣服都在软件里',
     exploreBtn: '往下滑看展示',
     playgroundJumpBtn: '直接去体验区',
-    fallbackNotice: '当前浏览器未启用 WebGL，无法运行实时宠物光标与互动体验区；页面已切换为静态预览图，文字介绍、切换展示与链接均可正常浏览。',
     reducedNotice: '已检测到“减少动态效果”，已关闭滚动动画；点击下方按钮可直接切换各阶段与动物。',
     sectionEyebrows: {
-      animals: '01 换动物 · 向下滚动连续切换',
+      animals: '01 精选动物 · 向下滚动连续切换',
       outfits: '02 换装与毛色 · 同舞台逐层穿戴',
       actions: '03 动作与脚印 · 动作衔接自然流畅',
     },
     sectionHints: {
-      animals: '往下滑转身换下一只，往回滑原路倒回；光标旁的小宠同步变身',
+      animals: '往下滑蹦起换下一只，往回滑原路倒回；光标旁的小宠同步变身',
       outfits: '随滑动依次穿上帽子、眼镜、衣服、鞋子再换毛色，往回滑逐层脱下还原',
-      actions: '走动时按爪形留下雪地/湿/泥脚印，并依次展示已有闲置动作',
+      actions: '走动时按爪形留下雪地/湿/泥脚印，并依次展示内置闲置小动作',
     },
     sectionHintReduced: '点击下方按钮直接切换角色、换装阶段或动作，光标宠物同步变化',
     sectionCounters: {
-      animals: (cur, total, all) => `动物 ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · 共内置 ${all} 只`,
-      outfits: (cur, total, outfits) => `换装 ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · 共 ${outfits} 件单品`,
+      animals: (cur, total, all) => `精选 ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · 软件内置 ${all} 只`,
+      outfits: (cur, total, outfits) => `换装 ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · 软件共 ${outfits} 件单品`,
       actions: (cur, total, moves) => `动作 ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · ${moves} 种闲置动作`,
     },
     hopBtn: '蹦一下',
     trackLabels: { snow: '雪地脚印', wet: '湿脚印', mud: '泥脚印' },
     playground: {
-      eyebrow: '04 实时互动体验区 · 现做现玩',
-      title: '亲手搭配，直接玩起来',
+      eyebrow: '04 互动体验区 · 现点现玩',
+      title: '换只小宠，喂食丢球试一试',
       lead: (c) =>
-        `直接打开就能玩的简化桌宠工作台：从 ${c.characters} 只内置动物、${c.outfits} 件服饰与 ${c.sets} 套主题搭配中自由组合，修改毛色、喂小鱼干、扔毛线球——选好的样子实时同步到光标宠物。`,
+        `网页精选了 ${c.demoCharacters} 只不同动物、几套现成穿搭与毛色供你直接试玩：喂小鱼干、扔毛线球、试闲置动作，选好的样子会同步到光标宠物。更多宠物、${c.outfits} 件单品自由混搭与分部位自定义毛色都在 Windows 完整版软件里。`,
       arenaHint: '点击小宠可互动，扔出毛线球后可拖动甩出或看它自己追着拍打',
-      arenaFallbackHint: '当前浏览器未启用 WebGL，互动体验区暂不可用；请在支持 WebGL 的浏览器中打开以体验换装、喂食与毛线球。',
-      deckFallbackHint: '当前浏览器未启用 WebGL，无法实时预览换装、改毛色与互动按钮；开启 WebGL 后即可直接体验。',
       syncBadge: '已同步至光标宠物',
       feedBtn: '喂小鱼干',
       tossBallBtn: '丢毛线球',
       stowBallBtn: '收起毛线球',
       randomBtn: '随机搭配',
-      clearOutfitBtn: '脱下全部',
+      resetBtn: '恢复原版',
       tabAnimals: '选动物',
-      tabWardrobe: '点图换装',
+      tabLooks: '换搭配',
       tabCoat: '改毛色',
-      garmentColorTitle: '当前单品配色',
-      primaryColor: '主色',
-      secondaryColor: '辅色',
-      coatResetBtn: '恢复默认毛色',
-      coatUnsupported: '当前角色没有可单独修改的毛色部位。',
-      hexLabel: '十六进制色值',
-      emptySlotHint: '点击任意服装图片即可穿上，再点一次脱下；需要搭配内搭的部件会自动补齐。',
+      moreInAppAnimals: (c) =>
+        `本页仅精选 ${c.demoCharacters} 只代表角色；Windows 完整版软件内置全部 ${c.characters} 只猫、狗、鸭、狐狸、兔子、小熊与仓鼠，并支持后续内容包扩展。`,
+      moreInAppLooks: (c) =>
+        `本页提供几套精选穿搭演示；Windows 完整版软件内置 ${c.outfits} 件跨 7 个部位的服饰与 ${c.sets} 套主题搭配，可点图任意单品混搭、单独改色并保存命名穿搭。`,
+      moreInAppCoats:
+        '本页演示 2 种预设毛色；Windows 完整版软件支持按主毛色、浅色毛、脚爪、耳内与鼻子逐部位自由选色或直接输入色值。',
       quickMovesLabel: '试个动作',
     },
     ending: {
@@ -1021,7 +763,7 @@ export const COPY: Record<Lang, CopyBundle> = {
         {
           tag: `${c.characters} 只动物 · ${c.outfits} 件服饰`,
           title: '看图换装、改毛色与主题搭配',
-          body: `内置 ${c.characters} 只猫、狗、鸭、狐狸、兔子、小熊与仓鼠，${c.outfits} 件跨 7 个部位的服饰与 ${c.sets} 套主题搭配；点图片就能穿脱，还能保存命名搭配、自定义毛色与描边。`,
+          body: `软件内置 ${c.characters} 只猫、狗、鸭、狐狸、兔子、小熊与仓鼠，${c.outfits} 件跨 7 个部位的服饰与 ${c.sets} 套主题搭配；点图片就能穿脱，还能保存命名搭配、自定义毛色与描边。`,
         },
         {
           tag: '跟随 / 桌宠双模式',
@@ -1057,7 +799,7 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           title: '官网零第三方请求与跟踪',
-          body: '本页面不接入任何统计脚本、广告像素或第三方字体网址。互动程序与字体都随网站一起提供，打开后就在你的浏览器本地运行。',
+          body: '本页面不接入任何统计脚本、广告像素或第三方字体网址。动画图片与字体都随网站一起提供，打开后轻量运行、不占显卡。',
         },
       ],
       sysEyebrow: '系统要求与下载',
@@ -1069,7 +811,8 @@ export const COPY: Record<Lang, CopyBundle> = {
         '后续计划：共用部分已与系统层分离，macOS 支持安排在首个正式版之后',
       ],
       downloadCardTitle: 'Windows 首个正式版准备中',
-      downloadCardBody: '当前正在首个正式版发布前的收尾与实机打磨阶段，正式发布后将在此开放下载；欢迎先在上方体验区试玩，或到 GitHub 查看源码与进度。',
+      downloadCardBody:
+        '当前正在首个正式版发布前的收尾与实机打磨阶段，正式发布后将在此开放下载；欢迎先在上方体验区试玩，或到 GitHub 查看源码与进度。',
       faqEyebrow: '常见问题',
       faqTitle: '你可能关心的几件事',
       faq: (c) => [
@@ -1086,8 +829,8 @@ export const COPY: Record<Lang, CopyBundle> = {
           a: '不需要重装整个程序。DeskPaw 已支持经过数字签名校验的独立内容包，新动物和新服饰可以单独更新；只有涉及新功能或全新动作形态时才需要更新软件。',
         },
         {
-          q: '现在有多少动物和衣服？之后还会加吗？',
-          a: `当前程序已内置 ${c.characters} 只动物、${c.outfits} 件可单独混搭的服饰、${c.sets} 套主题搭配和 ${c.idleMoves} 种闲置小动作；后续新角色与服饰会通过更新或内容包持续补充。`,
+          q: '现在有多少动物和衣服？为什么网页里只有几只？',
+          a: `为了保证网页打开快、滚动轻巧，本页只精选了 ${c.demoCharacters} 只动物与几套搭配供预览。实际 Windows 软件已内置 ${c.characters} 只动物、${c.outfits} 件可单独混搭的服饰、${c.sets} 套主题搭配和 ${c.idleMoves} 种闲置小动作。`,
         },
         {
           q: '为什么现在下载按钮还不能点？',
@@ -1097,14 +840,14 @@ export const COPY: Record<Lang, CopyBundle> = {
     },
     footerTitle: '轻巧留在桌面，不打扰手头的事。',
     footerStats: (c) =>
-      `当前内置：${c.characters} 只动物 · ${c.outfits} 件可搭配服饰 · ${c.sets} 套主题搭配 · ${c.idleMoves} 种闲置小动作 · ${c.acts} 种动作状态。`,
-    footerPrivacy: '只在检查和下载更新时联网，不上传任何数据；键盘互动默认关闭，不记录按了什么键；本页不加载第三方脚本或统计跟踪。',
+      `Windows 完整版内置：${c.characters} 只动物 · ${c.outfits} 件可搭配服饰 · ${c.sets} 套主题搭配 · ${c.idleMoves} 种闲置小动作 · ${c.acts} 种动作状态。`,
+    footerPrivacy:
+      '只在检查和下载更新时联网，不上传任何数据；键盘互动默认关闭，不记录按了什么键；本页不加载第三方脚本或统计跟踪。',
     footerNoticeHeading: '参考与移植来源（NOTICE.md）',
     footerNoticeBody:
       '本项目参考并移植自 brocketdesign/cat-cursor（v1.4，提交 f4417f81）。上游未声明许可证，相关权利归原作者所有，对应关系见仓库 docs/porting.md 与 NOTICE.md。',
     footerLicenseHeading: '许可',
-    footerLicenseBody:
-      'DeskPaw 自己编写的部分采用 MITNC-1.1 许可公开，不包括上述上游移植内容。',
+    footerLicenseBody: 'DeskPaw 自己编写的部分采用 MITNC-1.1 许可公开，不包括上述上游移植内容。',
     footerAudioHeading: '声音来源',
     footerAudioBody:
       '程序不含上游音频；动物叫声与呼噜剪辑自逐条核对过的 CC0 / 公有领域真实录音，点击与滚动音效为自合成，详见 crates/audio/sounds/README.md。',
@@ -1126,58 +869,54 @@ export const COPY: Record<Lang, CopyBundle> = {
     cursorLabel: 'Toggle full-page pet cursor',
     touchHint: 'Tap anywhere on the page and the pet will run over',
     langSwitch: '中文',
-    heroEyebrow: 'RUNNING LIVE RIGHT IN THIS PAGE · NOT A VIDEO',
+    heroEyebrow: 'AUTHENTIC DESKTOP ART · LIGHTWEIGHT WEB PREVIEW',
     heroLines: ['A TINY PET', 'THAT CHASES', 'YOUR CURSOR'],
     heroLead: (c) =>
-      `The pet chasing your pointer right now isn't a video—it's a live DeskPaw pet running right in this tab. ${c.characters} built-in animals, ${c.outfits} outfit pieces, and ${c.idleMoves} idle moves, coming first to Windows 10/11.`,
+      `DeskPaw is a lightweight Windows 10/11 desktop pet that chases your cursor, dresses up, eats treats, and plays with yarn. Preview ${c.demoCharacters} curated pets here—the full Windows app ships with ${c.characters} pets, ${c.outfits} outfit pieces, and ${c.idleMoves} idle moves.`,
     downloadSoon: 'Windows · Coming Soon',
-    downloadNote: 'Downloads open with the first v1.0 release',
+    downloadNote: 'Downloads open with v1.0 · More pets & outfits inside the app',
     exploreBtn: 'Scroll the Showcase',
     playgroundJumpBtn: 'Jump to Playground',
-    fallbackNotice: 'WebGL is unavailable in this browser, so the live pet cursor and interactive playground cannot run. Showing static previews instead; all text, showcase switching, and links remain readable.',
     reducedNotice: 'Reduced motion is enabled. Scroll animations are paused; pick any beat or animal below.',
     sectionEyebrows: {
-      animals: '01 ANIMALS · SCROLL TO SWAP CONTINUOUSLY',
+      animals: '01 CURATED PETS · SCROLL TO SWAP CONTINUOUSLY',
       outfits: '02 OUTFITS & COAT · LAYERED ON THE SAME STAGE',
       actions: '03 ACTIONS & FOOTPRINTS · SMOOTH NATURAL MOTION',
     },
     sectionHints: {
-      animals: 'Scroll down to hop-spin into the next animal, scroll back to reverse—your cursor pet matches live',
-      outfits: 'Scroll to layer a hat, glasses, outfit, shoes, and custom coat colors—scroll back to reverse step by step',
+      animals: 'Scroll down to hop into the next pet, scroll back to reverse—your cursor pet matches live',
+      outfits: 'Scroll to layer a hat, glasses, outfit, boots, and custom coat colors—scroll back to reverse step by step',
       actions: 'Every paw step leaves snow, wet, or mud tracks while showcasing built-in idle animations',
     },
-    sectionHintReduced: 'Pick any animal, outfit step, or action below—your cursor pet updates live',
+    sectionHintReduced: 'Pick any pet, outfit step, or action below—your cursor pet updates live',
     sectionCounters: {
-      animals: (cur, total, all) => `PETS ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · ${all} BUILT IN`,
-      outfits: (cur, total, outfits) => `OUTFIT ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · ${outfits} PIECES`,
+      animals: (cur, total, all) => `DEMO ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · ${all} IN APP`,
+      outfits: (cur, total, outfits) => `OUTFIT ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · ${outfits} PIECES IN APP`,
       actions: (cur, total, moves) => `MOVES ${String(cur).padStart(2, '0')} / ${String(total).padStart(2, '0')} · ${moves} IDLE MOVES`,
     },
     hopBtn: 'Hop!',
     trackLabels: { snow: 'Snow Prints', wet: 'Wet Prints', mud: 'Mud Prints' },
     playground: {
-      eyebrow: '04 LIVE PLAYGROUND · TRY IT RIGHT HERE',
-      title: 'Dress, recolor, feed & play right here',
+      eyebrow: '04 INTERACTIVE PLAYGROUND · TRY IT HERE',
+      title: 'Pick a pet, feed treats & toss yarn',
       lead: (c) =>
-        `A live mini DeskPaw studio in your browser: pick from all ${c.characters} built-in animals, ${c.outfits} mix-and-match pieces, and ${c.sets} theme sets, customize coat colors, drop dried fish, or toss a yarn ball—every change syncs straight to your cursor pet.`,
+        `Try ${c.demoCharacters} curated pets, ready-made outfits, and custom coats right here—feed dried fish, fling the yarn ball, and sync straight to your cursor pet. More pets, ${c.outfits} mix-and-match pieces, and per-part fur coloring are all in the Windows app.`,
       arenaHint: 'Click the pet to interact, or toss a yarn ball to drag, fling, and watch it pounce',
-      arenaFallbackHint: 'WebGL is unavailable in this browser, so the interactive playground is paused. Open this page in a WebGL-enabled browser to dress up, feed, and toss the yarn ball.',
-      deckFallbackHint: 'Interactive dress-up, coat coloring, and play controls require WebGL, which is unavailable in this browser.',
       syncBadge: 'Synced to Cursor Pet',
       feedBtn: 'Feed Fish',
       tossBallBtn: 'Toss Yarn Ball',
       stowBallBtn: 'Stow Yarn Ball',
-      randomBtn: 'Random Outfit',
-      clearOutfitBtn: 'Take Off All',
-      tabAnimals: 'Animals',
-      tabWardrobe: 'Wardrobe',
+      randomBtn: 'Random Look',
+      resetBtn: 'Reset Look',
+      tabAnimals: 'Pets',
+      tabLooks: 'Outfits',
       tabCoat: 'Coat Color',
-      garmentColorTitle: 'Selected Piece Colors',
-      primaryColor: 'Primary',
-      secondaryColor: 'Accent',
-      coatResetBtn: 'Reset Coat',
-      coatUnsupported: 'This pet does not have separate fur colors to customize.',
-      hexLabel: 'Hex Color',
-      emptySlotHint: 'Click any garment preview to wear it, click again to remove. Pieces that need an under-layer add it automatically.',
+      moreInAppAnimals: (c) =>
+        `Showing ${c.demoCharacters} curated pets on the web. The Windows app includes all ${c.characters} built-in cats, dogs, duck, fox, bunny, bear, and hamster—plus future content packs.`,
+      moreInAppLooks: (c) =>
+        `Showing curated outfits on the web. The Windows app includes ${c.outfits} mix-and-match pieces across 7 slots and ${c.sets} theme sets, with per-item recoloring and saved looks.`,
+      moreInAppCoats:
+        'Showing 2 preset coats on the web. The Windows app lets you tint fur, markings, paws, inner ears, and nose individually with exact color inputs.',
       quickMovesLabel: 'Try a move',
     },
     ending: {
@@ -1228,7 +967,7 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           title: 'Zero Analytics on This Website',
-          body: 'This landing page makes zero third-party requests—no trackers, cookies, or external font links. Everything needed to run the live pets and display fonts is hosted right alongside the page.',
+          body: 'This landing page makes zero third-party requests—no trackers, cookies, or external font links. Pre-rendered pet animations and fonts are hosted right alongside the page with no heavy GPU shaders.',
         },
       ],
       sysEyebrow: 'SYSTEM REQUIREMENTS & DOWNLOAD',
@@ -1240,7 +979,8 @@ export const COPY: Record<Lang, CopyBundle> = {
         'Roadmap: Shared core is separated from Windows code; macOS is planned after v1.0',
       ],
       downloadCardTitle: 'Windows v1.0 Release Coming Soon',
-      downloadCardBody: 'We are wrapping up final real-hardware verification and polish before v1.0. Try the live playground above or follow progress on GitHub.',
+      downloadCardBody:
+        'We are wrapping up final real-hardware verification and polish before v1.0. Try the playground above or follow progress on GitHub.',
       faqEyebrow: 'FAQ',
       faqTitle: 'Common Questions',
       faq: (c) => [
@@ -1257,8 +997,8 @@ export const COPY: Record<Lang, CopyBundle> = {
           a: 'Not for new animals and outfits built on existing styles. DeskPaw supports digitally verified content packs so pets and garments can update separately; only brand-new features or motion types require an app update.',
         },
         {
-          q: 'How many animals and outfits are included right now?',
-          a: `Right now DeskPaw includes ${c.characters} built-in animals, ${c.outfits} individual garment pieces, ${c.sets} theme sets, and ${c.idleMoves} idle moves—with more planned via future updates and content packs.`,
+          q: 'How many pets and outfits are included? Why does the website only show a few?',
+          a: `To keep this web page fast and light on every computer, it showcases ${c.demoCharacters} curated pets and ready-made outfits. The Windows app includes all ${c.characters} built-in animals, ${c.outfits} individual garment pieces, ${c.sets} theme sets, and ${c.idleMoves} idle moves.`,
         },
         {
           q: 'Why is the download button disabled?',
@@ -1268,7 +1008,7 @@ export const COPY: Record<Lang, CopyBundle> = {
     },
     footerTitle: 'Lightweight company for your desktop, never in the way.',
     footerStats: (c) =>
-      `Built in right now: ${c.characters} animals · ${c.outfits} outfit pieces · ${c.sets} theme sets · ${c.idleMoves} idle moves · ${c.acts} expressions and actions.`,
+      `In the Windows app: ${c.characters} animals · ${c.outfits} outfit pieces · ${c.sets} theme sets · ${c.idleMoves} idle moves · ${c.acts} expressions and actions.`,
     footerPrivacy:
       'Connects only to check for and download updates, never uploads data; keyboard interaction is off by default and discards keys immediately. Zero trackers on this site.',
     footerNoticeHeading: 'Attribution & Porting (NOTICE.md)',

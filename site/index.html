@@ -17,15 +17,21 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <!-- Dual-layer crisp color-block backdrop: new color expands cleanly as a circle from the pet's feet -->
+    <!-- Compositor-only dual-layer color-block backdrop (zero clip-path repaints) -->
     <div id="color-backdrop" aria-hidden="true"></div>
     <div id="color-backdrop-wipe" aria-hidden="true"></div>
 
-    <!-- Lightweight 2D FX layer right beneath the pet canvas (footprints, dried fish, yarn ball) -->
-    <canvas id="fx-canvas" aria-hidden="true"></canvas>
+    <!-- Lightweight pooled DOM/SVG footprints (zero full-viewport canvas) -->
+    <div id="prints-layer" aria-hidden="true"></div>
 
-    <!-- Single shared WebGL2/WebGPU canvas rendering stage pet, playground pet & full-page cursor pet -->
-    <canvas id="pet-canvas" aria-hidden="true"></canvas>
+    <!-- Bounded Stage pet sprites (only covers pet box; hidden off-stage) -->
+    <div id="stage-pet-box" aria-hidden="true">
+      <div class="pet-sprite stage-pet" id="stage-pet-a"></div>
+      <div class="pet-sprite stage-pet" id="stage-pet-b"></div>
+    </div>
+
+    <!-- Bounded Cursor follower pet sprite (only 120×114 px; zero full-screen canvas) -->
+    <div class="pet-sprite cursor-pet" id="cursor-pet" aria-hidden="true"></div>
 
     <!-- High-contrast exact click-point reticle when pet cursor is active -->
     <div id="pointer-dot" aria-hidden="true">
@@ -83,7 +89,7 @@
       <!-- CHAPTER 1: HERO -->
       <section class="hero-section" id="hero" data-chapter="hero" aria-labelledby="hero-title">
         <div class="hero-inner">
-          <p class="eyebrow" id="hero-eyebrow">正在此页实时运行 · 不是录播视频</p>
+          <p class="eyebrow" id="hero-eyebrow">桌面版同款画面 · 轻巧顺滑演示</p>
 
           <div class="hero-stage-wrap">
             <h1 class="poster-title hero-display" id="hero-title">
@@ -92,24 +98,12 @@
               <span class="title-line" id="hero-line-3">住进桌面</span>
             </h1>
 
-            <!-- Live WebGL stage character tracks this anchor; static still paints immediately before engine boots -->
-            <div class="stage-anchor hero-anchor" id="hero-stage-anchor" aria-hidden="true">
-              <img
-                class="hero-still-pet"
-                id="hero-fallback-img"
-                src="./fallbacks/marmalade.png"
-                alt="橘猫桌面宠物预览图"
-                width="480"
-                height="440"
-                fetchpriority="high"
-                decoding="async"
-              />
-            </div>
+            <div class="stage-anchor hero-anchor" id="hero-stage-anchor" aria-hidden="true"></div>
           </div>
 
           <div class="hero-bottom">
             <p class="hero-lead" id="hero-lead">
-              这只追着你鼠标跑的小家伙不是视频，而是正在网页里实时运行的 DeskPaw 桌宠。内置 __DESKPAW_CHARACTER_COUNT__ 只动物、__DESKPAW_OUTFIT_COUNT__ 件服饰与 __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作，首版面向 Windows 10/11。
+              DeskPaw（桌爪）是一只轻巧可爱的 Windows 10/11 桌面宠物，打开即跟着光标奔跑、换装、喂食与玩毛线球。本页精选 __DESKPAW_DEMO_CHARACTER_COUNT__ 只动物演示，完整版软件内置 __DESKPAW_CHARACTER_COUNT__ 只动物、__DESKPAW_OUTFIT_COUNT__ 件服饰与 __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作。
             </p>
 
             <div class="hero-actions">
@@ -137,7 +131,7 @@
               </a>
             </div>
 
-            <p class="micro-note" id="download-note">首个正式版发布前暂不开放下载</p>
+            <p class="micro-note" id="download-note">首个正式版发布前暂不开放下载 · 更多宠物和衣服都在软件里</p>
             <p class="status-banner" id="mode-notice" role="status" hidden></p>
           </div>
         </div>
@@ -150,8 +144,8 @@
 
         <div class="showcase-sticky">
           <div class="showcase-top">
-            <p class="eyebrow" id="showcase-eyebrow">01 换动物 · 向下滚动连续切换</p>
-            <p class="mono-meta" id="showcase-counter">动物 01 / 07 · 共内置 __DESKPAW_CHARACTER_COUNT__ 只</p>
+            <p class="eyebrow" id="showcase-eyebrow">01 精选动物 · 向下滚动连续切换</p>
+            <p class="mono-meta" id="showcase-counter">精选 01 / 06 · 软件内置 __DESKPAW_CHARACTER_COUNT__ 只</p>
           </div>
 
           <div class="showcase-stage-wrap">
@@ -162,16 +156,7 @@
               橘猫
             </div>
 
-            <div class="stage-anchor showcase-anchor" id="showcase-stage-anchor" aria-hidden="true">
-              <img
-                class="fallback-pet"
-                id="showcase-fallback-img"
-                alt="当前展示的动物角色"
-                width="480"
-                height="440"
-                decoding="async"
-              />
-            </div>
+            <div class="stage-anchor showcase-anchor" id="showcase-stage-anchor" aria-hidden="true"></div>
           </div>
 
           <div class="showcase-bottom">
@@ -195,7 +180,7 @@
             <nav class="animal-pills" id="animal-pills" aria-label="选择当前阶段展示内容"></nav>
 
             <p class="micro-note" id="showcase-hint">
-              往下滑转身换下一只，往回滑原路倒回；光标旁的小宠同步变身
+              往下滑蹦起换下一只，往回滑原路倒回；光标旁的小宠同步变身
             </p>
           </div>
         </div>
@@ -205,17 +190,20 @@
       <section class="playground-section" id="playground" aria-labelledby="pg-title">
         <div class="section-shell">
           <div class="section-head">
-            <p class="section-eyebrow" id="pg-eyebrow">04 实时互动体验区 · 现做现玩</p>
-            <h2 class="section-display" id="pg-title">亲手搭配，直接玩起来</h2>
+            <p class="section-eyebrow" id="pg-eyebrow">04 互动体验区 · 现点现玩</p>
+            <h2 class="section-display" id="pg-title">换只小宠，喂食丢球试一试</h2>
             <p class="section-lead" id="pg-lead">
-              直接打开就能玩的简化桌宠工作台：从 __DESKPAW_CHARACTER_COUNT__ 只内置动物、__DESKPAW_OUTFIT_COUNT__ 件服饰与 __DESKPAW_SET_COUNT__ 套主题搭配中自由组合，修改毛色、喂小鱼干、扔毛线球——选好的样子实时同步到光标宠物。
+              网页精选了 __DESKPAW_DEMO_CHARACTER_COUNT__ 只不同动物、几套现成穿搭与毛色供你直接试玩：喂小鱼干、扔毛线球、试闲置动作，选好的样子会同步到光标宠物。更多宠物、__DESKPAW_OUTFIT_COUNT__ 件单品自由混搭与分部位自定义毛色都在 Windows 完整版软件里。
             </p>
           </div>
 
           <div class="playground-grid">
-            <!-- Left: Live Interactive Arena -->
+            <!-- Left: Bounded Interactive Arena -->
             <div class="playground-arena-col">
               <div class="playground-arena" id="pg-arena" tabindex="0" aria-label="桌面宠物互动体验区">
+                <canvas id="pg-fx-canvas" aria-hidden="true"></canvas>
+                <div class="pet-sprite pg-pet" id="pg-pet" aria-hidden="true"></div>
+
                 <div class="arena-top-bar">
                   <span class="arena-badge" id="pg-sync-badge">
                     <span class="badge-dot" aria-hidden="true"></span>
@@ -223,16 +211,6 @@
                   </span>
                   <span class="arena-pet-name" id="pg-active-pet-name">橘猫</span>
                 </div>
-
-                <img
-                  class="pg-fallback-img"
-                  id="pg-fallback-img"
-                  src="./fallbacks/marmalade.png"
-                  alt="体验区角色静态图"
-                  width="320"
-                  height="294"
-                  decoding="async"
-                />
 
                 <p class="arena-hint" id="pg-arena-hint">
                   点击小宠可互动，扔出毛线球后可拖动甩出或看它自己追着拍打
@@ -243,7 +221,7 @@
                 <button type="button" class="pg-btn pg-btn-accent" id="pg-feed-btn">喂小鱼干</button>
                 <button type="button" class="pg-btn pg-btn-accent" id="pg-ball-btn" aria-pressed="false">丢毛线球</button>
                 <button type="button" class="pg-btn" id="pg-random-btn">随机搭配</button>
-                <button type="button" class="pg-btn" id="pg-clear-btn">脱下全部</button>
+                <button type="button" class="pg-btn" id="pg-clear-btn">恢复原版</button>
               </div>
 
               <div class="pg-moves-wrap">
@@ -252,35 +230,30 @@
               </div>
             </div>
 
-            <!-- Right: Data-Driven Animal / Wardrobe / Coat Controls -->
+            <!-- Right: Curated Animal / Outfit Looks / Coat Controls -->
             <div class="playground-deck">
-              <p class="pg-fallback-banner" id="pg-deck-fallback" role="status" hidden></p>
               <div class="deck-tabs" role="tablist" aria-label="体验区自定义分类">
                 <button type="button" class="deck-tab is-active" role="tab" aria-selected="true" aria-controls="panel-animals" id="tab-animals" data-tab="animals">选动物</button>
-                <button type="button" class="deck-tab" role="tab" aria-selected="false" aria-controls="panel-wardrobe" id="tab-wardrobe" data-tab="wardrobe">点图换装</button>
+                <button type="button" class="deck-tab" role="tab" aria-selected="false" aria-controls="panel-looks" id="tab-looks" data-tab="looks">换搭配</button>
                 <button type="button" class="deck-tab" role="tab" aria-selected="false" aria-controls="panel-coat" id="tab-coat" data-tab="coat">改毛色</button>
               </div>
 
-              <!-- Panel 1: Animals -->
+              <!-- Panel 1: Curated Animals -->
               <div class="deck-panel" role="tabpanel" id="panel-animals" aria-labelledby="tab-animals">
-                <div class="filter-row" id="pg-category-filters" role="group" aria-label="动物分类筛选"></div>
                 <div class="thumb-grid" id="pg-animal-grid"></div>
+                <p class="deck-hint" id="pg-animals-note"></p>
               </div>
 
-              <!-- Panel 2: Wardrobe -->
-              <div class="deck-panel" role="tabpanel" id="panel-wardrobe" aria-labelledby="tab-wardrobe" hidden>
-                <div class="filter-row" id="pg-slot-filters" role="group" aria-label="服装部位筛选"></div>
-                <div class="filter-row sub-filter-row" id="pg-head-group-filters" role="group" aria-label="头饰分组" hidden></div>
-                <div class="thumb-grid" id="pg-garment-grid"></div>
-                <div class="color-editor" id="pg-garment-color-editor" hidden></div>
-                <p class="deck-hint" id="pg-wardrobe-hint">
-                  点击任意服装图片即可穿上，再点一次脱下；穿戴带前置要求的部件会自动配齐内搭。
-                </p>
+              <!-- Panel 2: Curated Looks -->
+              <div class="deck-panel" role="tabpanel" id="panel-looks" aria-labelledby="tab-looks" hidden>
+                <div class="thumb-grid looks-grid" id="pg-look-grid"></div>
+                <p class="deck-hint" id="pg-looks-note"></p>
               </div>
 
-              <!-- Panel 3: Coat Color -->
+              <!-- Panel 3: Curated Coat Presets -->
               <div class="deck-panel" role="tabpanel" id="panel-coat" aria-labelledby="tab-coat" hidden>
-                <div class="coat-editor" id="pg-coat-editor"></div>
+                <div class="thumb-grid looks-grid" id="pg-coat-grid"></div>
+                <p class="deck-hint" id="pg-coats-note"></p>
               </div>
             </div>
           </div>
@@ -361,7 +334,7 @@
         <div class="footer-head">
           <p class="footer-title" id="footer-title">轻巧留在桌面，不打扰手头的事。</p>
           <p class="footer-stats" id="footer-stats">
-            当前内置：__DESKPAW_CHARACTER_COUNT__ 只动物 · __DESKPAW_OUTFIT_COUNT__ 件可搭配服饰 · __DESKPAW_SET_COUNT__ 套主题搭配 · __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作 · __DESKPAW_ACT_COUNT__ 种动作状态。
+            Windows 完整版内置：__DESKPAW_CHARACTER_COUNT__ 只动物 · __DESKPAW_OUTFIT_COUNT__ 件可搭配服饰 · __DESKPAW_SET_COUNT__ 套主题搭配 · __DESKPAW_IDLE_MOVE_COUNT__ 种闲置小动作 · __DESKPAW_ACT_COUNT__ 种动作状态。
           </p>
           <p class="footer-privacy" id="footer-privacy">
             只在检查和下载更新时联网，不上传任何数据；键盘互动默认关闭，不记录按了什么键；本页不加载第三方脚本或统计跟踪。

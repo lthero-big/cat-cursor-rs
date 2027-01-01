@@ -1,18 +1,26 @@
 #!/usr/bin/env node
 /**
- * Reproducible landing-page performance benchmark (works on Windows Chrome/Edge D3D11
- * and Linux Chrome/Chromium). Measures 3 cold-profile trials by default:
- *   - First live moving cat time
- *   - Base shader & extras shader compile times
- *   - Uniform scroll (Hero -> Ending) + Playground (all tabs & wardrobe slots):
- *     longest main-thread rAF frame gap, count of gaps > 100 ms, main-thread long tasks
- *   - Exact WebGL/WebGPU graphics backend string
+ * Reproducible 4-phase landing-page performance benchmark (Windows Chrome/Edge D3D11
+ * and Linux Chrome/Chromium), supporting both v7 pre-rendered sprites and v6 WebGL
+ * builds for apples-to-apples comparison on the same machine.
+ *
+ * Phases measured per cold-profile trial at 1920x1080 (configurable --dpr 1 | 1.5):
+ *   1. idle       (10s stationary on Hero, pet standing) + Chrome process-tree CPU usage
+ *   2. pointer    (4s continuous mouse movement chasing cursor pet)
+ *   3. scroll     (continuous smooth full-page scroll Hero -> Ending)
+ *   4. playground (switch pets, switch outfits/coats, feed fish, toss yarn ball, idle moves)
+ *
+ * Strict --gate thresholds (every single phase must pass):
+ *   - median frame gap <= 20 ms
+ *   - P95 frame gap    <= 34 ms
+ *   - max frame gap    <= 100 ms
+ *   - long tasks >100ms == 0
  *
  * Usage:
- *   node site/scripts/bench-site.mjs [--runs 3] [--dist site/dist] [--gate] [--out report.json]
+ *   node site/scripts/bench-site.mjs [--runs 3] [--dpr 1] [--dist site/dist] [--gate] [--out report.json]
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -28,10 +36,16 @@ const argVal = (flag, fallback) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
 const RUNS = Math.max(1, Number(argVal('--runs', '3')) || 3);
+const WIDTH = Math.max(360, Number(argVal('--width', '1920')) || 1920);
+const HEIGHT = Math.max(480, Number(argVal('--height', '1080')) || 1080);
+const DPR = Math.max(1, Number(argVal('--dpr', '1')) || 1);
+const IDLE_SECS = Math.max(1, Number(argVal('--idle-secs', '10')) || 10);
 const DIST_DIR = path.resolve(process.cwd(), argVal('--dist', path.join(SITE_DIR, 'dist')));
 const OUT_JSON = argVal('--out', '');
 const GATE_MODE = args.includes('--gate');
 const IS_WIN = process.platform === 'win32';
+
+const PHASES = ['idle', 'pointer', 'scroll', 'playground'];
 
 function findBrowser() {
   if (process.env.CHROME_PATH && fs.existsSync(process.env.CHROME_PATH)) {
@@ -136,6 +150,49 @@ class CDPClient {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Reads total cumulative CPU time (in seconds) of every process belonging to
+ * this Chrome benchmark instance (matched by its unique --user-data-dir basename).
+ */
+function sampleChromeTreeCpuSeconds(userDirBase) {
+  try {
+    if (IS_WIN) {
+      const ps = [
+        `$procs = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${userDirBase}') };`,
+        `$ticks = ($procs | Measure-Object -Property KernelModeTime -Sum).Sum + ($procs | Measure-Object -Property UserModeTime -Sum).Sum;`,
+        `[Console]::WriteLine([math]::Round($ticks / 10000000.0, 4))`,
+      ].join(' ');
+      const out = execFileSync('powershell', ['-NoProfile', '-Command', ps], {
+        encoding: 'utf8',
+        timeout: 8000,
+      }).trim();
+      const val = Number(out);
+      return Number.isFinite(val) ? val : null;
+    }
+    // Linux: sum utime + stime across /proc/<pid>/stat for matching cmdline
+    const clkTck = 100;
+    let totalTicks = 0;
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const cmd = fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8');
+        if (!cmd.includes(userDirBase)) continue;
+        const stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+        const rparen = stat.lastIndexOf(')');
+        if (rparen < 0) continue;
+        const fields = stat.slice(rparen + 2).split(' ');
+        // fields[11] = utime, fields[12] = stime (0-indexed after comm)
+        totalTicks += (Number(fields[11]) || 0) + (Number(fields[12]) || 0);
+      } catch {
+        // Process exited between scan and read
+      }
+    }
+    return Number((totalTicks / clkTck).toFixed(4));
+  } catch {
+    return null;
+  }
+}
+
 async function launchBrowser(browserPath) {
   const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpaw-bench-'));
   const flags = [
@@ -155,7 +212,8 @@ async function launchBrowser(browserPath) {
       : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--remote-debugging-port=0',
     `--user-data-dir=${userDir}`,
-    '--window-size=1280,800',
+    `--window-size=${WIDTH},${HEIGHT}`,
+    `--force-device-scale-factor=${DPR}`,
     'about:blank',
   ];
 
@@ -168,7 +226,7 @@ async function launchBrowser(browserPath) {
       if (m) resolve(m[1]);
     });
     proc.on('exit', (code) => reject(new Error(`Browser exited (${code}): ${stderr}`)));
-    setTimeout(() => reject(new Error(`Browser startup timeout: ${stderr}`)), 20000);
+    setTimeout(() => reject(new Error(`Browser startup timeout: ${stderr}`)), 25000);
   });
 
   const base = wsUrl.replace(/^ws:/, 'http:').replace(/\/devtools\/browser\/.*$/, '');
@@ -179,62 +237,83 @@ async function launchBrowser(browserPath) {
   await client.send('Page.enable');
   await client.send('Runtime.enable');
   await client.send('Emulation.setDeviceMetricsOverride', {
-    width: 1280,
-    height: 800,
-    deviceScaleFactor: 1,
+    width: WIDTH,
+    height: HEIGHT,
+    deviceScaleFactor: DPR,
     mobile: false,
   });
   return { proc, client, userDir };
 }
 
+function summarizeGaps(gaps, longTasks) {
+  const sorted = [...gaps].sort((a, b) => a - b);
+  const pick = (p) => {
+    if (!sorted.length) return 0;
+    const idx = Math.min(sorted.length - 1, Math.floor(p * (sorted.length - 1)));
+    return Number(sorted[idx].toFixed(1));
+  };
+  const ltOver100 = longTasks.filter((t) => t.duration > 100);
+  return {
+    frames: sorted.length,
+    medianMs: pick(0.5),
+    p95Ms: pick(0.95),
+    maxMs: sorted.length ? Number(sorted[sorted.length - 1].toFixed(1)) : 0,
+    gapsOver100ms: sorted.filter((g) => g > 100).length,
+    longTaskCount: longTasks.length,
+    longTasksOver100ms: ltOver100.length,
+    maxLongTaskMs: longTasks.length ? Math.max(...longTasks.map((t) => t.duration)) : 0,
+  };
+}
+
 async function runSingleTrial(browserPath, url, runIndex) {
   const { proc, client, userDir } = await launchBrowser(browserPath);
+  const userDirBase = path.basename(userDir);
   const errors = [];
-  const consoleLogs = [];
   client.on('Runtime.exceptionThrown', (p) => {
     errors.push(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || 'exception');
   });
-  client.on('Runtime.consoleAPICalled', (p) => {
-    const text = (p.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-    if (text) consoleLogs.push(`[${p.type}] ${text}`);
-  });
 
   try {
-    // Inject main-thread LongTask & rAF frame-gap observer BEFORE page scripts execute.
+    // Inject phase-aware rAF & LongTask recorder BEFORE page scripts execute.
     await client.send('Page.addScriptToEvaluateOnNewDocument', {
       source: `
         window.__BENCH__ = {
-          tracking: false,
+          phase: null,
           lastRaf: 0,
-          rafGaps: [],
-          longTasksAll: [],
-          longTasksPostBoot: [],
-          startTracking() {
-            this.tracking = true;
-            this.lastRaf = performance.now();
-            this.rafGaps = [];
-            this.longTasksPostBoot = [];
+          phases: {
+            idle: { gaps: [], longTasks: [] },
+            pointer: { gaps: [], longTasks: [] },
+            scroll: { gaps: [], longTasks: [] },
+            playground: { gaps: [], longTasks: [] },
           },
-          stopTracking() {
-            this.tracking = false;
+          begin(name) {
+            this.phase = name;
+            this.lastRaf = performance.now();
+            this.phases[name] = { gaps: [], longTasks: [] };
+          },
+          end() {
+            this.phase = null;
           }
         };
         try {
           new PerformanceObserver((list) => {
             for (const e of list.getEntries()) {
-              const rec = { start: Math.round(e.startTime), duration: Number(e.duration.toFixed(1)) };
-              window.__BENCH__.longTasksAll.push(rec);
-              if (window.__BENCH__.tracking) {
-                window.__BENCH__.longTasksPostBoot.push(rec);
+              const p = window.__BENCH__.phase;
+              if (p && window.__BENCH__.phases[p]) {
+                window.__BENCH__.phases[p].longTasks.push({
+                  start: Math.round(e.startTime),
+                  duration: Number(e.duration.toFixed(1)),
+                });
               }
             }
-          }).observe({ type: 'longtask', buffered: true });
+          }).observe({ type: 'longtask', buffered: false });
         } catch {}
         function benchRaf(now) {
-          if (window.__BENCH__.tracking && window.__BENCH__.lastRaf > 0) {
-            window.__BENCH__.rafGaps.push(now - window.__BENCH__.lastRaf);
+          const b = window.__BENCH__;
+          if (b.phase && b.lastRaf > 0) {
+            b.phases[b.phase].gaps.push(now - b.lastRaf);
           }
-          window.__BENCH__.lastRaf = now;
+          b.lastRaf = now;
           requestAnimationFrame(benchRaf);
         }
         requestAnimationFrame(benchRaf);
@@ -243,145 +322,158 @@ async function runSingleTrial(browserPath, url, runIndex) {
 
     await client.send('Page.navigate', { url });
 
-    // Wait for first live moving cat (allow up to 180s so even unoptimized software D3D11 baselines finish cleanly)
+    // Wait for first pet ready (works for both v7 sprites and v6 WebGL)
     const t0 = Date.now();
     let bootDbg = null;
-    while (Date.now() - t0 < 180000) {
+    while (Date.now() - t0 < 120000) {
       bootDbg = await client.eval('window.__DESKPAW_DEBUG__ ? window.__DESKPAW_DEBUG__() : null');
       if (bootDbg && bootDbg.firstCharacterMs !== null && !bootDbg.webglFailed) break;
       if (bootDbg && bootDbg.webglFailed) {
-        console.error('Console logs before WebGL fallback:', consoleLogs.join('\n'));
-        throw new Error('WebGL failed to initialize in benchmark browser');
+        throw new Error('Page fell back from WebGL');
       }
-      await sleep(80);
+      await sleep(50);
     }
     if (!bootDbg || bootDbg.firstCharacterMs === null) {
-      const glProbe = await client.eval(`(() => {
-        try {
-          const c = document.createElement('canvas');
-          const gl = c.getContext('webgl2') || c.getContext('webgl');
-          if (!gl) return { ok: false, reason: 'no gl context' };
-          const ext = gl.getExtension('WEBGL_debug_renderer_info');
-          return {
-            ok: true,
-            renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
-            vendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
-          };
-        } catch (e) { return { ok: false, reason: String(e) }; }
-      })()`);
-      console.error('Timeout diagnostics:', JSON.stringify({ bootDbg, glProbe, errors, consoleLogs }, null, 2));
-      throw new Error('Timed out waiting for first live cat');
+      throw new Error('Timed out waiting for first pet');
     }
 
-    // Brief settle then start post-boot frame-gap + longtask tracking
-    await sleep(300);
-    await client.eval('window.__BENCH__.startTracking()');
+    // Probe actual Chrome ANGLE/D3D11 backend string independently of whether page uses WebGL
+    const chromeBackend = await client.eval(`(() => {
+      try {
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        if (!gl) return 'none';
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const str = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return String(str);
+      } catch { return 'unavailable'; }
+    })()`);
 
-    // Uniform scroll from Hero -> Ending at steady 60-step cadence (~3.6s total)
+    // Allow initial layout & font swap to settle cleanly before Phase 1
+    await sleep(600);
+
+    // ── PHASE 1: IDLE (10s stationary on Hero + Chrome process-tree CPU usage) ──
+    await client.eval(`window.__BENCH__.begin('idle')`);
+    const cpuBefore = sampleChromeTreeCpuSeconds(userDirBase);
+    const idleWallStart = Date.now();
+    await sleep(IDLE_SECS * 1000);
+    const idleWallSec = (Date.now() - idleWallStart) / 1000;
+    const cpuAfter = sampleChromeTreeCpuSeconds(userDirBase);
+    await client.eval(`window.__BENCH__.end()`);
+
+    const idleCpuSec =
+      cpuBefore !== null && cpuAfter !== null ? Number(Math.max(0, cpuAfter - cpuBefore).toFixed(3)) : null;
+    const idleCpuPctOneCore =
+      idleCpuSec !== null ? Number(((idleCpuSec / idleWallSec) * 100).toFixed(1)) : null;
+    const idleCpuPctTotal =
+      idleCpuSec !== null ? Number(((idleCpuSec / (idleWallSec * Math.max(1, os.cpus().length))) * 100).toFixed(1)) : null;
+
+    // ── PHASE 2: POINTER MOVE ONLY (4s chasing cursor on Hero) ──
+    await client.eval(`window.__BENCH__.begin('pointer')`);
+    const pointerSteps = 100;
+    for (let i = 0; i < pointerSteps; i++) {
+      const a = (i / pointerSteps) * Math.PI * 4;
+      const mx = Math.round(WIDTH * 0.5 + Math.sin(a) * (WIDTH * 0.28));
+      const my = Math.round(HEIGHT * 0.48 + Math.sin(a * 2) * (HEIGHT * 0.18));
+      await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my });
+      await sleep(38);
+    }
+    await sleep(200);
+    await client.eval(`window.__BENCH__.end()`);
+
+    // ── PHASE 3: CONTINUOUS FULL-PAGE SCROLL (Hero -> Ending) ──
     const maxY = await client.eval('Math.max(1, document.documentElement.scrollHeight - window.innerHeight)');
-    const steps = 60;
-    let sawExtrasBefore = bootDbg.extrasPipelineCreated;
-    let extrasTriggeredAt = null;
-    let extrasReadyAt = null;
-
-    for (let i = 1; i <= steps; i++) {
-      const y = Math.round((i / steps) * maxY);
-      const mx = Math.round(780 + Math.sin(i * 0.35) * 180);
-      const my = Math.round(280 + Math.cos(i * 0.25) * 90);
+    await client.eval(`window.__BENCH__.begin('scroll')`);
+    const scrollSteps = 120;
+    for (let i = 1; i <= scrollSteps; i++) {
+      const y = Math.round((i / scrollSteps) * maxY);
+      const mx = Math.round(WIDTH * 0.62 + Math.sin(i * 0.25) * 160);
+      const my = Math.round(HEIGHT * 0.36 + Math.cos(i * 0.2) * 80);
       await client.eval(`window.scrollTo({ top: ${y}, behavior: 'instant' })`);
       await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my });
-      await sleep(55);
-      if (!sawExtrasBefore && extrasReadyAt === null) {
-        const d = await client.eval('window.__DESKPAW_DEBUG__()');
-        if (d.activeIndex >= 9 && extrasTriggeredAt === null) extrasTriggeredAt = Date.now();
-        if (d.extrasPipelineCreated) extrasReadyAt = Date.now();
-      }
+      await sleep(40);
     }
-
-    // Scroll to Playground and switch through ALL tabs + wardrobe slots!
-    await client.eval(`document.getElementById('playground').scrollIntoView({ behavior: 'instant' })`);
-    await sleep(350);
-
-    // Tab 1: Animals -> click category filters (duck, cat, all) & pick duck
-    for (const cat of ['duck', 'cat', 'dog', 'all']) {
-      await client.eval(`document.querySelector('#pg-category-filters button[data-category="${cat}"]')?.click()`);
-      await sleep(140);
-    }
-    await client.eval(`document.querySelector('#pg-animal-grid button[data-char-id="duck"]')?.click()`);
-    await sleep(180);
-
-    // Tab 2: Wardrobe -> switch through all slots + sets, wear wizard-cloak
-    await client.eval(`document.getElementById('tab-wardrobe').click()`);
-    await sleep(180);
-    for (const slot of ['head', 'eyes', 'ears', 'neck', 'body', 'back', 'feet', 'sets']) {
-      await client.eval(`document.querySelector('#pg-slot-filters button[data-slot="${slot}"]')?.click()`);
-      await sleep(140);
-    }
-    await client.eval(`document.querySelector('#pg-slot-filters button[data-slot="back"]')?.click()`);
-    await sleep(120);
-    await client.eval(`document.querySelector('#pg-garment-grid button[data-garment-id="wizard-cloak"]')?.click()`);
     await sleep(200);
+    await client.eval(`window.__BENCH__.end()`);
 
-    // Tab 3: Coat color + random outfit + ball + feed
-    await client.eval(`document.getElementById('tab-coat').click()`);
-    await sleep(180);
-    await client.eval(`document.getElementById('pg-random-btn')?.click()`);
-    await sleep(180);
-    await client.eval(`document.getElementById('pg-ball-btn')?.click()`);
-    await sleep(180);
-    await client.eval(`document.getElementById('pg-feed-btn')?.click()`);
+    // ── PHASE 4: PLAYGROUND INTERACTIONS (switch pet, outfit/coat, feed, yarn ball) ──
+    await client.eval(`document.getElementById('playground').scrollIntoView({ behavior: 'instant' })`);
     await sleep(450);
 
-    // Wait briefly if extras shader is still compiling in background Compiler Worker so trial reports its exact compile time.
-    const waitExtrasStart = Date.now();
-    while (Date.now() - waitExtrasStart < 25000) {
-      const d = await client.eval('window.__DESKPAW_DEBUG__()');
-      if (d.extrasPipelineCreated) break;
-      await sleep(100);
+    await client.eval(`window.__BENCH__.begin('playground')`);
+    // Switch animals (including duck & corgi)
+    for (const pet of ['duck', 'fox', 'shiba', 'corgi', 'duck']) {
+      await client.eval(`document.querySelector('#pg-animal-grid button[data-char-id="${pet}"]')?.click()`);
+      await sleep(220);
     }
-
-    await client.eval('window.__BENCH__.stopTracking()');
+    // Switch looks (v7) OR wardrobe slots (v6)
+    const isV7 = await client.eval(`Boolean(document.getElementById('tab-looks'))`);
+    if (isV7) {
+      await client.eval(`document.getElementById('tab-looks')?.click()`);
+      await sleep(180);
+      for (const lk of ['casual', 'wizard', 'cozy', 'default']) {
+        await client.eval(`document.querySelector('#pg-look-grid button[data-look-id="${lk}"]')?.click()`);
+        await sleep(220);
+      }
+      await client.eval(`document.getElementById('tab-coat')?.click()`);
+      await sleep(180);
+      for (const ct of ['caramel', 'sakura', 'default']) {
+        await client.eval(`document.querySelector('#pg-coat-grid button[data-coat-id="${ct}"]')?.click()`);
+        await sleep(220);
+      }
+      await client.eval(`document.getElementById('tab-looks')?.click()`);
+      await sleep(120);
+      await client.eval(`document.querySelector('#pg-look-grid button[data-look-id="wizard"]')?.click()`);
+      await sleep(180);
+    } else {
+      await client.eval(`document.getElementById('tab-wardrobe')?.click()`);
+      await sleep(220);
+      for (const slot of ['head', 'eyes', 'body', 'back', 'feet']) {
+        await client.eval(`document.querySelector('#pg-slot-filters button[data-slot="${slot}"]')?.click()`);
+        await sleep(180);
+      }
+      await client.eval(`document.querySelector('#pg-garment-grid button[data-garment-id="wizard-cloak"]')?.click()`);
+      await sleep(260);
+    }
+    // Feed fish, toss yarn ball, random outfit, idle move
+    await client.eval(`document.getElementById('pg-feed-btn')?.click()`);
+    await sleep(600);
+    await client.eval(`document.getElementById('pg-ball-btn')?.click()`);
+    await sleep(650);
+    await client.eval(`document.getElementById('pg-random-btn')?.click()`);
+    await sleep(350);
+    await client.eval(`document.querySelector('#pg-moves-list button[data-move="pounce"]')?.click()`);
+    await sleep(500);
+    await client.eval(`window.__BENCH__.end()`);
 
     const finalDbg = await client.eval('window.__DESKPAW_DEBUG__()');
-    const bench = await client.eval('window.__BENCH__');
+    const rawBench = await client.eval('window.__BENCH__.phases');
 
-    const gaps = bench.rafGaps || [];
-    const maxFrameGapMs = gaps.length ? Number(Math.max(...gaps).toFixed(1)) : 0;
-    const frameGapsOver100ms = gaps.filter((g) => g > 100).length;
-    const postLongTasks = bench.longTasksPostBoot || [];
-    const longTasksOver100ms = postLongTasks.filter((t) => t.duration > 100).length;
-    const maxLongTaskMs = postLongTasks.length ? Math.max(...postLongTasks.map((t) => t.duration)) : 0;
+    const phases = {};
+    for (const name of PHASES) {
+      phases[name] = summarizeGaps(rawBench[name].gaps || [], rawBench[name].longTasks || []);
+    }
 
     return {
       run: runIndex + 1,
-      backend: finalDbg.engine?.backend || finalDbg.backend || 'unknown',
-      renderMode: finalDbg.renderMode || 'main',
+      renderMode: finalDbg.renderMode || 'unknown',
+      siteBackend: finalDbg.engine?.backend || finalDbg.backend || 'unknown',
+      chromeAngleBackend: chromeBackend,
       firstLiveCatMs: finalDbg.timings?.liveCatMs ?? finalDbg.firstCharacterMs,
-      baseShaderCompileMs: finalDbg.timings?.shaderCompileMs ?? finalDbg.engine?.shader_compile_ms ?? null,
-      extrasShaderCompileMs:
-        finalDbg.timings?.extrasCompileMs ??
-        finalDbg.engine?.extras_compile_ms ??
-        (extrasReadyAt && extrasTriggeredAt ? Math.max(0, extrasReadyAt - extrasTriggeredAt) : null),
-      extrasPrecompileMs: finalDbg.timings?.extrasPrecompileMs ?? null,
-      extrasCommitMs: finalDbg.timings?.extrasCommitMs ?? null,
-      extrasReady: Boolean(finalDbg.extrasPipelineCreated),
+      firstDressUpMs: finalDbg.firstDressUpMs ?? null,
       thumbAtlasReady: Boolean(finalDbg.thumbAtlasReady),
-      thumbAtlasCount: finalDbg.thumbCacheSize ?? 0,
-      maxFrameGapMs,
-      frameGapsOver100ms,
-      longTaskCount: postLongTasks.length,
-      longTasksOver100ms,
-      maxLongTaskMs,
-      longTasksDetail: postLongTasks.slice(0, 12),
-      avgEngineFrameMs: finalDbg.avgFrameMs,
-      p95EngineFrameMs: finalDbg.p95FrameMs,
-      finalResScale: finalDbg.resScale ?? 1,
+      thumbAtlasCount: finalDbg.thumbAtlasCount ?? finalDbg.thumbCacheSize ?? 0,
+      idleCpuSec,
+      idleCpuPctOneCore,
+      idleCpuPctTotal,
+      phases,
       errors,
     };
   } finally {
     client.close();
     proc.kill('SIGTERM');
-    await sleep(250);
+    await sleep(300);
     try {
       fs.rmSync(userDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
@@ -401,7 +493,7 @@ async function main() {
   const browserPath = findBrowser();
   const { server, url } = await startStaticServer();
   console.log(`Browser: ${browserPath}`);
-  console.log(`Platform: ${process.platform} (${os.arch()}), serving ${DIST_DIR}`);
+  console.log(`Platform: ${process.platform} (${os.arch()}, ${os.cpus().length} vCPUs), viewport ${WIDTH}x${HEIGHT} @ ${DPR}x, serving ${DIST_DIR}`);
 
   const trials = [];
   try {
@@ -409,35 +501,50 @@ async function main() {
       console.log(`Running trial ${i + 1}/${RUNS}...`);
       const res = await runSingleTrial(browserPath, url, i);
       trials.push(res);
+      const fmt = (p) => `${p.medianMs}/${p.p95Ms}/${p.maxMs}ms(LT>100:${p.longTasksOver100ms})`;
       console.log(
-        `  Run ${res.run}: liveCat=${res.firstLiveCatMs}ms baseShader=${res.baseShaderCompileMs}ms ` +
-          `extrasShader=${res.extrasShaderCompileMs}ms maxGap=${res.maxFrameGapMs}ms ` +
-          `gaps>100ms=${res.frameGapsOver100ms} longTasks>100ms=${res.longTasksOver100ms} ` +
-          `maxLongTask=${res.maxLongTaskMs}ms mode=${res.renderMode} backend="${res.backend}"`,
+        `  Run ${res.run}: firstPet=${res.firstLiveCatMs}ms idleCPU=${res.idleCpuSec ?? '?'}s(${res.idleCpuPctOneCore ?? '?'}% of 1 core, ${res.idleCpuPctTotal ?? '?'}% total) ` +
+          `idle=${fmt(res.phases.idle)} ptr=${fmt(res.phases.pointer)} scroll=${fmt(res.phases.scroll)} pg=${fmt(res.phases.playground)}`,
       );
     }
   } finally {
     server.close();
   }
 
+  const phaseSummary = {};
+  for (const name of PHASES) {
+    phaseSummary[name] = {
+      medianFrameGapMs: median(trials.map((t) => t.phases[name].medianMs)),
+      p95FrameGapMs: median(trials.map((t) => t.phases[name].p95Ms)),
+      maxFrameGapMs: median(trials.map((t) => t.phases[name].maxMs)),
+      worstMaxFrameGapMs: Math.max(...trials.map((t) => t.phases[name].maxMs)),
+      medianGapsOver100ms: median(trials.map((t) => t.phases[name].gapsOver100ms)),
+      medianLongTasksOver100ms: median(trials.map((t) => t.phases[name].longTasksOver100ms)),
+      maxLongTaskMs: Math.max(...trials.map((t) => t.phases[name].maxLongTaskMs)),
+    };
+  }
+
   const summary = {
     platform: process.platform,
+    cpus: os.cpus().length,
+    viewport: `${WIDTH}x${HEIGHT}`,
+    dpr: DPR,
+    idleSecs: IDLE_SECS,
     browser: path.basename(browserPath),
-    backend: trials[0]?.backend || 'unknown',
-    renderMode: trials[0]?.renderMode || 'main',
+    renderMode: trials[0]?.renderMode || 'unknown',
+    siteBackend: trials[0]?.siteBackend || 'unknown',
+    chromeAngleBackend: trials[0]?.chromeAngleBackend || 'unknown',
     runs: RUNS,
     medianFirstLiveCatMs: median(trials.map((t) => t.firstLiveCatMs)),
-    medianBaseShaderMs: median(trials.map((t) => t.baseShaderCompileMs)),
-    medianExtrasShaderMs: median(trials.map((t) => t.extrasShaderCompileMs)),
-    medianMaxFrameGapMs: median(trials.map((t) => t.maxFrameGapMs)),
-    medianGapsOver100ms: median(trials.map((t) => t.frameGapsOver100ms)),
-    medianLongTasksOver100ms: median(trials.map((t) => t.longTasksOver100ms)),
-    medianMaxLongTaskMs: median(trials.map((t) => t.maxLongTaskMs)),
+    medianIdleCpuSec: median(trials.map((t) => t.idleCpuSec)),
+    medianIdleCpuPctOneCore: median(trials.map((t) => t.idleCpuPctOneCore)),
+    medianIdleCpuPctTotal: median(trials.map((t) => t.idleCpuPctTotal)),
+    phases: phaseSummary,
     totalErrors: trials.reduce((acc, t) => acc + t.errors.length, 0),
     trials,
   };
 
-  console.log('\n=== DESKPAW SITE BENCHMARK SUMMARY ===');
+  console.log('\n=== DESKPAW SITE 4-PHASE BENCHMARK SUMMARY ===');
   console.log(JSON.stringify(summary, null, 2));
 
   if (OUT_JSON) {
@@ -447,23 +554,27 @@ async function main() {
   if (GATE_MODE) {
     const failures = [];
     if (summary.totalErrors > 0) failures.push(`runtime errors: ${summary.totalErrors}`);
-    if (trials.some((t) => !t.extrasReady)) failures.push('extras shader never became ready');
-    if (trials.some((t) => !t.thumbAtlasReady || (t.thumbAtlasCount ?? 0) < 50)) {
-      failures.push('build-time thumbnail atlas did not load');
-    }
-    // Generous regression guard: fail only on clear main-thread stalls (>250ms median long task)
-    // or extreme base shader compile regression (>15s on software D3D11).
-    if ((summary.medianMaxLongTaskMs ?? 0) > 250) {
-      failures.push(`median main-thread maxLongTaskMs=${summary.medianMaxLongTaskMs}ms > 250ms`);
-    }
-    if ((summary.medianBaseShaderMs ?? 0) > 15000) {
-      failures.push(`median base shader compile=${summary.medianBaseShaderMs}ms > 15000ms`);
+    if (trials.some((t) => !t.thumbAtlasReady)) failures.push('thumbnail atlas did not load');
+    for (const name of PHASES) {
+      const p = phaseSummary[name];
+      if ((p.medianFrameGapMs ?? 999) > 20) {
+        failures.push(`${name}: medianFrameGapMs=${p.medianFrameGapMs}ms > 20ms`);
+      }
+      if ((p.p95FrameGapMs ?? 999) > 34) {
+        failures.push(`${name}: p95FrameGapMs=${p.p95FrameGapMs}ms > 34ms`);
+      }
+      if ((p.maxFrameGapMs ?? 999) > 100) {
+        failures.push(`${name}: median maxFrameGapMs=${p.maxFrameGapMs}ms > 100ms`);
+      }
+      if ((p.medianLongTasksOver100ms ?? 999) > 0) {
+        failures.push(`${name}: median longTasks>100ms=${p.medianLongTasksOver100ms} > 0`);
+      }
     }
     if (failures.length > 0) {
       console.error('BENCHMARK GATE FAILED:', failures.join('; '));
       process.exit(1);
     }
-    console.log('BENCHMARK GATE PASSED.');
+    console.log('BENCHMARK GATE PASSED (all 4 phases <= 20ms median / <= 34ms P95 / <= 100ms max).');
   }
 }
 
