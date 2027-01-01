@@ -438,12 +438,19 @@ fn follow_mouse(
                                     }
                                     if let Some(next_catalog) = updates.take_catalog() {
                                         log(&format!(
-                                            "已加载内容包 {}（{} 个角色，{} 件服装，{} 个动作）",
+                                            "已加载内容包 {}（{} 个角色，{} 件服装，{} 个套装，{} 个动作，{} 组声音，{} 个玩具，{} 项脚印）",
                                             next_catalog.version,
                                             next_catalog.characters.len(),
                                             next_catalog.wardrobe.items().len(),
-                                            next_catalog.moves.items().len()
+                                            next_catalog.sets.items().len(),
+                                            next_catalog.moves.items().len(),
+                                            next_catalog.sounds.groups().len(),
+                                            next_catalog.toys.items().len(),
+                                            next_catalog.footprints.shapes().len() + next_catalog.footprints.surfaces().len()
                                         ));
+                                        if let Some(audio) = &audio {
+                                            audio.reload(next_catalog.sounds.clone());
+                                        }
                                         scene.apply_initial_catalog(next_catalog.clone(), store.settings());
                                         desktop::restore(&mut scene, &mut store, at)?;
                                         scale = scene.scale();
@@ -582,12 +589,19 @@ fn follow_mouse(
         }
         if let Some(next_catalog) = updates.take_catalog() {
             log(&format!(
-                "已加载内容包 {}（{} 个角色，{} 件服装，{} 个动作）",
+                "已加载内容包 {}（{} 个角色，{} 件服装，{} 个套装，{} 个动作，{} 组声音，{} 个玩具，{} 项脚印）",
                 next_catalog.version,
                 next_catalog.characters.len(),
                 next_catalog.wardrobe.items().len(),
-                next_catalog.moves.items().len()
+                next_catalog.sets.items().len(),
+                next_catalog.moves.items().len(),
+                next_catalog.sounds.groups().len(),
+                next_catalog.toys.items().len(),
+                next_catalog.footprints.shapes().len() + next_catalog.footprints.surfaces().len()
             ));
+            if let Some(audio) = &audio {
+                audio.reload(next_catalog.sounds.clone());
+            }
             scene.reload(next_catalog.clone(), store.settings());
             studio.catalog(next_catalog.clone());
             catalog = Some(next_catalog);
@@ -688,14 +702,9 @@ fn follow_mouse(
         let mut edited = false;
         let mut dress = false;
         let was_follow = store.settings().follow_cursor;
-        let chars = catalog.as_deref().map_or(builtins.as_slice(), |c| c.characters.as_slice());
-        let wardrobe = match &catalog {
-            Some(c) => &c.wardrobe,
-            None => cat_core::Wardrobe::builtin(),
-        };
-        let moves = match &catalog {
-            Some(c) => &c.moves,
-            None => cat_core::MoveLibrary::builtin(),
+        let cat_view = match &catalog {
+            Some(c) => crate::studio::CatalogView::from_catalog(c),
+            None => crate::studio::CatalogView::builtin(&builtins),
         };
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
@@ -720,14 +729,14 @@ fn follow_mouse(
             }
             if let TryIdleMove(idx) = action {
                 if store.settings().enabled {
-                    if let Some(mv) = moves.items().get(idx) {
+                    if let Some(mv) = cat_view.moves.items().get(idx) {
                         scene.cat.try_idle_move(mv.clone());
                     }
                 }
                 continue;
             }
             dress |= action.changes_outfit();
-            store.update(|s| crate::studio::edit(s, chars, wardrobe, moves, action, value, random))?;
+            store.update(|s| crate::studio::edit(s, cat_view, action, value, random))?;
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);
             }
@@ -739,7 +748,7 @@ fn follow_mouse(
         }
         if edited {
             let s = store.settings();
-            jump = scene.sync_settings(chars, catalog.clone(), seed, s, dress);
+            jump = scene.sync_settings(cat_view.characters, catalog.clone(), seed, s, dress);
             if s.follow_cursor != was_follow {
                 scene.cat.set_home((!s.follow_cursor).then_some(scene.cat.pos));
             }
@@ -921,8 +930,9 @@ fn follow_mouse(
         }
         if let Some(sound) = perf::time(Phase::Step, || scene.step(dt, &mouse, options)) {
             let s = store.settings();
-            if let Some(audio) = audio.as_ref().filter(|_| crate::scene::audible(s, sound)) {
-                audio.play(sound, s.sound_volume as f32);
+            let bank = catalog.as_deref().map_or_else(|| cat_audio::SoundBank::builtin(), |c| &c.sounds);
+            if let Some(audio) = audio.as_ref().filter(|_| crate::scene::audible(s, bank, &sound)) {
+                audio.play(&sound, s.sound_volume as f32);
             }
         }
         if let Some((vx, vy)) = scene.ball_hit() {
@@ -937,9 +947,10 @@ fn follow_mouse(
             interactive = accepts;
         }
         fish.show(&scene)?;
-        let mode = store.settings().track;
-        if mode != cat_settings::Track::Off || tracks.is_some() {
+        let mode_off = store.settings().track == cat_settings::Track::Off;
+        if !mode_off || tracks.is_some() {
             let trail = tracks.get_or_insert_with(Default::default);
+            let footprints = catalog.as_deref().map_or_else(|| cat_core::FootprintLibrary::builtin(), |c| &c.footprints);
             trail.update(
                 [
                     Some(&overlay),
@@ -948,10 +959,11 @@ fn follow_mouse(
                 ],
                 &scene,
                 store.settings(),
+                footprints,
                 now,
                 jump || news.display_changed,
             )?;
-            if mode == cat_settings::Track::Off && trail.empty() {
+            if mode_off && trail.empty() {
                 tracks = None;
             }
         }

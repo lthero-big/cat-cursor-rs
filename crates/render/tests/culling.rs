@@ -78,6 +78,8 @@ fn picture_characters_skip_the_empty_part() {
         name: "Sticker".into(),
         category: cat_core::Category::Custom,
         word: "POP!".into(),
+        voice: None,
+        purr: None,
         accent: [0.9, 0.7, 0.2],
         anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
         look: Look::Picture(cat_core::PictureSpec {

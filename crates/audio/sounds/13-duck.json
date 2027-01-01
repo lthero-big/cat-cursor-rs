@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "duck",
+  "gap_ms": 4000,
+  "click": false,
+  "clips": ["duck-1.wav", "duck-2.wav", "duck-3.wav", "duck-4.wav", "duck-5.wav"],
+  "sources": [
+    {
+      "clips": ["duck-1.wav", "duck-2.wav", "duck-3.wav", "duck-4.wav", "duck-5.wav"],
+      "license": "cc0",
+      "author": "Bert76",
+      "origin": "https://commons.wikimedia.org/wiki/File:Ducks_snatching.ogg",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

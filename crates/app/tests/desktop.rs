@@ -1219,7 +1219,7 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
     click_studio(704, 34);
     wait_for("换到设置页", 60, || differs(&studio_page("open-settings"), &page) > 10);
     let top = studio_page("open-settings");
-    let down = WPARAM(((-120 * 25i32) << 16) as u32 as usize);
+    let down = WPARAM(((-120 * 40i32) << 16) as u32 as usize);
     unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
     wait_for("滚到底部", 60, || differs(&studio_page("open-settings"), &top) > 2);
     click_studio(890, 402);
@@ -1377,7 +1377,7 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
         click_studio(704, 34);
         wait_for("换到设置页", 60, || differs(&studio_page(&format!("{tag}-settings")), &first) > 10);
         let top = studio_page(&format!("{tag}-settings"));
-        let down = WPARAM(((-120 * 25i32) << 16) as u32 as usize);
+        let down = WPARAM(((-120 * 40i32) << 16) as u32 as usize);
         unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
         wait_for("滚到启动一栏", 60, || differs(&studio_page(&format!("{tag}-bottom")), &top) > 2);
     };
@@ -1894,7 +1894,7 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     click_studio(704, 34);
     wait_for("切到设置页", 60, || differs(&studio_page("content-settings-top"), &initial) > 10);
     let top = studio_page("content-settings-top");
-    let down = WPARAM(((-120 * 25i32) << 16) as u32 as usize);
+    let down = WPARAM(((-120 * 40i32) << 16) as u32 as usize);
     unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
     wait_for("滚到更新一栏", 60, || differs(&studio_page("content-before-check"), &top) > 2);
     Shot::take(studio().unwrap(), "content-before-check");
@@ -1903,8 +1903,10 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     click_studio(838, 563);
     wait_for("内容包下载并安装", 60, || {
         assert_running(&mut child);
+        let log = log_of(&child);
         run.root.join("app").join("deskpaw.content").join("a.pack").is_file()
-            && log_of(&child).contains("已加载内容包 1.0.0")
+            && log.contains("已加载内容包 1.0.0")
+            && log.contains("14 组声音")
     });
     assert_eq!(child.id(), pid, "安装内容包不应重启进程");
     pump(Duration::from_millis(600));
@@ -1943,8 +1945,21 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     pump(Duration::from_millis(500));
     Shot::take(studio().unwrap(), "content-new-garment");
 
+    // 不重启，切到换装页「套装」标签 (856, 218)，一键穿上内容包新套装 `pack-set`（第 3 行第 1 列中心 (439, 545)）
+    let before_sets = studio_page("content-new-garment");
+    click_studio(856, 218);
+    wait_for("切到套装标签", 60, || differs(&studio_page("content-sets-tab"), &before_sets) > 2);
+    pump(Duration::from_millis(300));
+    click_studio(439, 545);
+    wait_for("不重启一键穿上新套装", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-hat\"") && s.contains("\"cape\""))
+    });
+    pump(Duration::from_millis(400));
+    Shot::take(studio().unwrap(), "content-new-set");
+
     // 不重启，切到动作页（顶栏第 3 个标签中心 (592, 34)），验证新动作 `pack-look` 立刻出现并可开关与「试一下」
-    let before_actions = studio_page("content-new-garment");
+    let before_actions = studio_page("content-new-set");
     click_studio(592, 34);
     wait_for("切到动作页", 60, || differs(&studio_page("content-actions"), &before_actions) > 10);
     pump(Duration::from_millis(400));
@@ -1968,6 +1983,37 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     wait_for("不重启点击新动作试一下播放", 15, || differs(&studio_page("content-new-move-playing"), &before_try) > 1);
     pump(Duration::from_millis(350));
     Shot::take(studio().unwrap(), "content-new-move-playing");
+
+    // 不重启，滚到动作页底部，直接选用内容包新玩具 `pack-bell`（第 2 行第 1 列中心 (400, 578)）
+    let before_toy_scroll = studio_page("content-new-move-playing");
+    let scroll_toys = WPARAM(((-120 * 20i32) << 16) as u32 as usize);
+    unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, scroll_toys, LPARAM(0)) }.unwrap();
+    wait_for("滚到动作页底部闲置玩具", 60, || differs(&studio_page("content-new-toy"), &before_toy_scroll) > 2);
+    pump(Duration::from_millis(300));
+    click_studio(400, 578);
+    wait_for("不重启选中新玩具写入设置", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-bell\""))
+    });
+    pump(Duration::from_millis(300));
+    Shot::take(studio().unwrap(), "content-new-toy");
+
+    // 不重启，切到设置页并滚到「脚印」一行（滚 3 行），直接选用内容包新脚印地面 `pack-sand`（第 5 张卡中心 (802, 517)）
+    let before_tracks = studio_page("content-new-toy");
+    click_studio(704, 34);
+    wait_for("切回设置页检查脚印", 60, || differs(&studio_page("content-settings-tracks-top"), &before_tracks) > 10);
+    let tracks_top = studio_page("content-settings-tracks-top");
+    let scroll_tracks = WPARAM(((-120 * 3i32) << 16) as u32 as usize);
+    unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, scroll_tracks, LPARAM(0)) }.unwrap();
+    wait_for("滚到设置页脚印一行", 60, || differs(&studio_page("content-new-track"), &tracks_top) > 2);
+    pump(Duration::from_millis(300));
+    click_studio(802, 517);
+    wait_for("不重启选中新脚印地面写入设置", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-sand\""))
+    });
+    pump(Duration::from_millis(300));
+    Shot::take(studio().unwrap(), "content-new-track");
 
     assert_eq!(child.try_wait().unwrap(), None, "全流程中程序不应重启或退出");
     assert_follows(&mut child);
@@ -2133,7 +2179,7 @@ fn footprint_cost(own: &[[u8; 4]]) {
             .update(|s| {
                 s.auto_update = false;
                 s.open_settings_on_start = false;
-                s.track = style;
+                s.track = style.clone();
                 if seconds == 30 {
                     s.set_track_seconds(30);
                 }

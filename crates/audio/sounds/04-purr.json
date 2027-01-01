@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "purr",
+  "gap_ms": 4000,
+  "click": false,
+  "clips": ["purr-1.wav", "purr-2.wav", "purr-3.wav", "purr-4.wav"],
+  "sources": [
+    {
+      "clips": ["purr-1.wav", "purr-2.wav", "purr-3.wav", "purr-4.wav"],
+      "license": "public-domain",
+      "author": "Adam Cuerden",
+      "origin": "https://commons.wikimedia.org/wiki/File:Whiskers%27_purr.ogg",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

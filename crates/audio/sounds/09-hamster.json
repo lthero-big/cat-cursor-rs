@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "hamster",
+  "gap_ms": 4000,
+  "click": false,
+  "clips": ["hamster-1.wav", "hamster-2.wav", "hamster-3.wav", "hamster-4.wav", "hamster-5.wav"],
+  "sources": [
+    {
+      "clips": ["hamster-1.wav", "hamster-2.wav", "hamster-3.wav", "hamster-4.wav", "hamster-5.wav"],
+      "license": "public-domain",
+      "author": "The undertow",
+      "origin": "https://commons.wikimedia.org/wiki/File:Guinea_Pig_Chirping.ogg",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

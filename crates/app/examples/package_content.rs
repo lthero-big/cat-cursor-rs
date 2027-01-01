@@ -84,6 +84,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if areas.iter().sum::<f64>() > 0.38 * areas.len() as f64 {
         return Err("平均计算面积超过 38%".into());
     }
+    // 校验全部玩具的图标与实时绘制在 CPU 上不崩溃且产生可见像素
+    for toy in catalog.toys.items() {
+        let icon = cat_effects::render_toy_spec_icon(toy);
+        if icon.non_empty_pixel_count() == 0 {
+            return Err(format!("玩具 {} 图标为空白", toy.id()).into());
+        }
+        let spot = toy.spot(0.5);
+        let frame = cat_effects::render_toy(
+            &cat_effects::ToyInput {
+                spec: Some(toy.clone()),
+                pos: [spot.p.x, spot.p.y, spot.p.z],
+                turn: spot.turn,
+                back: spot.back,
+                elapsed: 0.5,
+                heading: -2.35,
+                show: 1.0,
+                ..Default::default()
+            },
+            cat_effects::RenderTarget::new(1.0),
+        );
+        if frame.non_empty_pixel_count() == 0 {
+            return Err(format!("玩具 {} 绘制为空白", toy.id()).into());
+        }
+    }
+    // 校验全部脚印形状与地面类型均可正常栅格化
+    for surface in catalog.footprints.surfaces() {
+        for shape in catalog.footprints.shapes() {
+            for rear in [false, true] {
+                let paw = shape.paw(rear);
+                let mut pb = tiny_skia::PathBuilder::new();
+                for mark in &paw.marks {
+                    match mark {
+                        cat_core::FootprintMark::Oval { center: [x, y], radii: [w, h] } => {
+                            if let Some(rect) = tiny_skia::Rect::from_xywh(x - w, y - h, w * 2., h * 2.) {
+                                pb.push_oval(rect);
+                            }
+                        }
+                        cat_core::FootprintMark::Polygon(pts) => {
+                            if let Some((&[x0, y0], rest)) = pts.split_first() {
+                                pb.move_to(x0, y0);
+                                for &[x, y] in rest {
+                                    pb.line_to(x, y);
+                                }
+                                pb.close();
+                            }
+                        }
+                    }
+                }
+                if pb.finish().is_none() {
+                    return Err(format!("脚印形状 {} / 地面 {} 无法构成有效路径", shape.id, surface.id).into());
+                }
+            }
+        }
+    }
     std::fs::write(&args[4], bytes)?;
     Ok(())
 }

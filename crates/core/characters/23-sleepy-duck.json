@@ -5,6 +5,8 @@
   "name": "Sleepy Duck",
   "category": "duck",
   "word": "QUACK...",
+  "voice": "duck",
+  "purr": "purr",
   "footprint": "web",
   "accent": "F6CE4B",
   "anchor": { "reach": 31, "scale": 1 },

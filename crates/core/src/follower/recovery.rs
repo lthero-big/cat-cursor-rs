@@ -197,8 +197,9 @@ impl Follower {
             }
             if action == Act::Play {
                 if act != Act::Play {
-                    self.state.toys = self.toy;
-                    self.state.play_toy(self.toy.pick(&mut self.recovery_rng), false);
+                    self.state.toys = self.toy.clone();
+                    let picked = self.toys.resolve(&self.toy, &mut self.recovery_rng);
+                    self.state.play_toy_spec(picked, false);
                 }
             } else {
                 self.state.play(action, false);
