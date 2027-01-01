@@ -5,7 +5,7 @@
 use super::Pose;
 use crate::{math::*, toy::bat, Toy};
 
-pub(super) fn pose(p: &mut Pose, toy: Toy, t: f32) {
+pub(super) fn pose(p: &mut Pose, toy: Toy, t: f32, extra_outline: f32) {
     let spot = toy.spot(t).p;
     let (y, z) = (spot.y, spot.z);
     p.tail_base = v3(-13.0, 0.0, -4.0);
@@ -122,8 +122,9 @@ pub(super) fn pose(p: &mut Pose, toy: Toy, t: f32) {
                 // 仰面抱着小鱼蹬腿
                 let k = sin(t * 15.0) * 6.0;
                 p.roll_x = PI * 0.92;
-                // 相对上游（lift=2, ear_back=0）微调抬高与耳后折，避免兔子长耳在 240×220 画布底边被裁切
-                p.lift = 6.0;
+                // 相对上游（lift=2, ear_back=0）微调抬高与耳后折，避免兔子长耳在 240×220 画布底边被裁切；
+                // 描边加粗时按多出的宽度同步抬高，保证 200% 描边下也不被底边切掉（默认描边 extra_outline=0 不变）。
+                p.lift = 6.0 + extra_outline * 5.5;
                 p.hip = v3(-16.0, 0.0, 33.0);
                 p.chest = v3(12.0, 0.0, 34.0);
                 p.head = v3(31.0, 0.0, 33.0);

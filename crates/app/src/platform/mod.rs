@@ -1,6 +1,8 @@
 //! 系统层。每个系统提供 `run` 和 `report`；以后支持 macOS 时在这里加一个目录。
 #[cfg(windows)]
 mod windows;
+#[cfg(any(windows, test))]
+mod zones;
 #[cfg(windows)]
 pub use self::windows::{report, run};
 

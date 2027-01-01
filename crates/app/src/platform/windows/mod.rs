@@ -15,7 +15,7 @@ mod usage;
 use crate::backoff::Backoff;
 use crate::options::{Command, Options, Perf};
 use crate::perf::{self, Phase};
-use crate::render::canvas_size;
+use crate::render::Frame;
 use crate::scene::Scene;
 use crate::update::{Status, Updates};
 use cat_core::{math::p2, MouseSample};
@@ -40,9 +40,7 @@ use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, ReleaseMutex, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId,
     MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW, SendMessageTimeoutW, TranslateMessage, MB_ICONWARNING,
@@ -257,6 +255,53 @@ fn start(options: Options, perf: Option<Perf>, entry: &update::Entry) -> Result<
     follow_mouse(options, &quit, guarded.is_ok(), perf, entry)
 }
 
+/// 外层 None 表示退出，内层是本轮的宠物右键位置。
+fn pump(quit: &Handle, overlay: &Overlay, wait: u32) -> Option<Option<POINT>> {
+    if unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) } == WAIT_OBJECT_0
+    {
+        return None;
+    }
+    let mut pet_click = None;
+    let mut msg = MSG::default();
+    while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+        if msg.message == WM_RBUTTONUP && msg.hwnd == overlay.hwnd {
+            pet_click = Some(msg.pt);
+            continue;
+        }
+        if msg.message == WM_QUIT {
+            return None;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    (!INBOX.get().quit).then_some(pet_click)
+}
+
+/// 连续测到第二次显示后的消息循环，覆盖首帧提交后等待交换链的时间。
+struct PumpGap {
+    label: &'static str,
+    last: Instant,
+    longest: Duration,
+    frames: u8,
+}
+
+impl PumpGap {
+    fn new(label: &'static str) -> Self {
+        Self { label, last: Instant::now(), longest: Duration::ZERO, frames: 0 }
+    }
+    fn tick(&mut self) {
+        let now = Instant::now();
+        self.longest = self.longest.max(now - self.last);
+        self.last = now;
+    }
+    fn report(&self) {
+        log(&format!("{}主线程消息循环最长间隔 {:.2?}", self.label, self.longest));
+    }
+}
+
 fn follow_mouse(
     mut options: Options,
     quit: &Handle,
@@ -268,12 +313,14 @@ fn follow_mouse(
     let meter = perf.map(Meter::new);
     let origin = meter.as_ref().and_then(Meter::origin);
     let mut at = origin.or_else(cursor).unwrap_or_default();
-    let dpi = scale_at(at);
     // 播放内置操作时用的是临时设置，不让人改
     if origin.is_none() {
         window::OPEN.set(window::open_message());
     }
-    let overlay = Overlay::new(options.display, canvas_size(dpi))?;
+    // 窗口按最大的角色准备，调大小和换屏幕时都不用重建。
+    let mut largest = desktop::largest_scale();
+    let mut startup = PumpGap::new("启动");
+    let overlay = Overlay::new(options.display, Frame::new(largest).size)?;
     if let Err(e) = overlay.listen() {
         log(&format!("点击和滚轮监听失败：{e}"));
     }
@@ -318,17 +365,28 @@ fn follow_mouse(
     let mut from_pet = false;
     let mut suppress = false;
     let scale = scene.scale();
-    let mut last_input = None;
+    let mut keyboard = window::Keyboard::default();
+    keyboard.sync(overlay.hwnd, origin.is_none() && store.settings().enabled && store.settings().keyboard_interact)?;
     let mut ball = ball::Ball::new()?;
     let audio = cat_audio::Audio::new().map_err(|e| log(&e.to_string())).ok();
     let mut volume = system::Volume::new();
 
     // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
-    let mut first = Presenter::new(options.display, &overlay, canvas_size(scale))?;
-    first.show(&overlay, place(&scene, scale), &scene, scale)?;
+    let preparation = present::prepare(selected)?;
+    while !preparation.is_finished() {
+        if pump(quit, &overlay, 10).is_none() {
+            return Ok(Exit::Quit);
+        }
+        startup.tick();
+    }
+    let mut first = Presenter::new(options.display, &overlay, Frame::new(largest.max(scale)), preparation)?;
+    first.show(&overlay, desktop::point(scene.feet()), Frame::new(largest.max(scale)), &scene, scale)?;
     let gpu_name = first.gpu_name().to_owned();
     // 显卡出错后、重建之前为空。
     let mut presenter = Some(first);
+    startup.frames = 1;
+    let mut gap = Some(startup);
+    let mut preparing: Option<present::Preparation> = None;
     let tray = tray::Tray::new(&overlay)?;
     window::RESTART.set(tray.restart);
     overlay.show(store.settings().enabled);
@@ -367,29 +425,17 @@ fn follow_mouse(
         } else {
             0
         };
-        if unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) }
-            == WAIT_OBJECT_0
-        {
-            return Ok(Exit::Quit);
-        }
-        let mut pet_click = None;
-        let mut msg = MSG::default();
-        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-            if msg.message == WM_RBUTTONUP && msg.hwnd == overlay.hwnd {
-                pet_click = Some(msg.pt);
-                continue;
-            }
-            if msg.message == WM_QUIT {
-                return Ok(Exit::Quit);
-            }
-            unsafe {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+        let Some(pet_click) = pump(quit, &overlay, wait) else { return Ok(Exit::Quit) };
+        if let Some(sample) = &mut gap {
+            sample.tick();
+            if sample.frames >= 2 {
+                sample.report();
+                gap = None;
             }
         }
         let news = INBOX.take();
-        if news.quit {
-            return Ok(Exit::Quit);
+        if news.display_changed {
+            largest = desktop::largest_scale();
         }
         if unconfirmed.is_some_and(|since| since.elapsed() > crate::update::HEALTHY_AFTER) {
             updates.confirm();
@@ -562,12 +608,9 @@ fn follow_mouse(
         // 等待和卡顿后不让动画跳一大步。
         let dt = (now - before).as_secs_f64().clamp(0.0005, 0.05);
         before = now;
-        // 仅比较系统最后输入时间，不注册键盘设备，不读取按键。
-        let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
-        let typed = unsafe { GetLastInputInfo(&mut info) }.as_bool()
-            && last_input.replace(info.dwTime).is_some_and(|prev| prev != info.dwTime)
-            && !news.mouse_event
-            && !INBOX.get().mouse_event;
+        keyboard
+            .sync(overlay.hwnd, origin.is_none() && store.settings().enabled && store.settings().keyboard_interact)?;
+        let (typed, key_zone) = keyboard.sample(&news);
         let changed = volume.as_mut().and_then(system::Volume::change);
         if !store.settings().enabled {
             continue;
@@ -615,6 +658,7 @@ fn follow_mouse(
         let mut mouse = MouseSample {
             p,
             typed,
+            key_zone,
             left: unsafe { GetAsyncKeyState(primary.0.into()) } < 0,
             right: unsafe { GetAsyncKeyState(if swapped { VK_LBUTTON } else { VK_RBUTTON }.0.into()) } < 0,
             other: unsafe { GetAsyncKeyState(VK_MBUTTON.0.into()) } < 0,
@@ -636,6 +680,7 @@ fn follow_mouse(
             mouse.right_clicks = 0;
             mouse.other_clicks = 0;
             mouse.typed = false;
+            mouse.key_zone = None;
             mouse.scroll = 0.;
         }
         if let Some(step) = &script {
@@ -690,24 +735,38 @@ fn follow_mouse(
             }
             last_alpha = scene.alpha;
         }
+        let (feet, room) = (desktop::point(scene.feet()), Frame::new(largest.max(scale)));
         // 显卡驱动更新或崩溃：隔一会儿重建，连续失败才放弃。等待期间照常处理托盘和退出。
         let shown = match &mut presenter {
             Some(p) => {
                 fault.lose(p);
-                p.show(&overlay, place(&scene, scale), &scene, scale)
+                p.show(&overlay, feet, room, &scene, scale)
             }
-            None if backoff.ready(now) => fault
-                .rebuild()
-                .and_then(|()| Presenter::new(options.display, &overlay, canvas_size(scale)))
-                .and_then(|mut p| p.show(&overlay, place(&scene, scale), &scene, scale).map(|()| p))
-                .map(|p| {
-                    log(&format!("已重新准备显示：{}", p.gpu_name()));
-                    presenter = Some(p);
-                    backoff.recovered(Instant::now());
-                }),
+            None if preparing.as_ref().is_some_and(|job| job.is_finished()) => {
+                Presenter::new(options.display, &overlay, room, preparing.take().unwrap())
+                    .and_then(|mut p| p.show(&overlay, feet, room, &scene, scale).map(|()| p))
+                    .map(|p| {
+                        log(&format!("已重新准备显示：{}", p.gpu_name()));
+                        presenter = Some(p);
+                        backoff.recovered(Instant::now());
+                    })
+            }
+            None if preparing.is_none() && backoff.ready(now) => {
+                gap = Some(PumpGap::new("重建"));
+                fault.rebuild().and_then(|()| {
+                    preparing = Some(present::prepare(scene.character)?);
+                    Ok(())
+                })
+            }
             None => Ok(()),
         };
+        if presenter.is_some() {
+            if let Some(gap) = &mut gap {
+                gap.frames += 1;
+            }
+        }
         if let Err(e) = shown {
+            gap = None;
             presenter = None;
             let Some(wait) = backoff.fail(Instant::now()) else {
                 return Err(format!("显示失败，程序已停止：{e}").into());
@@ -726,15 +785,6 @@ struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// 窗口左上角的位置。
-fn place(scene: &Scene, scale: f64) -> POINT {
-    let feet = scene.feet();
-    POINT {
-        x: (feet.x - cat_core::ORIGIN.0 as f64 * scale).round() as i32,
-        y: (feet.y - (cat_core::CANVAS.1 - cat_core::ORIGIN.1) as f64 * scale).round() as i32,
     }
 }
 

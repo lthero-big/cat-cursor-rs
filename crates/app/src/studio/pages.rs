@@ -1,7 +1,17 @@
 use super::*;
 use paint::*;
 const GROUPS: &[(&str, &[(Field, &str)])] = &[
-    ("显示", &[(Size, "大小"), (Opacity, "不透明度"), (Hide, "隐藏系统鼠标箭头"), (Dot, "点击位置显示小圆点")]),
+    (
+        "显示",
+        &[
+            (Size, "大小"),
+            (Opacity, "不透明度"),
+            (OutlineWidth, "描边粗细"),
+            (OutlineColor, "描边颜色"),
+            (Hide, "隐藏系统鼠标箭头"),
+            (Dot, "点击位置显示小圆点"),
+        ],
+    ),
     (
         "行为",
         &[
@@ -130,7 +140,7 @@ impl Studio {
                 p.text(-640, 356, &format!("{}是图片角色，没有可穿戴服饰的部位。", name(c)), 16, MUTED, false);
                 p.button(580, 388, 120, "选择角色", Page(0), true);
             }
-            _ => preferences(p, s, self.scroll, &self.status),
+            _ => preferences(p, c, s, self.scroll, &self.status),
         }
         match self.popup {
             Some(a) => wardrobe::popup(p, c, s, o, a, self.hsv, (&self.typing, self.fresh)),
@@ -187,7 +197,8 @@ fn preview(p: &mut Canvas, c: &Character, follow: bool) {
     p.line(&pointer, brown);
     p.text(-180, 567, if follow { "跟随光标" } else { "桌面宠物" }, 14, brown, true)
 }
-fn preferences(p: &mut Canvas, s: &Settings, scroll: i32, status: &crate::update::Status) {
+fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status: &crate::update::Status) {
+    let dressable = !matches!(c.look, Look::Picture(_));
     p.rect(683, 93, 253, 42, 12, EDGE);
     for (j, label) in ["跟随光标", "桌面宠物"].iter().enumerate() {
         let x = 687 + 124 * j as i32;
@@ -219,16 +230,19 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32, status: &crate::update
                 AutoUpdate => *status != crate::update::Status::Off,
                 Dot => s.hide_pointer,
                 Volume | ClickSound => s.sounds,
+                OutlineWidth => dressable,
+                OutlineColor => dressable && s.outline_width > 0.,
                 _ => true,
             };
             let col = if enabled { INK } else { 0xb6aca5 };
             p.rect(344, y - 22, 592, if f == Toy { 90 } else { 44 }, 10, WHITE);
             p.text(365, if f == Toy { y + 23 } else { y }, label, 15, col, false);
             match f {
-                Size | Opacity | Volume => {
+                Size | Opacity | OutlineWidth | Volume => {
                     let (v, t) = match f {
                         Size => ((s.size - 36.) / 114., format!("{:.0}", s.size)),
                         Opacity => ((s.opacity - 0.3) / 0.7, format!("{:.0}%", 100. * s.opacity)),
+                        OutlineWidth => (s.outline_width / 2., format!("{:.0}%", 100. * s.outline_width)),
                         _ => ((s.sound_volume - 0.05) / 0.95, format!("{:.0}%", 100. * s.sound_volume)),
                     };
                     let x = 565 + (242. * v).round() as i32;
@@ -241,6 +255,49 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32, status: &crate::update
                     p.text(-881, y, &t, 15, col, true);
                     if enabled {
                         p.hit(556, y - 21, 260, 42, Slide(f))
+                    }
+                }
+                OutlineColor => {
+                    const OUTLINE_COLORS: [u32; 8] =
+                        [0xfafaf7, 0xd9c6bf, 0x2b2833, 0xf3a6b8, 0x7ab8e8, 0x7fc8a9, 0xf2c53d, 0xb39ddb];
+                    let now = s.outline_hex();
+                    let is_default = now.is_none();
+                    let dim = |hex: u32| -> u32 {
+                        if enabled {
+                            return hex;
+                        }
+                        [16, 8, 0].iter().fold(0u32, |acc, &sh| {
+                            let ch = ((hex >> sh) & 255) as f32;
+                            let v = (ch * 0.35 + 235. * 0.65).round() as u32;
+                            acc | (v << sh)
+                        })
+                    };
+                    p.panel(508, y - 15, 58, 30, enabled && is_default);
+                    p.text(-537, y, "默认", 14, if enabled && is_default { RED } else { col }, enabled && is_default);
+                    if enabled {
+                        p.hit(508, y - 15, 58, 30, OutlineColorPick(None));
+                    }
+                    for (i, color) in OUTLINE_COLORS.into_iter().enumerate() {
+                        let x = 596 + 38 * i as i32;
+                        wardrobe::swatch(p, x, y, dim(color), enabled && now == Some(color));
+                        if enabled {
+                            p.hit(x - 18, y - 18, 36, 36, OutlineColorPick(Some(color)));
+                        }
+                    }
+                    let custom = now.is_some_and(|c| !OUTLINE_COLORS.contains(&c));
+                    let custom_col = if custom { now.unwrap() } else { WHITE };
+                    wardrobe::swatch(p, 900, y, dim(custom_col), enabled && custom);
+                    let light = [16, 8, 0].iter().map(|sh| (custom_col >> sh) & 255).sum::<u32>() > 420;
+                    let plus_col = if !enabled {
+                        0xb6aca5
+                    } else if custom && !light {
+                        WHITE
+                    } else {
+                        MUTED
+                    };
+                    p.text(-900, y, "+", 15, plus_col, true);
+                    if enabled {
+                        p.hit(882, y - 18, 36, 36, OutlinePalette);
                     }
                 }
                 Speed | SleepWait | FallWait => {
@@ -299,6 +356,9 @@ fn preferences(p: &mut Canvas, s: &Settings, scroll: i32, status: &crate::update
                     }
                 }
                 _ => {
+                    if f == Keys {
+                        p.text(565, y, "只看大致区域，不记录按了什么键。", 14, MUTED, false);
+                    }
                     let on = match f {
                         AutoUpdate => s.auto_update,
                         Nap => s.naps,

@@ -75,6 +75,8 @@ fn unused(s: &Settings) -> String {
 pub enum Field {
     Size,
     Opacity,
+    OutlineWidth,
+    OutlineColor,
     Volume,
     Hide,
     Dot,
@@ -116,6 +118,8 @@ pub enum Action {
     Wear(Slot, Option<usize>),
     Palette(Slot, usize),
     Color(Slot, usize, u32),
+    OutlineColorPick(Option<u32>),
+    OutlinePalette,
     /// 取色框里的饱和度与明度、色相。
     Shade,
     Hue,
@@ -160,6 +164,10 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Limit(i) => s.chase_limit = LIMITS[i],
         ToyPick(i) => s.toy = Plaything::ALL[i],
         _ if matches!(c.look, Look::Picture(_)) => (),
+        Slide(OutlineWidth) => s.outline_width = (200. * value).round() / 100.,
+        OutlineColorPick(color) if s.outline_width > 0. => {
+            s.outline_color = color.map(|n| format!("{n:06X}"));
+        }
         ConfirmSave(label) => {
             let name: String = label.iter().take_while(|c| **c != '\0').collect();
             let mut v = outfit(s, c).to_json();
@@ -306,6 +314,18 @@ impl Studio {
                     self.popup = Some(a);
                     return None;
                 }
+                OutlinePalette => {
+                    if open != Some(a) {
+                        let c = &self.all[selected(&self.settings, &self.all)];
+                        let base = match &c.look {
+                            Look::Quadruped(q) => wardrobe::hex(q.outline),
+                            Look::Picture(p) => wardrobe::hex(p.outline),
+                        };
+                        self.hsv = wardrobe::to_hsv(self.settings.outline_hex().unwrap_or(base));
+                    }
+                    self.popup = Some(a);
+                    return None;
+                }
                 Save => {
                     self.typing = unused(&self.settings);
                     self.fresh = true;
@@ -343,6 +363,14 @@ impl Studio {
                     (self.hsv[1], self.hsv[2]) = (u as f32, 1. - v as f32)
                 }
                 self.apply(Color(slot, k, wardrobe::from_hsv(self.hsv)), 0.)
+            }
+            (_, Some(OutlinePalette)) => {
+                if a == Hue {
+                    self.hsv[0] = u as f32
+                } else {
+                    (self.hsv[1], self.hsv[2]) = (u as f32, 1. - v as f32)
+                }
+                self.apply(OutlineColorPick(Some(wardrobe::from_hsv(self.hsv))), 0.)
             }
             _ => None,
         }
@@ -404,7 +432,8 @@ impl Studio {
             self.full = true;
         }
         let full = std::mem::take(&mut self.full);
-        self.canvas.animate(&self.all[i], &o, time, full)
+        let outline = (self.settings.outline_width as f32, self.settings.outline_rgb());
+        self.canvas.animate(&self.all[i], &o, outline, time, full)
     }
 }
 
@@ -448,13 +477,16 @@ mod tests {
         }
         apply(Slide(Size), 2.);
         apply(Slide(Opacity), -1.);
+        apply(Slide(OutlineWidth), 0.75);
+        apply(OutlineColorPick(Some(0x7ab8e8)), 0.);
         apply(Slide(Volume), 0.);
         apply(Toggle(ClickSound), 0.);
         apply(Toggle(Audio), 0.);
         apply(Slide(Volume), 1.);
         apply(Toggle(ClickSound), 0.);
         let s = store.settings().clone();
-        assert_eq!((s.size, s.opacity, s.sound_volume, s.follow_speed), (150., 0.3, 0.05, 25.));
+        assert_eq!((s.size, s.opacity, s.outline_width, s.sound_volume, s.follow_speed), (150., 0.3, 1.5, 0.05, 25.));
+        assert_eq!(s.outline_color.as_deref(), Some("7AB8E8"));
         assert!(!s.naps && !s.follow_cursor && !s.sounds && s.keyboard_interact && !s.hide_pointer && !s.show_dot);
         assert!(s.click_sound); // 音效关闭后不能再改
         assert_eq!(
@@ -642,6 +674,8 @@ mod tests {
         let Some(mut ui) = studio(100, "marmalade") else { return };
         press(&mut ui, Page(2));
         use crate::update::Status;
+        ui.wheel(3);
+        ui.frame(0.6);
         for (i, toy) in Plaything::ALL.into_iter().enumerate() {
             press(&mut ui, ToyPick(i));
             assert_eq!((ui.settings.toy, ui.popup), (toy, None));
@@ -680,6 +714,40 @@ mod tests {
         ui.frame(0.6);
         press(&mut ui, Step(SleepWait, -1));
         assert_eq!(ui.settings.sleep_wait, 4.5);
+        // 描边粗细与颜色：滚回顶部可调，归零时描边颜色置灰不可点，自定义取色可实时改预览；青蛙两项均置灰。
+        ui.wheel(-pages::overflow());
+        ui.frame(0.6);
+        let preview_default = ui.frame(0.6).2.data().to_vec();
+        press(&mut ui, OutlineColorPick(Some(0x7ab8e8)));
+        assert_eq!(ui.settings.outline_color.as_deref(), Some("7AB8E8"));
+        assert_ne!(preview_default, ui.frame(0.6).2.data(), "改描边颜色应实时更新预览");
+        press(&mut ui, OutlinePalette);
+        ui.input(900, 263, true);
+        ui.input(2000, 0, false);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.popup, Some(OutlinePalette));
+        assert!(ui.settings.outline_hex().is_some());
+        press(&mut ui, Cancel);
+        press(&mut ui, OutlineColorPick(None));
+        assert_eq!(ui.settings.outline_color, None);
+        // 描边粗细调到 0 后，描边颜色不可点击
+        let (r, _) = *ui.canvas.hits.iter().rfind(|(_, a)| *a == Slide(OutlineWidth)).unwrap();
+        ui.input(r.x, r.y + r.h / 2, true);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.settings.outline_width, 0.);
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, OutlineColorPick(_) | OutlinePalette)));
+        // 图片角色（青蛙）下两行描边设置全部置灰不可点
+        press(&mut ui, Page(0));
+        let frog = ui.all.iter().position(|c| c.id == "frog").unwrap();
+        press(&mut ui, Pick(frog));
+        press(&mut ui, Page(2));
+        assert!(!ui
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, a)| matches!(a, Slide(OutlineWidth) | OutlineColorPick(_) | OutlinePalette)));
     }
     /// 服装图片只画一次；界面没变时只更新预览那一小块。
     #[test]
@@ -763,6 +831,11 @@ mod tests {
             press(&mut ui, ConfirmDelete(3));
             press(&mut ui, Page(2));
             shot(&mut ui, "10-settings");
+            press(&mut ui, OutlinePalette);
+            shot(&mut ui, "15-outline-picker");
+            press(&mut ui, Cancel);
+            ui.wheel(3);
+            ui.frame(0.6);
             press(&mut ui, ToyPick(3));
             shot(&mut ui, "13-toys");
             ui.update_status(crate::update::Status::UpToDate);
@@ -770,16 +843,16 @@ mod tests {
             shot(&mut ui, "14-update");
             ui.wheel(-100);
             ui.frame(0.6);
+            press(&mut ui, Toggle(Hide));
+            assert!(!ui.settings.hide_pointer);
             let click = |ui: &mut Studio, x, y| {
                 ui.input(x, y, true);
                 ui.release();
                 ui.frame(0.6);
             };
-            click(&mut ui, 890, 310);
-            assert!(!ui.settings.hide_pointer);
-            click(&mut ui, 890, 356);
+            click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(12);
+            ui.wheel(14);
             shot(&mut ui, "11-sound");
             click(&mut ui, 890, 402);
             assert!(!ui.settings.sounds);
@@ -797,6 +870,8 @@ mod tests {
             let mut ui = studio(z, "frog").unwrap();
             press(&mut ui, Page(1));
             shot(&mut ui, "12-picture");
+            press(&mut ui, Page(2));
+            shot(&mut ui, "16-frog-settings");
         }
     }
 }

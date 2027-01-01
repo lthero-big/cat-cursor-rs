@@ -67,6 +67,9 @@ impl<'de> Deserialize<'de> for Plaything {
     }
 }
 
+/// “大小”最大能调到多少，100 是角色的标准大小。
+pub const MAX_SIZE: f64 = 150.;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -98,6 +101,11 @@ pub struct Settings {
     pub sounds: bool,
     pub sound_volume: f64,
     pub click_sound: bool,
+    /// 描边粗细倍率，0 表示无描边，1 为默认，最大 2。
+    pub outline_width: f64,
+    /// 自定义描边颜色（六位十六进制，如 "FAFAF7"）；None 表示使用角色自带颜色。
+    #[serde(default, deserialize_with = "deserialize_outline_color")]
+    pub outline_color: Option<String>,
     /// 自动检查、下载并在下次启动时换上新版本。关闭后只有手动检查才联网。
     pub auto_update: bool,
     /// 手动打开程序时一起打开设置窗口。
@@ -133,6 +141,8 @@ impl Default for Settings {
             sounds: true,
             sound_volume: 0.5,
             click_sound: false,
+            outline_width: 1.,
+            outline_color: None,
             auto_update: true,
             open_settings_on_start: true,
             extra: Map::new(),
@@ -143,6 +153,24 @@ impl Default for Settings {
 impl Settings {
     pub fn drag_speed(&self) -> f64 {
         self.follow_speed * (40. / 24.)
+    }
+    pub fn parse_outline_hex(s: &str) -> Option<u32> {
+        let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok()
+    }
+    pub fn outline_hex(&self) -> Option<u32> {
+        self.outline_color.as_deref().and_then(Self::parse_outline_hex)
+    }
+    pub fn outline_rgb(&self) -> Option<[f32; 3]> {
+        let n = self.outline_hex()?;
+        Some([
+            ((n >> 16) & 255) as f32 / 255.,
+            ((n >> 8) & 255) as f32 / 255.,
+            (n & 255) as f32 / 255.,
+        ])
     }
     fn normalize(&mut self) {
         fn bounded(x: f64, min: f64, max: f64, default: f64) -> f64 {
@@ -159,15 +187,25 @@ impl Settings {
             x if x < 2000. => 1600.,
             _ => 2400.,
         };
-        self.size = bounded(self.size, 36., 150., 72.);
+        self.size = bounded(self.size, 36., MAX_SIZE, 72.);
         self.opacity = bounded(self.opacity, 0.3, 1., 1.);
         self.sound_volume = bounded(self.sound_volume, 0.05, 1., 0.5);
+        self.outline_width = (bounded(self.outline_width, 0., 2., 1.) * 100.).round() / 100.;
+        self.outline_color = self.outline_hex().map(|n| format!("{n:06X}"));
         if self.follow_speed <= 0. || !self.drag_speed().is_finite() {
             self.follow_speed = 24.;
         } else {
             self.follow_speed = self.follow_speed.clamp(1., 120.);
         }
     }
+}
+
+fn deserialize_outline_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(Settings::parse_outline_hex)
+        .map(|n| format!("{n:06X}")))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

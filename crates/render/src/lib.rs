@@ -243,7 +243,9 @@ impl Renderer {
             Drawing::Picture(f) => {
                 self.write_picture(f, view);
                 let art = skin.0.as_ref().expect("图片角色要用自己的 Skin");
-                self.pass(target, &self.picture, &[&self.picture_group, art], [0, 0, size.width, size.height], layers);
+                let area =
+                    if self.cull { clip::picture_bounds(f, view, size) } else { [0, 0, size.width, size.height] };
+                self.pass(target, &self.picture, &[&self.picture_group, art], area, layers);
             }
         }
     }

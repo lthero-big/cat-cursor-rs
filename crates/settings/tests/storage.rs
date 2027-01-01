@@ -347,3 +347,70 @@ fn auto_save_retries_after_failure_without_flush() -> io::Result<()> {
     assert!(start.elapsed() < std::time::Duration::from_secs(1), "退出时被失败重试阻塞");
     Ok(())
 }
+
+#[test]
+fn outline_defaults_limits_compatibility_and_persistence() -> io::Result<()> {
+    // 1. 旧设置文件缺少描边字段 -> 使用默认值（width=1.0，color=None）
+    let dir = tempdir()?;
+    fs::write(dir.path().join("settings.json"), r#"{"selected":"fox","size":88.0}"#)?;
+    {
+        let store = Store::open(&dir)?;
+        let s = store.settings();
+        assert_eq!(s.selected, "fox");
+        assert_eq!(s.size, 88.0);
+        assert_eq!(s.outline_width, 1.0);
+        assert_eq!(s.outline_color, None);
+        assert_eq!(s.outline_rgb(), None);
+    }
+
+    // 2. 非法 outlineColor 值 -> 回退 None，不破坏其他设置、不生成 .bak
+    for raw in [
+        r#"{"size":88.0,"outlineColor":"xyz"}"#,
+        r#"{"size":88.0,"outlineColor":""}"#,
+        r##"{"size":88.0,"outlineColor":"#12345"}"##,
+        r#"{"size":88.0,"outlineColor":123}"#,
+        r#"{"size":88.0,"outlineColor":true}"#,
+        r#"{"size":88.0,"outlineColor":null}"#,
+    ] {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("settings.json"), raw)?;
+        let store = Store::open(&dir)?;
+        assert_eq!(store.settings().outline_color, None, "输入 {raw}");
+        assert_eq!(store.settings().size, 88.0, "输入 {raw}");
+        let has_bak = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bak"));
+        assert!(!has_bak, "输入 {raw} 不应触发整份设置文件备份重置");
+    }
+
+    // 3. 范围钳制、十六进制大小写/井号规范化、重启保留
+    let dir = tempdir()?;
+    fs::write(
+        dir.path().join("settings.json"),
+        r##"{"outlineWidth":5.5,"outlineColor":"#7ab8e8"}"##,
+    )?;
+    {
+        let mut store = Store::open(&dir)?;
+        assert_eq!(store.settings().outline_width, 2.0);
+        assert_eq!(store.settings().outline_color.as_deref(), Some("7AB8E8"));
+        assert_eq!(store.settings().outline_hex(), Some(0x7ab8e8));
+        store.update(|s| {
+            s.outline_width = -1.0;
+            s.outline_color = Some("2b2833".into());
+        })?;
+        assert_eq!(store.settings().outline_width, 0.0);
+        assert_eq!(store.settings().outline_color.as_deref(), Some("2B2833"));
+        store.update(|s| {
+            s.outline_width = 1.45;
+            s.outline_color = Some("#f3a6b8".into());
+        })?;
+        store.flush()?;
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
+    assert_eq!(saved["outlineWidth"], json!(1.45));
+    assert_eq!(saved["outlineColor"], json!("F3A6B8"));
+    let reopened = Store::open(&dir)?;
+    assert_eq!(reopened.settings().outline_width, 1.45);
+    assert_eq!(reopened.settings().outline_color.as_deref(), Some("F3A6B8"));
+    Ok(())
+}

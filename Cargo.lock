@@ -231,6 +231,7 @@ dependencies = [
 name = "cat-effects"
 version = "0.1.0"
 dependencies = [
+ "cat-core",
  "libm",
  "png 0.17.16",
  "tiny-skia",

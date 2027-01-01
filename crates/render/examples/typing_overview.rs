@@ -2,7 +2,7 @@
 //! 1) `typing_overview.png`：开始、左爪、右爪、收起四阶段 × 4 角色（午夜黑猫、穿服装橘猫、兔子、青蛙）；
 //! 2) `typing_orientations.png`：朝左、朝右、正面、背面四朝向检查（前爪压在键盘上、无遮挡穿帮）。
 //!
-//! 用法：`cargo run -p cat-render --example typing_overview -- [主图.png] [朝向图.png]`
+//! 用法：`cargo run -p cat-render --example typing_overview -- [主图.png] [朝向图.png] [分区图.png]`
 
 use cat_core::{builtins, math::PI, Act, Character, Outfit, Puppet, Slot, State, Wardrobe, Worn};
 use cat_effects::{render_keyboard, KeyboardInput, RenderTarget, Rgb};
@@ -45,7 +45,7 @@ fn composite_behind(gpu: &Offscreen, c: &Character, outfit: Option<&Outfit>, sta
             show: state.key_show,
             left_press: state.key_left_press,
             right_press: state.key_right_press,
-            taps: state.key_taps,
+            zones: state.key_zones,
             accent: Rgb::new(r, g, b),
         },
         RenderTarget::new(1.0),
@@ -149,17 +149,9 @@ fn main() {
     println!("已写入 {main_out}（{}×{}）", sheet.width(), sheet.height());
 
     // 2. 四朝向核验图：朝左、朝右、正面、背面
-    let orientations: [(&str, f32); 4] = [
-        ("LEFT", -2.35),
-        ("RIGHT", -0.80),
-        ("FRONT", -PI / 2.0),
-        ("BACK", PI / 2.0),
-    ];
-    let orient_subjects: [(&str, &Character, Option<&Outfit>); 3] = [
-        ("CAT", midnight, None),
-        ("DRESSED BUNNY", bunny, Some(&outfit)),
-        ("FROG", frog, None),
-    ];
+    let orientations: [(&str, f32); 4] = [("LEFT", -2.35), ("RIGHT", -0.80), ("FRONT", -PI / 2.0), ("BACK", PI / 2.0)];
+    let orient_subjects: [(&str, &Character, Option<&Outfit>); 3] =
+        [("CAT", midnight, None), ("DRESSED BUNNY", bunny, Some(&outfit)), ("FROG", frog, None)];
     let orient_rows = orient_subjects
         .iter()
         .map(|(name, c, o)| {
@@ -176,6 +168,23 @@ fn main() {
     let orient_sheet = make_sheet(orient_rows);
     orient_sheet.save(&orient_out).unwrap();
     println!("已写入 {orient_out}（{}×{}）", orient_sheet.width(), orient_sheet.height());
+    if let Some(path) = std::env::args().nth(3) {
+        let subjects = [("CAT", midnight), ("BUNNY", bunny), ("PUPPY", find(&all, "puppy")), ("FROG", frog)];
+        let mut rows = vec![];
+        for (i, zone) in cat_core::KeyZone::ALL.into_iter().enumerate() {
+            let mut cells = vec![];
+            for (name, c) in subjects {
+                for (dir, heading) in [("FRONT", -PI / 2.), ("BACK", PI / 2.)] {
+                    let mut state = typing_state(heading, Act::Type, 1., 0., 0., 0);
+                    state.tap_zone(zone);
+                    state.step(0.045, &mut cat_core::Rng::new(1));
+                    cells.push((format!("{name} {dir}"), composite_behind(&gpu, c, None, &state)));
+                }
+            }
+            rows.push((format!("ZONE {}", (b'A' + i as u8) as char), cells));
+        }
+        make_sheet(rows).save(path).unwrap();
+    }
 }
 
 fn blit(dst: &mut RgbaImage, src: &RgbaImage, ox: u32, oy: u32) {
@@ -216,6 +225,11 @@ fn draw_label(dst: &mut RgbaImage, x: u32, y: u32, label: &str) {
 
 fn bitmap_5x7(ch: char) -> [u8; 7] {
     match ch.to_ascii_uppercase() {
+        'Z' => [31, 1, 2, 4, 8, 16, 31],
+        'V' => [17, 17, 17, 17, 17, 10, 4],
+        'X' => [17, 17, 10, 4, 10, 17, 17],
+        'J' => [7, 2, 2, 2, 2, 18, 12],
+        'Q' => [14, 17, 17, 17, 21, 18, 13],
         'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
         'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
         'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],

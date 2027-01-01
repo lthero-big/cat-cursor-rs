@@ -8,7 +8,7 @@ struct U {
     view: vec4f, head_c: vec4f, head_f: vec4f, head_l: vec4f, head_u: vec4f,
     fur: vec4f, fur2: vec4f, eye: vec4f, pupil: vec4f, outline: vec4f, line: vec4f,
     inner: vec4f, socks: vec4f, muzzle: vec4f, nose: vec4f,
-    p1: vec4f, p2: vec4f, p3: vec4f, p4: vec4f,
+    p1: vec4f, p2: vec4f, p3: vec4f, p4: vec4f, butt: vec4f, butt_d1: vec4f, butt_d2: vec4f,
     paint: array<Paint, 14>,
 }
 @group(0) @binding(0) var<uniform> u: U;
@@ -235,6 +235,16 @@ fn shade(at: vec2f) -> vec4f {
             let low = max(u.p3.y, ramp(0.12, 0.5, T));
             col = mix(col, u.inner.rgb, cover(d + 2.9, aa * 2) * ramp(0.15, 0.4, F.z) * low * u.inner.w);
         }
+        if (part == BODY || part == HINDLEG) && u.butt.w > 0.0 { // 屁股上的小「x」，画在衣服染色之前，穿背带裤时会被盖住
+            let b = pr[0]; let bq = (p - b.a.xy) / b.a.w; let bh = 1.0 - dot(bq, bq);
+            let bv = vec3f(bq, sqrt(max(bh, 0.0)));
+            let q = abs(vec2f(dot(bv, u.butt_d1.xyz), dot(bv, u.butt_d2.xyz)));
+            let inv = 1.0 / (s * b.a.w); let arm = max(u.butt.w, 3.6 * inv);
+            let dx = length(vec2f(max(max(q.x, q.y) - arm, 0.0), min(q.x, q.y))) - max(arm * 0.17, 0.48 * inv);
+            let lum = dot(col, vec3f(0.3, 0.59, 0.11));
+            let mark = select(col * mix(0.55, 0.36, ramp(0.65, 0.92, lum)), col + (vec3f(1.0) - col) * 0.34, lum < 0.25);
+            col = mix(col, mark, cover(dx, 0.8 * inv) * ramp(0.45, 0.65, dot(bv, u.butt.xyz)) * select(0.0, 1.0, bh > 0.0));
+        }
         if part < PAW && part != HEAD { // 染在身上的衣服，然后是鞋子
             // 用立体的位置计算，骨头正对镜头时边缘也不会乱
             let bone = w.b.xyz - w.a.xyz; let len = max(length(bone), 1e-3);
@@ -265,7 +275,7 @@ fn shade(at: vec2f) -> vec4f {
     }
 
     let edge = u.p1.y;
-    let inside = cover(D, aa); let rim = cover(D - edge, aa);
+    let inside = cover(D, aa); let rim = select(0.0, cover(D - edge, aa), edge > 0.0);
     let shadow = u.p3.x * (0.85 * ramp(9.0, -12.0, S) + 0.75 * ramp(8.0, -5.0, contact));
     let halo = 0.10 * ramp(edge + 3.5, edge, D); // 白边在白色网页上也看得清
     var c = vec4f(0, 0, 0, max(shadow, halo));
@@ -277,6 +287,12 @@ fn shade(at: vec2f) -> vec4f {
 @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let c = shade(pos.xy); let e = fwidth(c.rgb);
     if max(e.x, max(e.y, e.z)) < 0.06 { return c; }
-    return (shade(pos.xy + vec2f(-0.125, -0.375)) + shade(pos.xy + vec2f(0.375, -0.125))
-        + shade(pos.xy + vec2f(-0.375, 0.125)) + shade(pos.xy + vec2f(0.125, 0.375))) * 0.25;
+    // 复用一份采样代码，避免软件驱动为四个位置分别编译整个 shade。
+    let offsets = array<vec2f, 4>(vec2f(-0.125, -0.375), vec2f(0.375, -0.125),
+                                  vec2f(-0.375, 0.125), vec2f(0.125, 0.375));
+    var sum = vec4f(0);
+    for (var i = 0; i < 4; i++) {
+        sum += shade(pos.xy + offsets[i]);
+    }
+    return sum * 0.25;
 }

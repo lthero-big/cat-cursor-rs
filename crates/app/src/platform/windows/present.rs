@@ -3,7 +3,7 @@ use super::window::Overlay;
 use super::Result;
 use crate::options::Display;
 use crate::perf::{self, Phase};
-use crate::render::{canvas_size, Gpu, Offscreen, FORMAT};
+use crate::render::{Frame, Gpu, Offscreen, FORMAT};
 use crate::scene::Scene;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use std::ffi::c_void;
@@ -15,19 +15,65 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
+/// 后台只用离屏纹理，不持有窗口或交换链。退出时可以直接放下线程句柄。
+pub struct Prepared {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    gpu: Gpu,
+}
+
+pub type Preparation = std::thread::JoinHandle<std::result::Result<Prepared, String>>;
+
+pub fn prepare(character: &cat_core::Character) -> std::io::Result<Preparation> {
+    // 性能开关是线程局部的，必须从窗口线程传进来。
+    let measure = perf::on();
+    let character = character.clone();
+    std::thread::Builder::new().name("prepare-display".into()).spawn(move || {
+        let start = std::time::Instant::now();
+        let instance = cat_render::device::instance();
+        let (mut gpu, adapter) = Gpu::new(&instance, measure).map_err(|e| e.to_string())?;
+        let ready = start.elapsed();
+        // 软件渲染器可能到第一次执行才编译。读回小画面，确保同一条管线已执行完。
+        let scene = Scene::new(&character, 1, &Default::default());
+        let off = Offscreen::new(&gpu, Frame::new(0.36));
+        gpu.read(&off, &scene, 0.36, |_| {}).map_err(|e| e.to_string())?;
+        let drawn = start.elapsed();
+        super::log(&format!(
+            "后台设备和管线 {:.1?}，首次离屏绘制含读回 {:.1?}，显卡绘制角色毫秒 {:?}",
+            ready,
+            drawn - ready,
+            gpu.timings()
+        ));
+        if let Some(error) = gpu.fault() {
+            return Err(error);
+        }
+        Ok(Prepared { instance, adapter, gpu })
+    })
+}
+
 pub enum Presenter {
     /// 显卡直接显示：DirectComposition 交换链，预乘透明度。
-    Direct { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, gpu: Gpu, at: Option<POINT> },
-    /// 上游的做法：读回像素，再用 UpdateLayeredWindow 同时更新位置和画面。
+    ///
+    /// 窗口的位置和大小、交换链的大小、画面内容无法一起生效，中间会露出空白或错位的画面。
+    /// 所以窗口和交换链一直是能放下最大角色的 `frame`，角色变大变小只改画面内容。
+    Direct {
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+        gpu: Gpu,
+        frame: Frame,
+        at: Option<POINT>,
+    },
+    /// 上游的做法：读回像素，再用 UpdateLayeredWindow 同时更新位置、大小和画面，
+    /// 不会露出中间状态。图片越大读回越慢，所以刚好放下现在的角色，大小变了就重建。
     Layered { picture: Picture, off: Offscreen, gpu: Gpu },
 }
 
 impl Presenter {
-    pub fn new(display: Display, overlay: &Overlay, size: (u32, u32)) -> Result<Self> {
-        let instance = cat_render::device::instance();
+    /// `room` 能放下最大的角色。
+    pub fn new(display: Display, overlay: &Overlay, room: Frame, preparation: Preparation) -> Result<Self> {
+        let Prepared { instance, adapter, gpu } = preparation.join().map_err(|_| "后台准备显示失败")??;
         if display == Display::Layered {
-            let (gpu, _) = Gpu::new(&instance, None)?;
-            return Ok(Self::Layered { picture: Picture::new(size)?, off: Offscreen::new(&gpu, size), gpu });
+            return Ok(Self::Layered { picture: Picture::new(room.size)?, off: Offscreen::new(&gpu, room), gpu });
         }
 
         let hwnd = NonZeroIsize::new(overlay.hwnd.0 as isize).ok_or("窗口无效")?;
@@ -38,20 +84,22 @@ impl Presenter {
                 raw_window_handle: RawWindowHandle::Win32(Win32WindowHandle::new(hwnd)),
             })
         }?;
-        let (gpu, adapter) = Gpu::new(&instance, Some(&surface))?;
+        if !adapter.is_surface_supported(&surface) {
+            return Err("显卡不支持这个窗口".into());
+        }
         let can = surface.get_capabilities(&adapter);
         if !can.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) || !can.formats.contains(&FORMAT) {
             return Err("这台电脑不支持 wgpu 透明窗口，请改用 --display layered 启动".into());
         }
-        let mut config = surface.get_default_config(&adapter, size.0, size.1).ok_or("显卡不支持这个窗口")?;
+        let mut config = surface.get_default_config(&adapter, room.size.0, room.size.1).ok_or("显卡不支持这个窗口")?;
         config.format = FORMAT;
         config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         // 主循环已经和合成器同步，这里不再排队，以减少延迟。
         config.present_mode = wgpu::PresentMode::Mailbox;
         config.desired_maximum_frame_latency = 1;
-        overlay.place(POINT::default(), size)?;
+        overlay.place(POINT::default(), room.size)?;
         surface.configure(&gpu.device, &config);
-        Ok(Self::Direct { surface, config, gpu, at: None })
+        Ok(Self::Direct { surface, config, gpu, frame: room, at: None })
     }
 
     pub fn gpu_name(&self) -> &str {
@@ -72,23 +120,24 @@ impl Presenter {
         }
     }
 
-    /// 把窗口放到 `to`，并显示一帧。
-    pub fn show(&mut self, overlay: &Overlay, to: POINT, scene: &Scene, scale: f64) -> Result<()> {
-        let size = canvas_size(scale);
+    /// 显示一帧，脚底在 `feet`。`room` 只在屏幕增减或改了缩放比例时才变，这时才重建。
+    pub fn show(&mut self, overlay: &Overlay, feet: POINT, room: Frame, scene: &Scene, scale: f64) -> Result<()> {
+        let corner = |f: &Frame| POINT { x: feet.x - f.feet.0 as i32, y: feet.y - f.feet.1 as i32 };
         match self {
-            Self::Direct { surface, config, gpu, at } => {
-                let resized = (config.width, config.height) != size;
+            Self::Direct { surface, config, gpu, frame, at } => {
+                let (to, resized) = (corner(&room), *frame != room);
                 if resized || *at != Some(to) {
-                    overlay.place(to, size)?;
+                    overlay.place(to, room.size)?;
                     *at = Some(to);
                 }
                 if resized {
-                    (config.width, config.height) = size;
+                    *frame = room;
+                    (config.width, config.height) = room.size;
                     surface.configure(&gpu.device, config);
                 }
                 match perf::time(Phase::Acquire, || surface.get_current_texture()) {
-                    wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                        gpu.present(frame, scene, scale)?;
+                    wgpu::CurrentSurfaceTexture::Success(next) | wgpu::CurrentSurfaceTexture::Suboptimal(next) => {
+                        gpu.present(next, frame, scene, scale)?;
                     }
                     // 跳过这一帧，下一帧再试。
                     wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {}
@@ -98,12 +147,13 @@ impl Presenter {
                 }
             }
             Self::Layered { picture, off, gpu } => {
-                if picture.size != size {
-                    *picture = Picture::new(size)?;
-                    *off = Offscreen::new(gpu, size);
+                let now = Frame::new(scale);
+                if off.frame != now {
+                    *picture = Picture::new(now.size)?;
+                    *off = Offscreen::new(gpu, now);
                 }
                 gpu.read(off, scene, scale, |rows| picture.fill(rows))?;
-                perf::time(Phase::Present, || picture.put_alpha(overlay, to, scene.alpha))?;
+                perf::time(Phase::Present, || picture.put_alpha(overlay, corner(&now), scene.alpha))?;
             }
         }
         let (Self::Direct { gpu, .. } | Self::Layered { gpu, .. }) = self;

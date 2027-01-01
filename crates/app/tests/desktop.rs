@@ -156,13 +156,24 @@ impl Shot {
             BitBlt(dc, 0, 0, width, height, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT).unwrap();
             ReleaseDC(None, screen);
         });
-        let shot = Self { width: width as usize, height: height as usize, data };
+        let mut shot = Self { width: width as usize, height: height as usize, data };
+        // 小猫的窗口比小猫大，可能有一截在屏幕外面。那里截到的是黑色，不能当成小猫
+        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        for (i, p) in (0..).zip(&mut shot.data) {
+            let (x, y) = (r.left + i % width, r.top + i / width);
+            if x < 0 || y < 0 || x >= screen.0 || y >= screen.1 {
+                *p = [255; 4];
+            }
+        }
+        shot.save(name);
+        shot
+    }
+    fn save(&self, name: &str) {
         if let Some(dir) = std::env::var_os("DESKPAW_SHOTS") {
-            let mut file = format!("P6\n{width} {height}\n255\n").into_bytes();
-            shot.data.iter().for_each(|p| file.extend([p[2], p[1], p[0]]));
+            let mut file = format!("P6\n{} {}\n255\n", self.width, self.height).into_bytes();
+            self.data.iter().for_each(|p| file.extend([p[2], p[1], p[0]]));
             std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), file).unwrap();
         }
-        shot
     }
     fn count(&self, test: impl Fn(&[u8; 4]) -> bool) -> usize {
         self.data.iter().filter(|p| test(p)).count()
@@ -170,13 +181,13 @@ impl Shot {
     fn dark(&self) -> usize {
         self.count(|p| p[0] < 60 && p[1] < 60 && p[2] < 60)
     }
-    /// 白底上有一只黑猫，且四角透明、没有黑框。
+    /// 白底上有一只默认大小的黑猫，且四角透明、没有黑框。窗口可能比小猫大很多，所以不按面积的比例算。
     fn assert_cat(&self, when: &str) {
         let dark = self.dark();
         let white = self.count(|p| p[0] > 250 && p[1] > 250 && p[2] > 250);
         let area = self.data.len();
-        assert!(dark > area / 55, "{when}：看不到猫，深色像素 {dark}/{area}");
-        assert!(white > area / 2, "{when}：背景不透明，白色像素 {white}/{area}");
+        assert!(dark > 500, "{when}：看不到猫，深色像素 {dark}/{area}");
+        assert!(area - white < 13_750, "{when}：背景不透明，白色像素 {white}/{area}");
         let (w, h) = (self.width, self.height);
         for i in [0, w - 1, w * (h - 1), w * h - 1] {
             assert!(self.data[i][..3].iter().all(|c| *c > 250), "{when}：角落不透明 {:?}", self.data[i]);
@@ -233,6 +244,9 @@ fn launch_in(local_appdata: &Path, display: &str, own: &[[u8; 4]]) -> Child {
                 std::fs::read_to_string(std::env::temp_dir().join("deskpaw.log")).unwrap_or_default()
             );
         }
+        if let Ok(hwnd) = unsafe { FindWindowW(w!("DeskPawOverlay"), None) } {
+            assert!(!unsafe { IsHungAppWindow(hwnd) }.as_bool(), "启动时窗口无响应");
+        }
         overlay().is_some() && arrow() != own
     });
     child
@@ -277,11 +291,12 @@ impl Drop for Cleanup {
 fn check(display: &str, own: &[[u8; 4]]) {
     let foreground = unsafe { GetForegroundWindow() };
     unsafe { SetCursorPos(200, 200) }.unwrap();
+    let launched = Instant::now();
     let mut child = launch(display, own);
-    // CI 用处理器模拟显卡，画第一帧要几秒，期间程序不会动
+    // 保留窗口显示后的原始计时，另计包含后台预热的总耗时
     let start = Instant::now();
     wait_for("猫出现在画面上", 30, || overlay().is_some_and(|cat| Shot::take(cat, "first").dark() > 0));
-    println!("{display}：等了 {:?} 才看到猫", start.elapsed());
+    println!("{display}：等了 {:?} 才看到猫，含进程启动和预热共 {:?}", start.elapsed(), launched.elapsed());
 
     // 移动并跟随
     for i in 0..40 {
@@ -292,7 +307,7 @@ fn check(display: &str, own: &[[u8; 4]]) {
     pump(Duration::from_millis(700));
     let cat = overlay().unwrap();
     let r = rect(cat);
-    assert!(r.left < at.x && at.x < r.right && r.top < at.y && at.y < r.bottom, "猫没有跟到指针旁：{r:?}");
+    assert!(near_feet(cat, at), "猫没有跟到指针旁：{r:?}");
     Shot::take(cat, &format!("{display}-follow")).assert_cat("跟随后");
 
     // 不挡点击、不抢焦点、不进任务栏
@@ -368,6 +383,9 @@ fn plays_back_and_logs(own: &[[u8; 4]]) {
     unsafe { GetCursorPos(&mut at) }.unwrap();
     assert_eq!((at.x, at.y), (37, 41), "播放时移动了真实光标");
     let text = std::fs::read_to_string(&file).unwrap();
+    for field in ["MakeCode", "VKey", "KeyZone", "key_zone", "扫描码"] {
+        assert!(!text.contains(field) && !app_log().contains(field));
+    }
     println!("{text}");
     if let Some(dir) = std::env::var_os("DESKPAW_SHOTS") {
         std::fs::copy(&file, std::path::Path::new(&dir).join("perf-log.txt")).unwrap();
@@ -406,14 +424,25 @@ fn assert_running(child: &mut Child) {
     assert!(!unsafe { IsHungAppWindow(cat) }.as_bool(), "小猫被系统判定为无响应");
 }
 
+/// 小猫脚底的位置。窗口可能比小猫大很多，不能只看窗口范围。
+fn feet(cat: HWND) -> POINT {
+    let r = rect(cat);
+    // 与 `cat_core::CANVAS`、`ORIGIN` 的比例一致
+    POINT { x: (r.left + r.right) / 2, y: r.top + (r.bottom - r.top) * 162 / 220 }
+}
+
+fn near_feet(cat: HWND, at: POINT) -> bool {
+    let feet = feet(cat);
+    (feet.x - at.x).abs() < 80 && (feet.y - at.y).abs() < 80
+}
+
 /// 移动光标，小猫应跟过来，说明它还在正常运行。
 fn assert_follows(child: &mut Child) {
     for at in [POINT { x: 250, y: 300 }, POINT { x: 700, y: 500 }] {
         unsafe { SetCursorPos(at.x, at.y) }.unwrap();
         wait_for("小猫跟到光标旁", 15, || {
             assert_running(child);
-            let r = rect(overlay().unwrap());
-            r.left < at.x && at.x < r.right && r.top < at.y && at.y < r.bottom
+            near_feet(overlay().unwrap(), at)
         });
     }
 }
@@ -477,8 +506,8 @@ fn quick_menus(own: &[[u8; 4]]) {
     through(r.left + 3, r.top + 3);
     let pet = |i| {
         wait_for("鼠标命中宠物身体", 10, || {
-            let r = rect(h);
-            let at = POINT { x: (r.left + r.right) / 2, y: r.top + (r.bottom - r.top) * 3 / 5 };
+            let feet = feet(h);
+            let at = POINT { y: feet.y - 22, ..feet };
             unsafe { SetCursorPos(at.x, at.y) }.unwrap();
             pump(Duration::from_millis(100));
             (unsafe { WindowFromPoint(at) }) == h
@@ -590,6 +619,145 @@ fn settings_window(own: &[[u8; 4]]) {
     let gpus = log.lines().filter(|l| l.contains("设置窗口：使用 ")).collect::<Vec<_>>();
     assert!(gpus.len() == 2 && gpus.iter().all(|l| l.contains("Dx12")), "设置窗口没有使用 DX12：{gpus:?}");
     quit(child, own, "打开设置后退出");
+}
+
+/// 屏幕上的一帧里，小猫的深色像素：多少个、最高和最低在哪一行。
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    dark: usize,
+    top: i32,
+    bottom: i32,
+}
+
+impl Seen {
+    fn height(&self) -> i32 {
+        self.bottom - self.top + 1
+    }
+}
+
+/// 拖动设置窗口里的“大小”，同时不停截屏：每一帧都有完整的小猫，大小连续变化，脚底不动。
+fn resizes_smoothly(display: &str, own: &[[u8; 4]]) {
+    const FEET: POINT = POINT { x: 250, y: 262 };
+    // 最大时整张画布占的范围
+    const AREA: RECT = RECT { left: 66, top: 15, right: 434, bottom: 353 };
+    let root = std::env::temp_dir().join(format!("deskpaw-resize-{}-{display}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = cat_settings::Store::open(root.join("DeskPaw")).unwrap();
+    store
+        .update(|s| {
+            s.auto_update = false;
+            // 坐着不动，画面里只有大小在变
+            s.follow_cursor = false;
+            s.pet_position = Some([FEET.x.into(), (-FEET.y).into()]);
+            s.toy = cat_settings::Plaything::None;
+            s.naps = false;
+            s.bat_cursor = false;
+            s.idle_moves = false;
+            s.open_settings_on_start = false;
+            s.size = 36.;
+        })
+        .unwrap();
+    store.flush().unwrap();
+    drop(store);
+
+    let mut child = exe_in(&root, &["--display", display]);
+    let look = || {
+        let (width, height) = (AREA.right - AREA.left, AREA.bottom - AREA.top);
+        let data = pixels(width, height, |dc| unsafe {
+            let screen = GetDC(None);
+            BitBlt(dc, 0, 0, width, height, Some(screen), AREA.left, AREA.top, SRCCOPY | CAPTUREBLT).unwrap();
+            ReleaseDC(None, screen);
+        });
+        let shot = Shot { width: width as usize, height: height as usize, data };
+        let dark = |p: &[u8; 4]| p[..3].iter().all(|c| *c < 60);
+        let mut rows = shot.data.chunks(shot.width).enumerate().filter(|(_, row)| row.iter().any(dark)).map(|r| r.0);
+        let top = rows.next().unwrap_or(0) as i32;
+        let bottom = rows.next_back().map_or(top, |y| y as i32);
+        (Seen { dark: shot.dark(), top: AREA.top + top, bottom: AREA.top + bottom }, shot)
+    };
+    wait_for("小猫出现", 60, || {
+        assert_eq!(child.try_wait().unwrap(), None, "程序提前退出：{}", log_of(&child));
+        overlay().is_some() && look().0.dark > 200
+    });
+    open_studio();
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    // 设置窗口放在小猫下方，不挡住它
+    let settings = studio().unwrap();
+    unsafe { SetWindowPos(settings, Some(HWND_TOPMOST), 0, 400, 0, 0, SWP_NOSIZE) }.unwrap();
+    let page = studio_page(&format!("{display}-resize-studio"));
+    click_studio(592, 34);
+    wait_for("换到设置页", 60, || {
+        assert_running(&mut child);
+        differs(&studio_page(&format!("{display}-resize-studio")), &page) > 10
+    });
+
+    // 滑块从最左拖到最右再拖回来，每步约一格
+    let r = rect(settings);
+    let unit = |v: i32| v * (r.right - r.left) / 960;
+    let slide = |x: i32| unsafe { SetCursorPos(r.left + unit(x), r.top + unit(218)) }.unwrap();
+    let steps = 121;
+    let place = |step: i32| 565 + 2 * if step <= steps { step } else { 2 * steps - step };
+    slide(place(0));
+    pump(Duration::from_millis(300));
+    send(&[button(MOUSEEVENTF_LEFTDOWN)]);
+    pump(Duration::from_millis(300));
+    let mut seen: Vec<(Seen, Shot)> = Vec::new();
+    let start = Instant::now();
+    let end = Duration::from_millis(500);
+    let pace = Duration::from_millis(30);
+    while start.elapsed() < pace * (2 * steps as u32) + end {
+        let step = ((start.elapsed().as_millis() / pace.as_millis()) as i32).min(2 * steps);
+        slide(place(step));
+        seen.push(look());
+        unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.unwrap();
+    }
+    send(&[button(MOUSEEVENTF_LEFTUP)]);
+
+    let sizes: Vec<Seen> = seen.iter().map(|s| s.0).collect();
+    let heights = sizes.iter().filter(|s| s.dark > 0).map(Seen::height);
+    let (small, large) = (heights.clone().min().unwrap_or(0), heights.max().unwrap_or(0));
+    println!("{display}：截了 {} 帧，小猫高 {small} 到 {large}", sizes.len());
+    let mut bad = Vec::new();
+    for (i, now) in sizes.iter().enumerate() {
+        let last = sizes[i.max(1) - 1];
+        // 深色像素约占高度平方的三成，随姿势变化；大小突变改按深色面积比开方判断，避免伸懒腰竖尾引起高度误报
+        let dark = now.dark as f64 / f64::from(now.height().pow(2));
+        let what = if now.dark < 200 || dark < 0.18 {
+            "小猫不完整"
+        } else if dark > 0.6 {
+            "有黑框或残影"
+        } else if last.dark > 0 && (now.bottom - last.bottom).abs() > 5 {
+            "脚底跳动"
+        } else if last.dark > 0 && !(0.8..1.25).contains(&(now.dark as f64 / last.dark as f64).sqrt()) {
+            "大小突变"
+        } else {
+            continue;
+        };
+        bad.push(format!("第 {i} 帧{what}：{last:?} → {now:?}"));
+        if bad.len() <= 3 {
+            seen[i].1.save(&format!("{display}-resize-bad-{}", bad.len()));
+        }
+    }
+    assert!(sizes.len() > 100, "截到的帧太少：{}", sizes.len());
+    assert!(large > 3 * small, "大小没有跟着滑块变化");
+    assert!(bad.is_empty(), "{display}：{} 帧有问题：\n{}", bad.len(), bad.join("\n"));
+
+    // 窗口比小猫大得多时，仍然只有身体点得中，旁边的点击落到下面的窗口
+    let under = |x: i32, y: i32| {
+        unsafe { SetCursorPos(x, y) }.unwrap();
+        pump(Duration::from_millis(300));
+        unsafe { WindowFromPoint(POINT { x, y }) }
+    };
+    wait_for("身体点得中", 10, || Some(under(FEET.x, FEET.y - 16)) == overlay());
+    for (x, y) in [(FEET.x + 60, FEET.y - 16), (FEET.x, FEET.y - 90), (FEET.x - 100, FEET.y - 100)] {
+        assert_ne!(Some(under(x, y)), overlay(), "小猫旁边的空白挡住了 ({x}, {y})");
+        let before = CLICKS.get();
+        send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+        pump(Duration::from_millis(150));
+        assert_eq!(CLICKS.get(), before + 1, "空白处的点击没有穿透 ({x}, {y})");
+    }
+    quit(child, own, "调整大小后退出");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 手动打开时带出设置窗口；再次打开只是把它叫出来；可以在设置里关掉。
@@ -714,14 +882,17 @@ fn survives_faults(own: &[[u8; 4]]) {
     // 小猫自己丢失显卡：几次重建失败后恢复
     let mut child = launch_with_fault("display", own);
     wait_log(&mut child, "显示失败（第 4 次", 1);
-    // 重建时要编译着色器，CI 用处理器模拟显卡，和启动时一样会停几秒
+    // 后台重建时窗口也要保持响应
     wait_for("重建显示", 60, || {
-        assert_eq!(child.try_wait().unwrap(), None, "小猫退出了，日志：\n{}", log_of(&child));
+        assert_running(&mut child);
         log_of(&child).contains("已重新准备显示")
     });
     pump(Duration::from_millis(500));
     assert_eq!(log_of(&child).matches("显示失败").count(), 4, "{}", log_of(&child));
+    let start = Instant::now();
     assert_follows(&mut child);
+    wait_for("重建后画面上有小猫", 30, || Shot::take(overlay().unwrap(), "display-recovered").dark() > 0);
+    println!("重建后等了 {:?} 才看到猫", start.elapsed());
     pump(Duration::from_millis(700));
     Shot::take(overlay().unwrap(), "display-recovered").assert_cat("重建显示后");
     quit(child, own, "重建显示后退出");
@@ -1050,6 +1221,9 @@ fn works_on_a_real_desktop() {
     check("wgpu", &own);
     check("layered", &own);
     settings_window(&own);
+    for display in ["wgpu", "layered"] {
+        resizes_smoothly(display, &own);
+    }
     quick_menus(&own);
     opens_settings_on_start(&own);
     survives_faults(&own);
