@@ -142,9 +142,26 @@ impl<'de> Deserialize<'de> for Track {
 /// “大小”最大能调到多少，100 是角色的标准大小。
 pub const MAX_SIZE: f64 = 150.;
 
+/// Windows modifier bits and virtual key. No scan codes or input history.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Hotkey {
+    pub mods: u8,
+    pub vk: u8,
+}
+impl Hotkey {
+    pub fn valid(self) -> bool {
+        self.mods < 16
+            && (self.mods & 0b1011 != 0 || (self.mods == 0 && (112..=123).contains(&self.vk)))
+            && !matches!(self.vk, 0..=7 | 16..=18 | 27 | 91 | 92 | 160..=165 | 229 | 231 | 255)
+    }
+}
+pub type Hotkeys = [Option<Hotkey>; 6];
+pub const DEFAULT_KEYS: Hotkeys = [Some(Hotkey { mods: 7, vk: b'C' }), None, None, None, None, None];
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    pub hotkeys: Hotkeys,
     pub follow_cursor: bool,
     /// Desktop ground point in core coordinates (y up).
     pub pet_position: Option<[f64; 2]>,
@@ -220,6 +237,7 @@ impl Default for Settings {
             show_dot: true,
             hide_typing: true,
             keyboard_interact: false,
+            hotkeys: DEFAULT_KEYS,
             sleep_wait: 2.5,
             fall_wait: 1.5,
             chase_limit: 1600.,
@@ -394,6 +412,11 @@ impl Settings {
     }
 
     fn normalize(&mut self) {
+        for i in 0..self.hotkeys.len() {
+            if self.hotkeys[i].is_some_and(|k| !k.valid() || self.hotkeys[..i].contains(&Some(k))) {
+                self.hotkeys[i] = None;
+            }
+        }
         fn bounded(x: f64, min: f64, max: f64, default: f64) -> f64 {
             if x.is_nan() {
                 default
