@@ -87,9 +87,18 @@ impl Host {
     }
 }
 
+// 每个设置窗口独占一个线程。同步发送的 WM_PAINT 不经过 PeekMessageW。
+thread_local! {
+    static EXPOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_PAINT => {
+                EXPOSED.set(true);
+                DefWindowProcW(hwnd, msg, w, l)
+            }
             WM_DESTROY => {
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -266,23 +275,25 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                         }
                     }
                     _ => {
-                        if msg.message == WM_PAINT {
-                            ui.expose();
-                            dirty = true
-                        }
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
                 }
             }
+            if EXPOSED.replace(false) {
+                ui.expose();
+                GetClientRect(hwnd, &mut area)?;
+                dirty = true;
+            }
             if !dirty && Instant::now() < next {
                 continue;
             }
             next = (next + Duration::from_millis(33)).max(Instant::now());
+            dirty = false;
             if IsIconic(hwnd).as_bool() {
+                ui.expose();
                 continue;
             }
-            dirty = false;
             ui.resize(area.right as f32 / 960.);
             if let Some((x, y)) = ui.caret() {
                 let at = POINT { x: x * area.right / 960, y: y * area.right / 960 };
@@ -291,7 +302,7 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                 let _ = ImmSetCompositionWindow(ime, &form);
                 let _ = ImmReleaseContext(hwnd, ime);
             }
-            let (x, y, frame) = ui.frame(start.elapsed().as_secs_f32());
+            let (x, y, frame) = ui.window_frame(start.elapsed().as_secs_f32());
             let (w, h) = (frame.width() as i32, frame.height() as i32);
             pixels.clear();
             pixels.extend_from_slice(frame.data());
@@ -319,8 +330,33 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                 ..Default::default()
             };
             let dc = GetDC(Some(hwnd));
-            StretchDIBits(dc, x, y, w, h, 0, 0, w, h, Some(pixels.as_ptr().cast()), &info, DIB_RGB_COLORS, SRCCOPY);
-            ReleaseDC(Some(hwnd), dc);
+            let lines = if dc.is_invalid() {
+                0
+            } else {
+                let lines = StretchDIBits(
+                    dc,
+                    x,
+                    y,
+                    w,
+                    h,
+                    0,
+                    0,
+                    w,
+                    h,
+                    Some(pixels.as_ptr().cast()),
+                    &info,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+                ReleaseDC(Some(hwnd), dc);
+                lines
+            };
+            if lines == 0 || lines == -1 {
+                // 窗口完全被裁掉也可能返回 0，避免连续整帧重试。
+                next = Instant::now() + Duration::from_millis(250);
+                ui.expose();
+                continue;
+            }
             if !std::mem::replace(&mut shown, true) {
                 step("已显示");
                 if fault::on("studio-lost") {

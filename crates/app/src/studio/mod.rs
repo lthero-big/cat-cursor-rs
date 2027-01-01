@@ -234,6 +234,7 @@ pub struct Studio {
     dirty: bool,
     /// 下一帧要给出整个窗口，而不只是预览。
     full: bool,
+    replay_in: u8,
     seed: u64,
 }
 impl Studio {
@@ -253,6 +254,7 @@ impl Studio {
             canvas: Canvas::new(scale, gpu)?,
             dirty: true,
             full: true,
+            replay_in: Self::REPLAY_DELAY,
             seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
                 as u64,
         })
@@ -263,6 +265,7 @@ impl Studio {
     /// 显卡出错后换一个设备继续，当前页面和没保存的输入都保留。
     pub fn replace_gpu(&mut self, gpu: cat_render::Offscreen) {
         self.canvas.replace_gpu(gpu);
+        self.replay_in = Self::REPLAY_DELAY;
         self.dirty = true;
     }
     pub fn resize(&mut self, scale: f32) {
@@ -428,6 +431,18 @@ impl Studio {
     /// 窗口内容丢失后，下一帧重新给出整个窗口。
     pub fn expose(&mut self) {
         self.full = true;
+    }
+    // 首帧即使提交成功也可能没有留在窗口上。约 1/4 秒后补送一次当前画面。
+    // 按实际输出帧计数，首帧耗时和最小化期间的等待都不计入。
+    const REPLAY_DELAY: u8 = 1 + 8;
+    pub fn window_frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+        if self.replay_in > 0 {
+            self.replay_in -= 1;
+            if self.replay_in == 0 {
+                self.expose();
+            }
+        }
+        self.frame(time)
     }
     /// 要更新的图片和位置（像素）。界面没变时只有预览里的角色。
     pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
@@ -814,6 +829,28 @@ mod tests {
         assert_eq!(ui.canvas.garments.len(), n);
         ui.expose();
         assert_eq!(ui.frame(1.7).2.width(), 960);
+    }
+    #[test]
+    fn lost_first_window_frame() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        ui.expose();
+        // 模拟整帧已提交却没留在窗口上。此后没有输入，也没有 WM_PAINT。
+        let expected = ui.window_frame(0.6).2.data().to_vec();
+        assert_eq!(expected.len(), 960 * 640 * 4);
+        let mut recovered = 0;
+        for _ in 0..15 {
+            // 固定动画时间，整张图（包括预览）应该逐像素相同。
+            let (x, y, frame) = ui.window_frame(0.6);
+            if frame.width() == 960 {
+                assert_eq!((x, y), (0, 0));
+                assert!(frame.data() == expected);
+                recovered += 1;
+            } else {
+                assert!(frame.width() < 300 && frame.height() < 300);
+            }
+        }
+        assert_eq!(recovered, 1);
     }
     #[test]
     fn screenshots() {
