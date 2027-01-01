@@ -16,6 +16,7 @@ pub fn paint(
     c: &Character,
     s: &Settings,
     o: &Outfit,
+    coat: &[(&str, [f32; 3])],
     outline: (f32, Option<[f32; 3]>),
     hovered: Option<IdleMove>,
     selected_move: Option<IdleMove>,
@@ -117,7 +118,7 @@ pub fn paint(
                 p.move_stage_bg(stage, top_r);
                 active_stage = Some((spec.kind, stage, top_r));
             } else {
-                p.move_thumb(c, o, outline, spec.kind, stage, top_r);
+                p.move_thumb(c, o, coat, outline, spec.kind, stage, top_r);
             }
 
             // 中行：动作名称 + 独立开关

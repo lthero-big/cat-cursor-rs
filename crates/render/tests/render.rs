@@ -1076,3 +1076,164 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
         );
     }
 }
+
+/// 改毛色验证：未改过及恢复默认逐像素一致；极端深浅毛色下眼睛、闭眼线、张嘴和微笑嘴角仍看得清；
+/// 设置 COAT_PREVIEW=<dir> 可输出猫、狗、仓鼠改前改后对比图与深浅毛色对比度检查图。
+#[test]
+fn coat_customization_pixel_identity_and_extreme_contrast() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let all = builtins();
+    let by_id = |id: &str| all.iter().find(|c| c.id == id).unwrap();
+
+    let render_coat = |c: &Character, coat: &[(&str, [f32; 3])], state: &State, scale: f32| {
+        let mut puppet = cat_core::Puppet::new(c);
+        puppet.set_coat(coat.iter().copied());
+        puppet.snap(state);
+        let skin = gpu.load(c).unwrap();
+        gpu.image(&puppet.draw(state), &skin, scale).unwrap()
+    };
+
+    // 1. 未改过毛色以及改后再恢复默认，与直接 still 渲染逐像素完全一致（含两足柯尔鸭）
+    let idle = State::still(Act::Idle, 0.6, -0.85, 1.6);
+    for id in ["marmalade", "shiba", "hamster", "midnight", "duck"] {
+        let c = by_id(id);
+        let skin = gpu.load(c).unwrap();
+        let baseline = gpu.still(c, &skin, &idle, 1.0).unwrap();
+        let untouched = render_coat(c, &[], &idle, 1.0);
+        assert!(baseline == untouched, "{id} 未改毛色必须与原画面逐像素一致");
+
+        let mut puppet = cat_core::Puppet::new(c);
+        puppet.set_coat([("fur", [0.2, 0.4, 0.9]), ("bill", [0.9, 0.2, 0.3])]);
+        puppet.set_coat(std::iter::empty());
+        puppet.snap(&idle);
+        let restored = gpu.image(&puppet.draw(&idle), &skin, 1.0).unwrap();
+        assert!(baseline == restored, "{id} 恢复默认后必须与原画面逐像素一致");
+    }
+
+    // 2. 极端纯黑与纯白毛色下，面部区域像素与纯底毛色之间有足够多的高对比度五官像素（睁眼/闭眼/开心/晕倒/张嘴）
+    let hex_rgb = |h: u32| [((h >> 16) & 255) as f32 / 255., ((h >> 8) & 255) as f32 / 255., (h & 255) as f32 / 255.];
+    for (id, coat_hex) in [
+        ("marmalade", 0x050505u32),
+        ("marmalade", 0xffffffu32),
+        ("shiba", 0x050505u32),
+        ("shiba", 0xffffffu32),
+        ("hamster", 0x050505u32),
+        ("hamster", 0xffffffu32),
+        ("duck", 0x050505u32),
+        ("duck", 0xffffffu32),
+    ] {
+        let c = by_id(id);
+        let bg = hex_rgb(coat_hex);
+        let overrides = [("fur", bg), ("fur2", bg), ("inner", bg)];
+        for (act_name, act, t) in [
+            ("open", Act::Idle, 0.6),
+            ("closed", if id == "duck" { Act::Stretch } else { Act::Sleep }, if id == "duck" { 0.65 } else { 1.4 }),
+            ("happy", Act::Purr, 0.5),
+            ("dizzy", Act::Fall, 1.2),
+            ("meow", Act::Meow, 0.45),
+        ] {
+            let st = State::still(act, t, -PI / 2.0, 1.6);
+            let img = render_coat(c, &overrides, &st, 1.0);
+            let fur_px = [
+                (bg[0] * 255.).round() as i32,
+                (bg[1] * 255.).round() as i32,
+                (bg[2] * 255.).round() as i32,
+            ];
+            let mut puppet = cat_core::Puppet::new(c);
+            puppet.set_coat(overrides.iter().copied());
+            puppet.snap(&st);
+            let Drawing::Rig(rig) = puppet.draw(&st) else { panic!() };
+            let cx = rig.head.x.round() as i32;
+            let cy = (220.0 - rig.head.y).round() as i32;
+            let r = (rig.uniforms.head_c[3] * 0.78).round() as i32;
+            let mut contrast_px = 0usize;
+            for y in (cy - r).max(0)..(cy + r).min(img.height() as i32) {
+                for x in (cx - r).max(0)..(cx + r).min(img.width() as i32) {
+                    if (x - cx).pow(2) + (y - cy).pow(2) > r * r {
+                        continue;
+                    }
+                    let p = img.get_pixel(x as u32, y as u32);
+                    if p[3] < 240 {
+                        continue;
+                    }
+                    let diff = (p[0] as i32 - fur_px[0]).abs()
+                        + (p[1] as i32 - fur_px[1]).abs()
+                        + (p[2] as i32 - fur_px[2]).abs();
+                    if diff > 140 {
+                        contrast_px += 1;
+                    }
+                }
+            }
+            assert!(
+                contrast_px >= 25,
+                "{id} 毛色 #{coat_hex:06X} {act_name} 面部高对比像素过少：{contrast_px}"
+            );
+        }
+    }
+
+    // 3. 可选导出高清真实对比图（猫、狗、仓鼠改前改后 + 极深/极浅毛色面部对比度）
+    if let Some(dir) = std::env::var_os("COAT_PREVIEW") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bg_tile = |w: u32, h: u32| RgbaImage::from_pixel(w, h, image::Rgba([250, 245, 238, 255]));
+        let scale = 2.0f32;
+        let cell_w = (240. * scale) as u32;
+        let cell_h = (220. * scale) as u32;
+
+        // 改前改后对比：猫（橘猫->蓝灰美短）、狗（柴犬->黑柴、柯基->奶油柯基）、仓鼠（仓鼠->银狐奶茶）
+        let pairs: [(&str, &str, Vec<(&str, u32)>); 4] = [
+            ("cat-marmalade", "marmalade", vec![("fur", 0x8F99A6), ("fur2", 0x3F444F), ("inner", 0xF2B3B8)]),
+            ("dog-shiba", "shiba", vec![("fur", 0x262930), ("fur2", 0xF2DFC4), ("inner", 0xD9A396)]),
+            ("dog-corgi", "corgi", vec![("fur", 0xD9B48C), ("fur2", 0xFBF8F2), ("inner", 0xF6B8BE)]),
+            ("hamster", "hamster", vec![("fur", 0xC8B8A8), ("fur2", 0xFBF8F2), ("socks", 0xF6B8BE), ("inner", 0xED808C)]),
+        ];
+        let mut overview = bg_tile(cell_w * 2, cell_h * pairs.len() as u32);
+        let front_pose = State::still(Act::Idle, 0.6, -0.95, 1.6);
+        for (row, (tag, id, overrides_hex)) in pairs.iter().enumerate() {
+            let c = by_id(id);
+            let before = render_coat(c, &[], &front_pose, scale);
+            let overrides: Vec<(&str, [f32; 3])> = overrides_hex.iter().map(|&(k, h)| (k, hex_rgb(h))).collect();
+            let after = render_coat(c, &overrides, &front_pose, scale);
+
+            let mut pair_img = bg_tile(cell_w * 2, cell_h);
+            image::imageops::overlay(&mut pair_img, &before, 0, 0);
+            image::imageops::overlay(&mut pair_img, &after, cell_w as i64, 0);
+            pair_img.save(dir.join(format!("compare-{tag}.png"))).unwrap();
+
+            image::imageops::overlay(&mut overview, &before, 0, (row as u32 * cell_h) as i64);
+            image::imageops::overlay(&mut overview, &after, cell_w as i64, (row as u32 * cell_h) as i64);
+        }
+        overview.save(dir.join("compare-all.png")).unwrap();
+
+        // 极黑与极白毛色下：睁眼、闭眼、开心、张嘴 4x4 检查图（猫/狗/仓鼠）
+        let cases: [(&str, u32); 4] = [
+            ("shiba", 0x08080A),
+            ("shiba", 0xFFFFFF),
+            ("hamster", 0x08080A),
+            ("marmalade", 0xFFFFFF),
+        ];
+        let poses = [
+            State::still(Act::Idle, 0.6, -PI / 2.0, 1.6),
+            State::still(Act::Sleep, 1.4, -PI / 2.0, 1.6),
+            State::still(Act::Purr, 0.5, -PI / 2.0, 1.6),
+            State::still(Act::Meow, 0.45, -PI / 2.0, 1.6),
+        ];
+        let mut contrast_sheet = bg_tile(cell_w * 4, cell_h * cases.len() as u32);
+        for (row, &(id, col_hex)) in cases.iter().enumerate() {
+            let c = by_id(id);
+            let col = hex_rgb(col_hex);
+            let ov = [("fur", col), ("fur2", col)];
+            for (col_i, st) in poses.iter().enumerate() {
+                let tile = render_coat(c, &ov, st, scale);
+                image::imageops::overlay(
+                    &mut contrast_sheet,
+                    &tile,
+                    (col_i as u32 * cell_w) as i64,
+                    (row as u32 * cell_h) as i64,
+                );
+            }
+        }
+        contrast_sheet.save(dir.join("extreme-contrast.png")).unwrap();
+    }
+}

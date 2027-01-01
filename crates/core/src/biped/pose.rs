@@ -160,10 +160,43 @@ fn spring(a: &mut BipedPose, v: &mut BipedPose, goal: &BipedPose, rate: f32, dt:
     }
 }
 
+/// 两足角色自带的原始毛色，恢复默认或增量覆盖时以它为基准。
+#[derive(Clone, Debug)]
+struct BaseCoat {
+    fur: Rgb,
+    fur2: Rgb,
+    socks: Option<Rgb>,
+    bill: Option<(Rgb, Option<Rgb>)>,
+    muzzle: Option<Rgb>,
+    inner: Option<Rgb>,
+    nose: Option<Rgb>,
+}
+
+impl BaseCoat {
+    fn from_spec(spec: &BipedSpec) -> Self {
+        Self {
+            fur: spec.coat.fur,
+            fur2: spec.coat.fur2,
+            socks: spec.coat.socks,
+            bill: spec.bill.as_ref().map(|b| (b.color, b.lower_color)),
+            muzzle: spec.muzzle.as_ref().and_then(|m| m.color),
+            inner: spec.ears.as_ref().and_then(|e| e.inner),
+            nose: spec.nose.as_ref().map(|n| n.color),
+        }
+    }
+}
+
+fn rgb_close(a: Rgb, b: Rgb) -> bool {
+    (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4 && (a[2] - b[2]).abs() < 1e-4
+}
+
 /// 两足角色身体：把动作状态变成平滑过渡的两足姿势与骨骼帧。
 #[derive(Clone, Debug)]
 pub struct Biped {
     pub spec: BipedSpec,
+    base_coat: BaseCoat,
+    coat_customized: bool,
+    nose_customized: bool,
     base_outline: (f32, Rgb),
     pub pose: BipedPose,
     motion: BipedPose,
@@ -174,9 +207,13 @@ pub struct Biped {
 
 impl Biped {
     pub fn new(spec: BipedSpec) -> Self {
+        let base_coat = BaseCoat::from_spec(&spec);
         let base_outline = (spec.outline_width, spec.outline);
         Biped {
             spec,
+            base_coat,
+            coat_customized: false,
+            nose_customized: false,
             base_outline,
             pose: REST,
             motion: BipedPose::default(),
@@ -188,6 +225,87 @@ impl Biped {
     pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
         self.worn = Dressed::new(on);
         self.footwear = on.iter().find(|(g, _)| g.slot == crate::Slot::Feet).map(|(g, _)| g.id.clone());
+    }
+    /// 就地更新两足角色毛色覆盖，不重建身体、不重置姿势和弹簧状态；恢复默认后逐像素还原。
+    pub(crate) fn set_coat<'a>(&mut self, overrides: impl IntoIterator<Item = (&'a str, Rgb)>) {
+        self.spec.coat.fur = self.base_coat.fur;
+        self.spec.coat.fur2 = self.base_coat.fur2;
+        self.spec.coat.socks = self.base_coat.socks;
+        if let (Some(b), Some((base_c, base_l))) = (&mut self.spec.bill, self.base_coat.bill) {
+            b.color = base_c;
+            b.lower_color = base_l;
+        }
+        if let Some(m) = &mut self.spec.muzzle {
+            m.color = self.base_coat.muzzle;
+        }
+        if let Some(e) = &mut self.spec.ears {
+            e.inner = self.base_coat.inner;
+        }
+        if let (Some(n), Some(base)) = (&mut self.spec.nose, self.base_coat.nose) {
+            n.color = base;
+        }
+        self.coat_customized = false;
+        self.nose_customized = false;
+
+        for (key, color) in overrides {
+            match key {
+                "fur" => {
+                    if !rgb_close(color, self.base_coat.fur) {
+                        self.spec.coat.fur = color;
+                        self.coat_customized = true;
+                    }
+                }
+                "fur2" if self.spec.coat.pattern != crate::quadruped::Pattern::Solid => {
+                    if !rgb_close(color, self.base_coat.fur2) {
+                        self.spec.coat.fur2 = color;
+                        self.coat_customized = true;
+                    }
+                }
+                "bill" => {
+                    if let (Some(b), Some((base_c, base_l))) = (&mut self.spec.bill, self.base_coat.bill) {
+                        if !rgb_close(color, base_c) {
+                            b.color = color;
+                            b.lower_color = base_l.map(|_| color.map(|c| c * 0.88));
+                            self.coat_customized = true;
+                        }
+                    }
+                }
+                "socks" => {
+                    if let Some(base) = self.base_coat.socks {
+                        if !rgb_close(color, base) {
+                            self.spec.coat.socks = Some(color);
+                            self.coat_customized = true;
+                        }
+                    }
+                }
+                "muzzle" => {
+                    if let (Some(m), Some(base)) = (&mut self.spec.muzzle, self.base_coat.muzzle) {
+                        if !rgb_close(color, base) {
+                            m.color = Some(color);
+                            self.coat_customized = true;
+                        }
+                    }
+                }
+                "inner" => {
+                    if let (Some(e), Some(base)) = (&mut self.spec.ears, self.base_coat.inner) {
+                        if !rgb_close(color, base) {
+                            e.inner = Some(color);
+                            self.coat_customized = true;
+                        }
+                    }
+                }
+                "nose" => {
+                    if let (Some(n), Some(base)) = (&mut self.spec.nose, self.base_coat.nose) {
+                        if !rgb_close(color, base) {
+                            n.color = color;
+                            self.coat_customized = true;
+                            self.nose_customized = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     pub(crate) fn set_outline(&mut self, width_scale: f32, color: Option<Rgb>) {
         self.spec.outline_width = self.base_outline.0 * width_scale.clamp(0.0, 2.0);
@@ -203,7 +321,14 @@ impl Biped {
         self.starts = s.starts;
     }
     pub(crate) fn draw(&self, s: &State) -> RigFrame {
-        rig::build(&self.pose, &self.spec, &self.worn, s, eyes(s))
+        rig::build(
+            &self.pose,
+            &self.spec,
+            &self.worn,
+            s,
+            eyes(s),
+            rig::CoatFlags { customized: self.coat_customized, nose_customized: self.nose_customized },
+        )
     }
 
     fn kick(&mut self, from: Act, to: Act) {

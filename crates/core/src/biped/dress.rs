@@ -138,13 +138,13 @@ impl Rig<'_> {
                 let eye_u = 0.6 + EYE_SPHERE_R * (f_unit * ec_s + u_unit * ec_c);
                 let cheek = 4.6 * spec.head_width;
 
-                let scale_factor = 0.78;
+                let scale_factor = 0.84;
                 let f_wrap = 0.015;
                 let l_eye_json = eye_l / scale_factor;
                 let f_eye_front = 13.8;
                 let origin = pose.head
                     + self.f * ((f_eye_front - (18.0 - f_wrap * l_eye_json * l_eye_json) * scale_factor) * self.hs)
-                    + self.u * ((eye_u + 0.10 - 0.6 * scale_factor) * self.hs);
+                    + self.u * ((eye_u - 0.35 - 0.6 * scale_factor) * self.hs);
                 let lens_l_shift = l_eye_json - 8.2;
                 let temple_l_back = (cheek + 14.1) / scale_factor;
                 vec![Mount {
@@ -152,8 +152,8 @@ impl Rig<'_> {
                     center: origin,
                     axes: [self.f, self.l, self.u],
                     scale: self.hs * scale_factor,
-                    thick: spec.head * 1.02,
-                    ring: self.hs * 0.70,
+                    thick: spec.head * 1.08,
+                    ring: self.hs * 0.77,
                     from_left: true,
                     lens_l_shift,
                     temple_l_back,
@@ -285,7 +285,7 @@ impl Rig<'_> {
         let dir = rel * (1.0 / len);
         let hide = if side.abs() < 0.1 {
             let face_facing = self.view_dir(self.f, m.apply_waddle).z;
-            smooth((0.18 - face_facing) / 0.18)
+            smooth((0.36 - face_facing) / 0.14)
         } else {
             let eye_dir = (self.f * 0.81 + self.l * (side * 0.58)).unit();
             let eye_facing = self.view_dir(eye_dir, m.apply_waddle).z;

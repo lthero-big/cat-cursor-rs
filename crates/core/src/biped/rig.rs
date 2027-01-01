@@ -5,8 +5,8 @@ use crate::{
     Act, Slot, State, ORIGIN,
 };
 
-/// 两足裸体最大图元数：躯干 1 + 脖子 1 + 头 2 + 扁嘴 2 + 口鼻 1 + 耳朵 4 + 双臂/翅 4 + 双腿脚 8 + 尾巴 2 = 25。
-const BARE_PRIMS: usize = 25;
+/// 两足裸体最大图元数：躯干 1 + 脖子 1 + 头 2 + 扁嘴 3 + 口鼻 1 + 耳朵 4 + 双臂/翅 4 + 双腿脚 8 + 尾巴 2 = 26。
+const BARE_PRIMS: usize = 26;
 // 穿满全部 7 个部位（含两只脚鞋子）也不会超过着色器上限 MAX_PRIMS = 128。
 const _: () = {
     let (mut most, mut i) = (BARE_PRIMS, 0);
@@ -38,7 +38,7 @@ pub(super) enum Part {
 
 const WHITE: Rgb = [0.985, 0.98, 0.96];
 /// 眼睛投影球面的固定俯视补偿角：抵消镜头 25° 俯视带来的正面眼倾斜，保持单位正交基不变形。
-pub(super) const EYE_PITCH_COMP: f32 = 0.31;
+pub(super) const EYE_PITCH_COMP: f32 = 0.35;
 /// 眼睛投影球面半径（与已确认的柯尔鸭脸部比例一致，配合单位正交基保持宽眼距竖直豆豆眼不变形、无拖影）。
 pub(super) const EYE_SPHERE_R: f32 = 18.0;
 
@@ -313,7 +313,110 @@ impl Rig<'_> {
     }
 }
 
-pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &State, eyes: Eyes) -> RigFrame {
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct CoatFlags {
+    pub customized: bool,
+    pub nose_customized: bool,
+}
+
+fn color_dist(a: Rgb, b: Rgb) -> f32 {
+    (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
+}
+
+fn luma(c: Rgb) -> f32 {
+    c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11
+}
+
+fn mix_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+fn pick_contrast(bgs: [Rgb; 2]) -> Rgb {
+    const CANDIDATES: [Rgb; 3] = [[0.12, 0.09, 0.08], [0.90, 0.86, 0.80], [0.68, 0.50, 0.34]];
+    let mut best = CANDIDATES[0];
+    let mut best_d = -1.0f32;
+    for c in CANDIDATES {
+        let d = color_dist(c, bgs[0]).min(color_dist(c, bgs[1]));
+        if d > best_d {
+            best_d = d;
+            best = c;
+        }
+    }
+    best
+}
+
+/// 仅在用户自定义毛色时保障纯黑/纯白等极端羽毛颜色下眼睛、闭眼线与晕倒眼仍清晰可辨；未改毛色时逐比特不变。
+fn face_colors(
+    spec: &BipedSpec,
+    eyes: Eyes,
+    eye_open: f32,
+    coat_flags: CoatFlags,
+) -> (Rgb, Rgb, f32, Option<Rgb>) {
+    let mut eye_col = spec.eyes.color;
+    let mut pupil_col = spec.eyes.pupil;
+    let mut pupil_size = spec.eyes.pupil_size;
+    let mut nose_col = spec.nose.as_ref().map(|n| n.color);
+    if !coat_flags.customized {
+        return (eye_col, pupil_col, pupil_size, nose_col);
+    }
+    let coat = &spec.coat;
+    let eye_bgs = [coat.fur, coat.fur];
+    let min_dist = |c: Rgb| color_dist(c, eye_bgs[0]).min(color_dist(c, eye_bgs[1]));
+
+    let closed_or_happy =
+        matches!(eyes, Eyes::Closed | Eyes::Happy) || (eyes == Eyes::Open && eye_open < 0.25);
+    if closed_or_happy {
+        let mut wgsl_c = spec.eyes.pupil;
+        if color_dist(spec.eyes.color, coat.fur) > 0.5 && spec.eyes.pupil_size < 0.8 {
+            wgsl_c = spec.eyes.color;
+        }
+        if color_dist(wgsl_c, coat.fur) < 0.3 {
+            wgsl_c = spec.eyes.color;
+        }
+        if min_dist(wgsl_c) < 0.55 {
+            let chosen = if min_dist(spec.eyes.pupil) >= 0.65 {
+                spec.eyes.pupil
+            } else if min_dist(spec.eyes.color) >= 0.65 {
+                spec.eyes.color
+            } else {
+                pick_contrast(eye_bgs)
+            };
+            eye_col = chosen;
+            pupil_col = chosen;
+        }
+    } else if eyes == Eyes::Dizzy {
+        if min_dist(eye_col) < 0.55 {
+            eye_col = if min_dist(spec.eyes.pupil) >= 0.65 { spec.eyes.pupil } else { pick_contrast(eye_bgs) };
+        }
+    } else {
+        let hidden = eye_bgs
+            .iter()
+            .any(|&bg| color_dist(eye_col, bg) < 0.48 && color_dist(pupil_col, bg) < 0.48);
+        if hidden {
+            eye_col = pick_contrast(eye_bgs);
+            pupil_size = pupil_size.min(0.74);
+        } else if pupil_size < 0.65 && min_dist(eye_col) < 0.35 {
+            eye_col = mix_rgb(eye_col, pick_contrast(eye_bgs), 0.35);
+        }
+    }
+    if !coat_flags.nose_customized {
+        if let Some(nc) = nose_col {
+            if color_dist(nc, coat.fur) < 0.38 {
+                nose_col = Some(if luma(coat.fur) < 0.35 { [0.42, 0.38, 0.36] } else { [0.16, 0.13, 0.12] });
+            }
+        }
+    }
+    (eye_col, pupil_col, pupil_size, nose_col)
+}
+
+pub(super) fn build(
+    pose: &BipedPose,
+    spec: &BipedSpec,
+    worn: &Dressed,
+    state: &State,
+    eyes: Eyes,
+    coat_flags: CoatFlags,
+) -> RigFrame {
     let time = state.time;
     let ((syaw, cyaw), (sp, cp), (sr, cr)) =
         (sin_cos(pose.head_yaw), sin_cos(pose.head_pitch), sin_cos(pose.head_roll));
@@ -383,27 +486,39 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
     );
     r.add((r.on_head(-1.5, 0.0, 1.5), 16.5 * hs), (r.on_head(1.0, 0.0, -1.5), 16.0 * hs), Part::Head, 5.5, crown);
 
-    // 6. 扁嘴：单一平滑横向胶囊（blend=0 零锯齿零碎点，较窄且清晰前伸匹配确认图比例）；下嘴闭嘴时完全收进上嘴内部
+    // 6. 扁嘴：同色双重叠平滑胶囊（blend=0 零锯齿零碎点）：上基略宽稳扎脸面、前尖更窄前伸，正面呈扁梯形、侧面清晰前探；下嘴闭嘴时完全收进内部
     if let Some(bill) = &spec.bill {
         let be = Extra { up: r.u, color: bill.color, ..UP };
-        let f_bill = bill.length - bill.thickness * 0.52;
-        let u_bill = -bill.drop;
-        let r_bill = bill.thickness * hs;
+        let f_base = bill.length - 4.6;
+        let f_tip = bill.length - 0.6;
+        let w_base = bill.width;
+        let w_tip = bill.width * 0.56;
+        let u_base = -bill.drop;
+        let u_tip = -bill.drop - 1.1;
+        let r_base = bill.thickness * hs;
+        let r_tip = bill.thickness * 0.92 * hs;
         r.add(
-            (r.on_head(f_bill, bill.width, u_bill), r_bill),
-            (r.on_head(f_bill, -bill.width, u_bill), r_bill),
+            (r.on_head(f_base, w_base, u_base), r_base),
+            (r.on_head(f_base, -w_base, u_base), r_base),
+            Part::Trim,
+            0.0,
+            be,
+        );
+        r.add(
+            (r.on_head(f_tip, w_tip, u_tip), r_tip),
+            (r.on_head(f_tip, -w_tip, u_tip), r_tip),
             Part::Trim,
             0.0,
             be,
         );
 
-        // 下嘴：闭嘴时严格缩进上嘴胶囊内部（零露像素、零 Z-fighting），张嘴叫声/进食时平滑探出
+        // 下嘴：闭嘴时严格缩进上嘴内部（零露像素、零 Z-fighting），张嘴叫声/进食时平滑探出
         let open = pose.mouth.clamp(0.0, 1.0);
         let lower_col = bill.lower_color.unwrap_or(bill.color);
         let le = Extra { up: r.u, color: lower_col, ..UP };
-        let l_f = f_bill - 1.8 + 1.0 * open;
-        let l_w = bill.width * (0.35 + 0.45 * open);
-        let l_u = u_bill - 4.4 * open;
+        let l_f = f_tip - 2.2 + 0.9 * open;
+        let l_w = w_tip * (0.45 + 0.45 * open);
+        let l_u = u_tip - 4.2 * open;
         let l_r = bill.thickness * (0.36 + 0.36 * open) * hs;
         r.add((r.on_head(l_f, l_w, l_u), l_r), (r.on_head(l_f, -l_w, l_u), l_r), Part::Cloth, 0.0, le);
     }
@@ -429,6 +544,7 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
     let lum = coat.fur[0] * 0.3 + coat.fur[1] * 0.59 + coat.fur[2] * 0.11;
     let line = coat.fur.map(|x| if lum < 0.25 { x + (1.0 - x) * 0.26 } else { x * 0.72 });
     let nose = spec.nose.as_ref();
+    let (eye_col, pupil_col, pupil_size, nose_col) = face_colors(spec, eyes, pose.eye_open, coat_flags);
     let spinner = if state.act == Act::Loading { frac(time * 1.1) } else { -1.0 };
 
     let eye_sep = spec.eye_sep.clamp(0.35, 0.65);
@@ -447,16 +563,16 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
         head_u: eye_u_v.with(0.0),
         fur: rgb(coat.fur, 1.0),
         fur2: rgb(coat.fur2, 1.0),
-        eye: rgb(spec.eyes.color, 1.0),
-        pupil: rgb(spec.eyes.pupil, 1.0),
+        eye: rgb(eye_col, 1.0),
+        pupil: rgb(pupil_col, 1.0),
         outline: rgb(spec.outline, 1.0),
         line: rgb(line, 1.0),
         inner: maybe(spec.ears.as_ref().and_then(|e| e.inner)),
         socks: maybe(coat.socks),
         muzzle: maybe(spec.muzzle.as_ref().and_then(|m| m.color)),
-        nose: nose.map_or([0.0; 4], |n| rgb(n.color, n.reach)),
+        nose: nose.map_or([0.0; 4], |n| rgb(nose_col.unwrap_or(n.color), n.reach)),
         p1: [coat.pattern as u8 as f32, 3.4 * spec.outline_width, eyes as u8 as f32, pose.eye_open],
-        p2: [mouth_2d, spinner, spec.eyes.pupil_size, spec.eyes.size],
+        p2: [mouth_2d, spinner, pupil_size, spec.eyes.size],
         p3: [
             0.17,
             flag(spec.ears.as_ref().is_some_and(|e| e.shape == EarShape::Round)),

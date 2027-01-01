@@ -70,7 +70,100 @@ pub fn numeric_fields(c: &Character, s: &Settings, status: &crate::update::Statu
         .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, status))
         .collect()
 }
-const CHAR_TOP: i32 = 180;
+pub const CHAR_TOP: i32 = 286;
+/// 常用毛色快捷色板（毛发、花纹、脚爪、口鼻）。
+const COAT_COLORS: [u32; 10] =
+    [0xfbf8f2, 0xf2e2c6, 0xedb861, 0xe2742b, 0xa86438, 0x5c3c2e, 0x8f99a6, 0x3f444f, 0x16171c, 0xf4b6c2];
+/// 耳内与鼻子常用色板。
+const DETAIL_COLORS: [u32; 10] =
+    [0xf6b8be, 0xed808c, 0xd96b78, 0xf2ccb8, 0xd9b48c, 0x9c5a3c, 0x5c3d2e, 0x3a3840, 0x161418, 0xfbf8f2];
+
+fn coat_panel(p: &mut Canvas, c: &Character, s: &Settings, coat_slot: usize) {
+    p.panel(344, 174, 592, 104, false);
+    p.text(360, 200, "毛色", 15, INK, true);
+    let slots = c.color_slots();
+    if slots.is_empty() {
+        p.rect(404, 187, 56, 26, 13, TILE);
+        p.text(-432, 200, "不支持", 12, MUTED, true);
+        p.rect(360, 222, 560, 1, 0, 0xf2ebe4);
+        p.text_fit(
+            360,
+            250,
+            560,
+            "当前是用户导入的图片角色，画面直接来自原 PNG 图片，没有可单独染色的毛发部位。",
+            13,
+            MUTED,
+            false,
+        );
+        return;
+    }
+
+    let active_k = coat_slot.min(slots.len() - 1);
+    let active_slot = slots[active_k];
+    let slot_color = |slot: &cat_core::ColorSlot| {
+        s.coat_hex(&c.id, slot.key).unwrap_or_else(|| wardrobe::hex(slot.default))
+    };
+    let active_color = slot_color(&active_slot);
+    let has_custom = s.has_coat_override(&c.id);
+
+    let mut sx = 404;
+    let sy = 186;
+    let sh = 28;
+    for (k, slot) in slots.iter().enumerate() {
+        let on = k == active_k;
+        let col = slot_color(slot);
+        let label_w = p.measure(slot.label, 13, on).ceil() as i32;
+        let pw = (24 + label_w + 11).min((834 - sx).max(0));
+        if pw < 36 {
+            break;
+        }
+        if on {
+            p.rect(sx, sy, pw, sh, 14, RED);
+            p.rect(sx + 1, sy + 1, pw - 2, sh - 2, 13, PALE);
+        } else {
+            p.rect(sx, sy, pw, sh, 14, EDGE);
+            p.rect(sx + 1, sy + 1, pw - 2, sh - 2, 13, PAPER);
+        }
+        p.dot(sx + 13, sy + 14, 6, EDGE);
+        p.dot(sx + 13, sy + 14, 5, col);
+        p.text_fit(sx + 24, sy + 14, (pw - 32).max(16), slot.label, 13, if on { RED } else { INK }, on);
+        p.hit(sx, sy, pw, sh, CoatTab(k));
+        sx += pw + 6;
+    }
+
+    let (rx, ry, rw, rh) = (842, 186, 78, 28);
+    if has_custom {
+        p.rect(rx, ry, rw, rh, 9, EDGE);
+        p.rect(rx + 1, ry + 1, rw - 2, rh - 2, 8, WHITE);
+        p.text(-rx - rw / 2, ry + rh / 2, "恢复默认", 13, INK, true);
+        p.hit(rx, ry, rw, rh, CoatReset);
+    } else {
+        p.rect(rx, ry, rw, rh, 9, 0xf2ebe4);
+        p.rect(rx + 1, ry + 1, rw - 2, rh - 2, 8, PAPER);
+        p.text(-rx - rw / 2, ry + rh / 2, "恢复默认", 13, 0xb6aca5, false);
+    }
+
+    p.rect(360, 222, 560, 1, 0, 0xf2ebe4);
+
+    let palette = if matches!(active_slot.key, "inner" | "nose") { &DETAIL_COLORS } else { &COAT_COLORS };
+    let cy = 250;
+    for (idx, &color) in palette.iter().enumerate() {
+        let x = 374 + 38 * idx as i32;
+        wardrobe::swatch(p, x, cy, color, color == active_color);
+        p.hit(x - 18, cy - 18, 36, 36, CoatColor(active_k, color));
+    }
+    let custom = !palette.contains(&active_color);
+    wardrobe::swatch(p, 758, cy, if custom { active_color } else { WHITE }, custom);
+    let light = [16, 8, 0].iter().map(|sh| (active_color >> sh) & 255).sum::<u32>() > 420;
+    p.text(-758, cy, "+", 15, if custom && !light { WHITE } else { MUTED }, true);
+    p.hit(740, cy - 18, 36, 36, CoatPalette(active_k));
+
+    p.rect(790, 235, 130, 30, 9, EDGE);
+    p.rect(791, 236, 128, 28, 8, PAPER);
+    p.text(802, cy, &format!("#{active_color:06X}"), 13, INK, true);
+    p.text(882, cy, "输入", 12, RED, true);
+    p.hit(790, 235, 130, 30, CoatPalette(active_k));
+}
 /// 根据当前角色列表列出有效分类（没有角色的分类不显示）。
 pub fn visible_categories(all: &[Character]) -> Vec<Option<cat_core::Category>> {
     let mut cats = vec![None];
@@ -105,11 +198,11 @@ impl Studio {
             .collect();
         if self.page == PAGE_CHARACTERS {
             let rows = filtered_chars.len().div_ceil(5) as i32;
-            let max = (188 + rows * 141 - 13 + 16 - 640).max(0);
+            let max = (292 + rows * 141 - 13 + 16 - 640).max(0);
             self.scroll = self.scroll.clamp(0, max);
             for (pos, &(j, ch)) in filtered_chars.iter().enumerate() {
                 let x = 344 + pos as i32 % 5 * 121;
-                let y = 188 + pos as i32 / 5 * 141 - self.scroll;
+                let y = 292 + pos as i32 / 5 * 141 - self.scroll;
                 if y + 128 <= CHAR_TOP || y >= 640 {
                     continue;
                 }
@@ -118,14 +211,15 @@ impl Studio {
                 if hit_h > 0 {
                     p.hit(x, y, 108, hit_h, Pick(j));
                 }
-                p.icon(ch, &ch.outfit, x + 54, y + 51, 85, 73);
+                let ch_coat = s.coat_colors(&ch.id);
+                p.icon(ch, &ch.outfit, &ch_coat, x + 54, y + 51, 85, 73);
                 p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
                 if i == j {
                     p.check(x + 93, y + 15)
                 }
             }
             p.cover(320, CHAR_TOP);
-            wardrobe::bar(p, 188, 616 - 188, self.scroll, max);
+            wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
         } else if self.page == PAGE_WARDROBE && dressable {
             // 滚动的内容先画，再用标题栏盖住
             let max = wardrobe::paint(p, c, s, o, self.slot, &mut self.scroll);
@@ -133,11 +227,13 @@ impl Studio {
             wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
         } else if self.page == PAGE_ACTIONS {
             let outline = (s.outline_width as f32, s.outline_rgb());
+            let coat = s.coat_colors(&c.id);
             let (max, stage, cards) = actions::paint(
                 p,
                 c,
                 s,
                 o,
+                &coat,
                 outline,
                 self.hovered_move,
                 self.move_play.map(MovePlay::kind),
@@ -221,21 +317,22 @@ impl Studio {
                 p.text(454, 115, &format!("{} 个角色", filtered_chars.len()), 14, MUTED, false);
                 let cats = visible_categories(&self.all);
                 let mut fx = 344;
-                let fy = 138;
+                let fy = 136;
                 for opt in cats {
                     let label = opt.map_or("全部", cat_core::Category::name);
                     let on = opt == char_filter;
                     let w = (p.measure(label, 14, true).ceil() as i32 + 28).max(52);
                     if on {
-                        p.rect(fx, fy, w, 32, 16, RED);
+                        p.rect(fx, fy, w, 30, 15, RED);
                     } else {
-                        p.rect(fx, fy, w, 32, 16, EDGE);
-                        p.rect(fx + 1, fy + 1, w - 2, 30, 15, WHITE);
+                        p.rect(fx, fy, w, 30, 15, EDGE);
+                        p.rect(fx + 1, fy + 1, w - 2, 28, 14, WHITE);
                     }
-                    p.text(-fx - w / 2, fy + 16, label, 14, if on { WHITE } else { INK }, on);
-                    p.hit(fx, fy, w, 32, CategoryFilter(opt));
+                    p.text(-fx - w / 2, fy + 15, label, 14, if on { WHITE } else { INK }, on);
+                    p.hit(fx, fy, w, 30, CategoryFilter(opt));
                     fx += w + 8;
                 }
+                coat_panel(p, c, s, self.coat_slot);
             }
             PAGE_WARDROBE if dressable => {
                 p.button(745, 93, 90, "脱下全部", Clear, false);
@@ -243,7 +340,7 @@ impl Studio {
             }
             PAGE_WARDROBE => {
                 p.panel(344, 150, 592, 300, false);
-                p.icon(c, o, 640, 265, 120, 112);
+                p.icon(c, o, &[], 640, 265, 120, 112);
                 p.text(-640, 356, &format!("{}是图片角色，没有可穿戴服饰的部位。", name(c)), 16, MUTED, false);
                 p.button(580, 388, 120, "选择角色", Page(PAGE_CHARACTERS), true);
             }

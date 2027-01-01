@@ -4,6 +4,7 @@ pub mod migrate;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
@@ -102,6 +103,9 @@ pub struct Settings {
     pub pet_dpi: f64,
     /// Versioned Outfit documents keyed by character id.
     pub outfits: Map<String, Value>,
+    /// 每个角色修改过的毛色（角色 ID -> { 部位键: 六位十六进制 }）；只保存改过的项。
+    #[serde(default, deserialize_with = "deserialize_coats", skip_serializing_if = "BTreeMap::is_empty")]
+    pub coats: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub presets: Vec<Value>,
     pub selected: String,
@@ -152,6 +156,7 @@ impl Default for Settings {
             pet_position: None,
             pet_dpi: 1.,
             outfits: Map::new(),
+            coats: BTreeMap::new(),
             presets: Vec::new(),
             selected: "midnight".into(),
             character_category: default_character_category(),
@@ -201,11 +206,57 @@ impl Settings {
     }
     pub fn outline_rgb(&self) -> Option<[f32; 3]> {
         let n = self.outline_hex()?;
-        Some([
+        Some(Self::hex_to_rgb(n))
+    }
+    pub fn hex_to_rgb(n: u32) -> [f32; 3] {
+        [
             ((n >> 16) & 255) as f32 / 255.,
             ((n >> 8) & 255) as f32 / 255.,
             (n & 255) as f32 / 255.,
-        ])
+        ]
+    }
+    pub fn coat_hex(&self, character_id: &str, slot: &str) -> Option<u32> {
+        self.coats
+            .get(character_id)?
+            .get(slot)
+            .and_then(|s| Self::parse_outline_hex(s))
+    }
+    pub fn coat_colors(&self, character_id: &str) -> Vec<(&str, [f32; 3])> {
+        let Some(map) = self.coats.get(character_id) else {
+            return Vec::new();
+        };
+        map.iter()
+            .filter_map(|(k, v)| Some((k.as_str(), Self::hex_to_rgb(Self::parse_outline_hex(v)?))))
+            .collect()
+    }
+    pub fn has_coat_override(&self, character_id: &str) -> bool {
+        self.coats.get(character_id).is_some_and(|m| !m.is_empty())
+    }
+    pub fn set_coat_color(&mut self, character_id: &str, slot: &str, color: Option<u32>) {
+        let id = character_id.trim();
+        let slot = slot.trim().to_ascii_lowercase();
+        if id.is_empty() || slot.is_empty() {
+            return;
+        }
+        match color {
+            Some(hex) => {
+                self.coats
+                    .entry(id.to_owned())
+                    .or_default()
+                    .insert(slot, format!("{:06X}", hex & 0x00ff_ffff));
+            }
+            None => {
+                if let Some(map) = self.coats.get_mut(id) {
+                    map.remove(&slot);
+                    if map.is_empty() {
+                        self.coats.remove(id);
+                    }
+                }
+            }
+        }
+    }
+    pub fn reset_coat(&mut self, character_id: &str) {
+        self.coats.remove(character_id);
     }
     pub fn track_seconds(&self) -> Option<u8> {
         self.track.index().map(|i| self.track_seconds[i].clamp(2, 30))
@@ -251,6 +302,7 @@ impl Settings {
         self.sound_volume = bounded(self.sound_volume, 0.05, 1., 0.5);
         self.outline_width = (bounded(self.outline_width, 0., 2., 1.) * 100.).round() / 100.;
         self.outline_color = self.outline_hex().map(|n| format!("{n:06X}"));
+        self.coats = normalize_coats(&self.coats);
         if self.selected == "frog" || self.selected.trim().is_empty() {
             self.selected = "midnight".into();
         }
@@ -270,6 +322,65 @@ fn deserialize_outline_color<'de, D: serde::Deserializer<'de>>(deserializer: D) 
         .as_str()
         .and_then(Settings::parse_outline_hex)
         .map(|n| format!("{n:06X}")))
+}
+
+fn normalize_coats(
+    raw: &BTreeMap<String, BTreeMap<String, String>>,
+) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for (id, slots) in raw {
+        let id = id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let mut clean = BTreeMap::new();
+        for (slot, hex) in slots {
+            let slot = slot.trim().to_ascii_lowercase();
+            if slot.is_empty() {
+                continue;
+            }
+            if let Some(n) = Settings::parse_outline_hex(hex) {
+                clean.insert(slot, format!("{n:06X}"));
+            }
+        }
+        if !clean.is_empty() {
+            out.insert(id.to_owned(), clean);
+        }
+    }
+    out
+}
+
+fn deserialize_coats<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let Some(root) = value.as_object() else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = BTreeMap::new();
+    for (id, entry) in root {
+        let id = id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let Some(slots) = entry.as_object() else {
+            continue;
+        };
+        let mut clean = BTreeMap::new();
+        for (slot, color) in slots {
+            let slot = slot.trim().to_ascii_lowercase();
+            if slot.is_empty() {
+                continue;
+            }
+            if let Some(n) = color.as_str().and_then(Settings::parse_outline_hex) {
+                clean.insert(slot, format!("{n:06X}"));
+            }
+        }
+        if !clean.is_empty() {
+            out.insert(id.to_owned(), clean);
+        }
+    }
+    Ok(out)
 }
 
 fn default_character_category() -> String {
@@ -367,7 +478,7 @@ fn load<T: Default + DeserializeOwned + Serialize>(dir: &Path, file: &str) -> io
 }
 
 enum Change {
-    Settings(Settings),
+    Settings(Box<Settings>),
     Characters(Vec<Character>),
     Flush(Sender<io::Result<()>>),
 }
@@ -459,7 +570,7 @@ impl Store {
     pub fn update(&mut self, edit: impl FnOnce(&mut Settings)) -> io::Result<()> {
         edit(&mut self.settings);
         self.settings.normalize();
-        self.send(Change::Settings(self.settings.clone()))
+        self.send(Change::Settings(Box::new(self.settings.clone())))
     }
     pub fn flush(&self) -> io::Result<()> {
         let (tx, rx) = mpsc::channel();
