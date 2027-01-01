@@ -217,6 +217,9 @@ impl Picture {
         self.put_alpha(overlay, to, 255)
     }
     pub(super) fn put_alpha(&self, overlay: &Overlay, to: POINT, alpha: u8) -> Result<()> {
+        self.put_alpha_hwnd(overlay.hwnd, to, alpha)
+    }
+    pub(super) fn put_alpha_hwnd(&self, hwnd: windows::Win32::Foundation::HWND, to: POINT, alpha: u8) -> Result<()> {
         let size = SIZE { cx: self.size.0 as i32, cy: self.size.1 as i32 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -227,7 +230,7 @@ impl Picture {
         let from = POINT::default();
         Ok(unsafe {
             UpdateLayeredWindow(
-                overlay.hwnd,
+                hwnd,
                 None,
                 Some(&to),
                 Some(&size),

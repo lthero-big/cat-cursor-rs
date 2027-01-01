@@ -7,6 +7,7 @@ mod window;
 mod ball;
 mod desktop;
 mod fault;
+mod pet_menu;
 mod studio;
 mod system;
 mod trail;
@@ -368,7 +369,7 @@ fn follow_mouse(
     desktop::restore(&mut scene, &mut store, at)?;
     let mut fish = desktop::Fish::default();
     let mut interactive = false;
-    let mut popup: Option<std::thread::JoinHandle<usize>> = None;
+    let mut popup: Option<ActiveMenu> = None;
     let mut from_pet = false;
     let mut suppress = false;
     let scale = scene.scale();
@@ -444,6 +445,12 @@ fn follow_mouse(
         let news = INBOX.take();
         if news.display_changed {
             largest = desktop::largest_scale();
+            if let Some(active) = &mut popup {
+                if active.is_pet() {
+                    active.close_immediate();
+                    popup = None;
+                }
+            }
         }
         if unconfirmed.is_some_and(|since| since.elapsed() > crate::update::HEALTHY_AFTER) {
             updates.confirm();
@@ -473,10 +480,23 @@ fn follow_mouse(
             tray.add()?;
         }
         let s = store.settings();
+        if news.clicks.iter().any(|&c| c > 0) {
+            if let Some(active) = &popup {
+                active.dismiss_if_outside(at);
+            }
+        }
         let pet_click = pet_click.filter(|pt| {
             s.enabled && !s.follow_cursor && !scene.cat.grabbed() && scene.cat.hit_test(scene.logical(pt.x, pt.y))
         });
         let pet = pet_click.is_some();
+        if pet || news.menu {
+            if let Some(active) = &mut popup {
+                if active.is_pet() {
+                    active.close_immediate();
+                    popup = None;
+                }
+            }
+        }
         if popup.is_none() && (news.menu || pet) {
             from_pet = pet;
             let menu = tray::Menu {
@@ -489,20 +509,25 @@ fn follow_mouse(
                 ready: matches!(updates.status(), Status::Ready(_)),
             };
             let anchor = pet_click.unwrap_or(at);
-            popup = std::thread::Builder::new()
-                .name("popup".into())
-                .spawn(move || {
-                    tray::popup(anchor, menu).unwrap_or_else(|e| {
-                        log(&format!("无法打开菜单：{e}"));
-                        0
-                    })
-                })
-                .inspect_err(|e| log(&format!("无法启动菜单：{e}")))
-                .ok();
+            if pet {
+                popup = pet_menu::Session::open(anchor, desktop::point(scene.feet()), scene.scale(), menu)
+                    .map(ActiveMenu::Pet)
+                    .inspect_err(|e| log(&format!("无法启动宠物菜单：{e}")))
+                    .ok();
+                if popup.is_none() {
+                    popup = spawn_native_popup(anchor, menu);
+                }
+            } else {
+                popup = spawn_native_popup(anchor, menu);
+            }
         }
         suppress |= popup.is_some();
-        let cmd = if popup.as_ref().is_some_and(|p| p.is_finished()) {
-            popup.take().unwrap().join().unwrap_or_default()
+        let cmd = if let Some(active) = &mut popup {
+            let (cmd, finished) = active.poll();
+            if finished {
+                popup = None;
+            }
+            cmd
         } else {
             0
         };
@@ -527,12 +552,18 @@ fn follow_mouse(
                 check = true;
                 continue;
             }
+            if let TryIdleMove(m) = action {
+                if store.settings().enabled {
+                    scene.cat.try_idle_move(m);
+                }
+                continue;
+            }
             dress |= matches!(action, Wear(..) | Color(..) | Load(_) | Clear | Random);
             store.update(|s| crate::studio::edit(s, &all, action, value, random))?;
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);
             }
-            if matches!(action, Step(crate::studio::Field::Speed, _)) {
+            if matches!(action, Step(crate::studio::Field::Speed, _) | SetNumber(crate::studio::Field::Speed)) {
                 options.follow = store.settings().follow_speed;
                 options.follow_dragging = store.settings().drag_speed();
             }
@@ -613,6 +644,14 @@ fn follow_mouse(
         if cmd != 0 || news.toggles != 0 {
             studio.sync(store.settings());
         }
+        if (!store.settings().enabled || store.settings().follow_cursor)
+            && popup.as_ref().is_some_and(ActiveMenu::is_pet)
+        {
+            if let Some(active) = &mut popup {
+                active.close_immediate();
+            }
+            popup = None;
+        }
         let now = Instant::now();
         // 等待和卡顿后不让动画跳一大步。
         let dt = (now - before).as_secs_f64().clamp(0.0005, 0.05);
@@ -640,7 +679,7 @@ fn follow_mouse(
         let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
         let s = store.settings();
         let show = s.show_dot;
-        if !follow || !s.hide_pointer {
+        if !follow || !s.hide_pointer || popup.is_some() {
             if dot.take().is_some() {
                 pointer::restore();
             }
@@ -805,6 +844,58 @@ fn follow_mouse(
             std::thread::sleep(Duration::from_millis(8));
         }
     }
+}
+
+/// 当前正在显示的菜单：托盘保持系统原生菜单，宠物右键使用自绘菜单。
+enum ActiveMenu {
+    Native(Option<std::thread::JoinHandle<usize>>),
+    Pet(pet_menu::Session),
+}
+
+impl ActiveMenu {
+    fn is_pet(&self) -> bool {
+        matches!(self, Self::Pet(_))
+    }
+
+    fn dismiss_if_outside(&self, at: POINT) {
+        if let Self::Pet(session) = self {
+            session.dismiss_if_outside(at);
+        }
+    }
+
+    fn close_immediate(&mut self) {
+        if let Self::Pet(session) = self {
+            session.close_immediate();
+        }
+    }
+
+    fn poll(&mut self) -> (usize, bool) {
+        match self {
+            Self::Native(handle) => {
+                if handle.as_ref().is_none_or(|h| h.is_finished()) {
+                    let cmd = handle.take().and_then(|h| h.join().ok()).unwrap_or_default();
+                    (cmd, true)
+                } else {
+                    (0, false)
+                }
+            }
+            Self::Pet(session) => (session.take_command().unwrap_or(0), session.is_finished()),
+        }
+    }
+}
+
+fn spawn_native_popup(anchor: POINT, menu: tray::Menu) -> Option<ActiveMenu> {
+    std::thread::Builder::new()
+        .name("popup".into())
+        .spawn(move || {
+            tray::popup(anchor, menu).unwrap_or_else(|e| {
+                log(&format!("无法打开菜单：{e}"));
+                0
+            })
+        })
+        .inspect_err(|e| log(&format!("无法启动菜单：{e}")))
+        .ok()
+        .map(|h| ActiveMenu::Native(Some(h)))
 }
 
 /// 播放内置操作时用的临时设置目录，结束后删除。

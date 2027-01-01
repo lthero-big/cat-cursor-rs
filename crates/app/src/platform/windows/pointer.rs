@@ -31,6 +31,11 @@ pub fn restore() {
     }
 }
 
+/// 当前是否处于替换系统指针状态（例如隐藏箭头或圆点）。
+pub fn is_replaced() -> bool {
+    REPLACED.load(Ordering::SeqCst)
+}
+
 /// 让系统重新加载用户自己的整套指针。
 pub fn reload() -> Result<()> {
     unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }

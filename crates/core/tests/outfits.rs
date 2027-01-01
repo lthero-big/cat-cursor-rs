@@ -142,6 +142,7 @@ fn test_picture() -> Character {
     Character {
         id: "sticker".into(),
         name: "Sticker".into(),
+        category: Category::Custom,
         word: "POP!".into(),
         accent: [230.0 / 255.0, 179.0 / 255.0, 51.0 / 255.0],
         anchor: Anchor { reach: 33.0, scale: 1.0 },
