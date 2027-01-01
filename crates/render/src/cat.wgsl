@@ -138,7 +138,7 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
         }
         case FEATHER: {
             if part == BODY || part == NECK || part == TAIL { m = ramp(-0.2, 0.45, -dorsal + 0.12) * 0.75; }
-            if part == FORELOW || part == HINDLOW || part == PAW { m = 0.45; }
+            if part == FORELOW || part == HINDLOW || part == PAW || (part == FORELEG && u.head_l.w > 0.0) { m = 0.45; }
             if part == MUZZLE { m = 0.30; }
         }
         default: {}

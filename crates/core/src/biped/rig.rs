@@ -265,8 +265,9 @@ impl Rig<'_> {
                     let r2 = (5.2 + 1.0 * pillow) * width;
                     let e0 = Extra { t0: 0.0, t1: 0.5, side: side_sign, ..UP };
                     let e1 = Extra { t0: 0.5, t1: 1.0, side: side_sign, ..UP };
-                    // 两段翅膀统一用 Forelow，整只翅膀羽色一致无楔形色块，同时保留柔和轮廓与明暗
-                    self.add((sh, r0), (mid, r1), Part::Forelow, 2.4, e0);
+                    // 上段翅根用 Foreleg、外段翅尖用 Forelow，与毛衣/条纹衫袖子分段严格对应（无断截）；
+                    // 两足羽色在着色器中对 Foreleg/Forelow 保持一致，裸身整翅无楔形色块且保留柔和轮廓
+                    self.add((sh, r0), (mid, r1), Part::Foreleg, 2.4, e0);
                     self.add((mid, r1), (tip, r2), Part::Forelow, 3.6, e1);
                 }
                 ArmStyle::Arm { length: _, thickness } => {
@@ -364,11 +365,11 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
     // 3. 尾巴
     r.tail(spec.tail, pelvis_r, wearing_cape);
 
-    // 4. 短而有收窄感的脖子（区分圆头与胖身体）
-    let neck_bot = pose.chest + v3(1.5, 0.0, 6.0);
+    // 4. 短而有收窄感的脖子（从胸腔顶部自然承接，避免正面穿毛衣时领口下方露出脖底米色块）
+    let neck_bot = pose.chest + v3(-1.2, 0.0, 11.0);
     let neck_top = pose.head + v3(-1.0, 0.0, -10.0);
     let neck_r = pose.neck_r * spec.chub.min(spec.head);
-    r.add((neck_bot, neck_r + 1.8), (neck_top, neck_r), Part::Neck, 3.6, back);
+    r.add((neck_bot, neck_r + 0.6), (neck_top, neck_r), Part::Neck, 3.6, back);
 
     // 5. 圆脸颊雪球头（恢复已确认比例，圆润饱满且眼嘴留白清晰）
     let crown = Extra { up: r.u, ..UP };

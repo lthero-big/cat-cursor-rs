@@ -75,45 +75,25 @@ impl Rig<'_> {
                     self.shape(&m, s, colors, *slot == Slot::Back, time);
                 }
             }
-            let mut wing_paint: Option<(f32, f32, f32, usize)> = None;
             for s in shapes {
                 let Shape::Paint { on, from, to, stripes, color } = *s else { continue };
                 // 两足角色的鞋只穿在两只脚上，绝不把雨靴的前腿染色涂到翅膀上！
                 if *slot == Slot::Feet && matches!(on, Limb::UpperArm | Limb::Forearm) {
                     continue;
                 }
-                // 两段翅膀统一使用 Part::Forelow（t0..t1 分别为 0..0.5 与 0.5..1.0），合并短袖/长袖染色范围
-                if matches!(on, Limb::UpperArm | Limb::Forearm) {
-                    let (a, b) = if matches!(on, Limb::UpperArm) {
-                        (from * 0.5, to * 0.5)
-                    } else {
-                        (0.5 + from * 0.5, 0.5 + to * 0.5)
-                    };
-                    wing_paint = Some(match wing_paint {
-                        Some((pa, pb, ps, pc)) => (pa.min(a), pb.max(b), ps.max(stripes), pc),
-                        None => (a, b, stripes, color),
-                    });
-                    continue;
-                }
+                // 上段翅根为 Foreleg、外段翅尖为 Forelow，毛衣与条纹衫袖子沿两段翅膀自然连续不断开
                 let (part, from, to) = match on {
                     Limb::Torso => {
                         let to = if from == 0.0 && to <= 0.65 { 0.72 } else { to };
                         (Part::Body, from, to)
                     }
                     Limb::Neck => (Part::Neck, from, to),
-                    Limb::UpperArm | Limb::Forearm => unreachable!(),
+                    Limb::UpperArm => (Part::Foreleg, from, to),
+                    Limb::Forearm => (Part::Forelow, from, to),
                     Limb::Thigh => (Part::Hindleg, from, to),
                     Limb::Shin => (Part::Hindlow, from, to),
                 };
                 let idx = part as usize + if *slot == Slot::Feet { 7 } else { 0 };
-                paint[idx] = Paint {
-                    color: rgb(colors[color], 1.0),
-                    stripe: rgb(colors[1], stripes),
-                    range: [from, to, 0.0, 0.0],
-                };
-            }
-            if let Some((from, to, stripes, color)) = wing_paint {
-                let idx = Part::Forelow as usize;
                 paint[idx] = Paint {
                     color: rgb(colors[color], 1.0),
                     stripe: rgb(colors[1], stripes),
@@ -288,8 +268,11 @@ impl Rig<'_> {
         }
     }
 
-    /// 背向镜头一侧的眼镜点平滑收入头球内，由头部深度自然遮挡（消除正侧面远侧镜片竖出与背面/背斜侧镜框冒头）。
-    fn tuck_backfacing(&self, p: V3, r: f32, m: &Mount) -> (V3, f32) {
+    /// 按左右镜片各自对应眼球的朝向平滑决定遮挡：
+    /// 只要该侧眼球仍可见（eye_facing >= -0.26，覆盖朝向 0..0.9 整个区间），该侧镜片与镜腿就保持完整可见；
+    /// 居中鼻梁（side == 0）随正脸转向正侧面时平滑收拢，避免一端收拢一端外露拉出斜角；
+    /// 一旦该侧眼球转入头后（正侧远侧眼 -0.525、背面双眼 -0.734），平滑收入头球内，正侧与背面零冒头。
+    fn tuck_backfacing(&self, p: V3, r: f32, m: &Mount, side: f32) -> (V3, f32) {
         if !m.occlude_back {
             return (p, r);
         }
@@ -300,15 +283,19 @@ impl Rig<'_> {
             return (p, r);
         }
         let dir = rel * (1.0 / len);
-        let facing = self.view_dir(dir, m.apply_waddle).z;
-        let face_facing = self.view_dir(self.f, m.apply_waddle).z;
-        // facing >= +0.28 且未转至背面时完全不动；转到侧缘/背面（face_facing < -0.18）时平滑收入头球内，无硬切跳变
-        let hide = smooth((0.28 - facing) / 0.26).max(smooth((-0.18 - face_facing) / 0.35));
+        let hide = if side.abs() < 0.1 {
+            let face_facing = self.view_dir(self.f, m.apply_waddle).z;
+            smooth((0.18 - face_facing) / 0.18)
+        } else {
+            let eye_dir = (self.f * 0.81 + self.l * (side * 0.58)).unit();
+            let eye_facing = self.view_dir(eye_dir, m.apply_waddle).z;
+            smooth((-0.20 - eye_facing) / 0.14)
+        };
         if hide <= 1e-4 {
             return (p, r);
         }
-        let tucked = V3::mix(p, head_c + dir * (len * 0.45), hide);
-        (tucked, r * (1.0 - 0.6 * hide))
+        let tucked = V3::mix(p, head_c + dir * (len * 0.35), hide);
+        (tucked, r * (1.0 - 0.65 * hide))
     }
 
     fn shape(&mut self, m: &Mount, s: &Shape, colors: &[Rgb; 2], trails: bool, time: f32) {
@@ -322,11 +309,12 @@ impl Rig<'_> {
                 for side in sides(mirror) {
                     let end = |[f, l, u]: [f32; 3], sway: f32, r: f32| {
                         let r = r * m.thick;
+                        let eye_side = if mirror { *side } else { 0.0 };
                         let mut p = m.at([f, l * side + sway * wave, u]);
                         if trails && !self.rolling {
                             p.z = p.z.max(r * 0.65 + 1.5);
                         }
-                        self.tuck_backfacing(p, r, m)
+                        self.tuck_backfacing(p, r, m, eye_side)
                     };
                     let (a, b) = (end(from, sway[0], radii[0]), end(to, sway[1], radii[1]));
                     self.add_with(a, b, part, blend, e, m.apply_waddle);
@@ -351,8 +339,8 @@ impl Rig<'_> {
                         m.center + m.offset([f_pt, l_center, u], m.scale) + m.offset(ring, m.ring)
                     };
                     for i in 0..segments {
-                        let a = self.tuck_backfacing(point(i), r, m);
-                        let b = self.tuck_backfacing(point(i + 1), r, m);
+                        let a = self.tuck_backfacing(point(i), r, m, *side);
+                        let b = self.tuck_backfacing(point(i + 1), r, m, *side);
                         self.add_with(a, b, part, 0.0, e, m.apply_waddle);
                     }
                 }

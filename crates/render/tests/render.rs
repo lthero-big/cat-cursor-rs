@@ -900,38 +900,161 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
         assert!(orange[0].0 >= 120, "鸭嘴 {name} 面积过小: {}", orange[0].0);
     }
 
-    // 3. 三种眼镜在背面、背斜侧和正侧面不翘出头部上方轮廓；爱心眼镜在正面与斜侧面完整盖住黑眼珠
+    // 3. 三种眼镜转身（0..=π/2）检查：
+    //    - 任意朝向均不得翘出额头上方轮廓，背面（1.35 / π/2）整体轮廓外 0 像素突出；
+    //    - 从 0 到 1.57 逐步转动时，只要裸身近侧眼睛可见，镜片像素就必须保留在眼区附近（不提前消失）。
     for item in ["round-glasses", "sunglasses", "heart-glasses"] {
         let mut o = Outfit::default();
         o.set(Slot::Eyes, Some(Worn::new(item)));
 
-        for (vname, heading) in [("back", PI / 2.0), ("back-3/4", 2.25), ("side", 0.0)] {
+        for &heading in &[0.0f32, 0.2, 0.35, 0.5, 0.6, 0.75, 0.85, 0.9, 1.0, 1.15, 1.35, PI / 2.0] {
             let s = State::still(Act::Idle, 0.5, heading, 1.6);
             let (bare_img, rig) = render_duck(&bare, &s, 1.0);
             let (worn_img, _) = render_duck(&o, &s, 1.0);
             let (w, h) = bare_img.dimensions();
-            // 背面/背斜侧：眼镜绝对不得在裸身轮廓之外多出任何不透明像素；
-            // 正侧面：眼镜不得在额头上方（y < 眼心以上 3px）多出任何突出像素。
-            let eye_top_y = (h as f32 - (rig.head.y + 7.0)) as u32;
+            // 背面（>= 1.25）：整个头部轮廓外 0 像素突出；侧面/背斜侧：头顶上方（高于头顶向下 6px）0 像素翘出
+            let head_min_y = bare_img
+                .enumerate_pixels()
+                .filter(|&(_x, _y, p)| p[3] > 180)
+                .map(|(_x, y, _p)| y)
+                .min()
+                .unwrap_or(0);
+            let eye_top_y = head_min_y + 6;
+            let hy = h as f32 - rig.head.y;
+            let full_back = heading >= 1.25;
             let mut extra = 0usize;
             let mut min_y = h;
             for y in 0..h {
                 for x in 0..w {
                     let wp = worn_img.get_pixel(x, y);
                     let bp = bare_img.get_pixel(x, y);
-                    if wp[3] > 180 && bp[3] < 40 {
-                        if vname != "side" || y < eye_top_y {
-                            extra += 1;
-                            min_y = min_y.min(y);
-                        }
+                    if wp[3] > 180 && bp[3] < 40 && (full_back || y < eye_top_y) {
+                        extra += 1;
+                        min_y = min_y.min(y);
                     }
                 }
             }
-            eprintln!("glasses[{item} {vname}]: extra={extra} min_y={min_y} eye_top_y={eye_top_y}");
             assert_eq!(
                 extra, 0,
-                "{item} 在 {vname} 视角超出头部轮廓（多出 {extra} 个不透明像素，最高 y={min_y} vs eye_top_y={eye_top_y}）"
+                "{item} 在朝向 {heading:.2} 超出头部轮廓（多出 {extra} 像素，最高 y={min_y} vs eye_top_y={eye_top_y}）"
             );
+
+            // 检查裸身在头部区域是否仍看得到近侧眼睛，若是则镜片必须仍可见
+            let eye_pts: Vec<(u32, u32)> = bare_img
+                .enumerate_pixels()
+                .filter(|&(_x, y, p)| {
+                    (y as f32) < hy + 18.0 && p[3] > 220 && p[0] < 110 && p[1] < 110 && p[2] < 110
+                })
+                .map(|(x, y, _)| (x, y))
+                .collect();
+            if eye_pts.len() >= 4 {
+                let x0 = eye_pts.iter().map(|p| p.0).min().unwrap().saturating_sub(5);
+                let x1 = (eye_pts.iter().map(|p| p.0).max().unwrap() + 5).min(w - 1);
+                let y0 = eye_pts.iter().map(|p| p.1).min().unwrap().saturating_sub(5);
+                let y1 = (eye_pts.iter().map(|p| p.1).max().unwrap() + 5).min(h - 1);
+                let mut lens_diff = 0usize;
+                for y in y0..=y1 {
+                    for x in x0..=x1 {
+                        let a = bare_img.get_pixel(x, y);
+                        let b = worn_img.get_pixel(x, y);
+                        let d = (a[0] as i32 - b[0] as i32).abs()
+                            + (a[1] as i32 - b[1] as i32).abs()
+                            + (a[2] as i32 - b[2] as i32).abs();
+                        if d > 45 {
+                            lens_diff += 1;
+                        }
+                    }
+                }
+                eprintln!(
+                    "glasses_turn[{item} h={heading:.2}]: bare_eye_px={} lens_diff_near_eye={lens_diff}",
+                    eye_pts.len()
+                );
+                assert!(
+                    lens_diff >= 4,
+                    "{item} 在朝向 {heading:.2} 眼睛仍可见（{} px），但镜片已提前消失（差异仅 {lens_diff} px）",
+                    eye_pts.len()
+                );
+            }
+        }
+    }
+
+    // 4. 毛衣与条纹衫袖子在两段翅膀上连续不断开，且毛衣正面领口下方无米色缺口
+    {
+        let mut sweater = Outfit::default();
+        sweater.set(Slot::Body, Some(Worn::new("sweater")));
+        let mut striped = Outfit::default();
+        striped.set(Slot::Body, Some(Worn::new("striped-shirt")));
+
+        for (act_name, act, t) in [("idle", Act::Idle, 0.5f32), ("stretch", Act::Stretch, 0.55)] {
+            for &heading in &[-PI / 2.0, -0.85, 0.0, 0.7, 1.2, PI / 2.0] {
+                let s = State::still(act, t, heading, 1.6);
+                let (img, rig_sw) = render_duck(&sweater, &s, 1.0);
+                // 毛衣着色分段：上段翅膀 Foreleg 全段 [0,1] 绿袖，外段翅尖 Forelow [0,0.4] 米色袖口，不重复画两截
+                assert_eq!(rig_sw.uniforms.paint[3].range[0..2], [0.0, 1.0], "毛衣上段翅膀应全段连续");
+                assert!(rig_sw.uniforms.paint[4].color[3] > 0.5, "毛衣外段袖口应独立染色");
+                assert_eq!(rig_sw.uniforms.paint[4].range[0..2], [0.0, 0.4], "毛衣外段袖口应为 [0,0.4]");
+
+                // 正面/斜侧/正侧（待机与伸懒腰）：绿色毛衣主体与双袖必须单一连通（杜绝绿-白-绿三截断开或三角形白块）
+                let greens = components(&img, &|_x, _y, p| {
+                    p[3] > 200 && p[1] as i32 > p[0] as i32 + 18 && p[1] as i32 > p[2] as i32 + 18
+                });
+                let big_greens: Vec<_> = greens.iter().copied().filter(|c| c.0 >= 12).collect();
+                if heading <= 0.1 {
+                    assert_eq!(
+                        big_greens.len(),
+                        1,
+                        "毛衣 {act_name} h={heading:.2} 绿色袖子/衣身断开成 {} 块: {big_greens:?}",
+                        big_greens.len()
+                    );
+                }
+                // 伸懒腰正面：沿双翅上段骨骼（Foreleg）逐像素采样，全程必须连续为毛衣绿，无中间白段断开
+                if act == Act::Stretch && (heading + PI / 2.0).abs() < 0.05 {
+                    let (_, h) = img.dimensions();
+                    for prim in rig_sw.prims.iter().filter(|p| p.info[0] == 3.0) {
+                        for k in 1..10 {
+                            let u = k as f32 / 10.0;
+                            let sx = (prim.a[0] + (prim.b[0] - prim.a[0]) * u).round() as u32;
+                            let sy = (h as f32 - (prim.a[1] + (prim.b[1] - prim.a[1]) * u)).round() as u32;
+                            let p = img.get_pixel(sx, sy);
+                            assert!(
+                                p[3] > 200 && p[1] as i32 > p[0] as i32 + 15 && p[1] as i32 > p[2] as i32 + 15,
+                                "毛衣伸懒腰 h={heading:.2} 上臂袖子 t={u:.1} 处 ({sx},{sy}) 出现非绿色断截: {p:?}"
+                            );
+                        }
+                    }
+                }
+
+                // 正面视图检查胸口中线：毛衣绿色区域内部不应夹着一块米色领底缺口
+                if (heading + PI / 2.0).abs() < 0.05 {
+                    let (w, h) = img.dimensions();
+                    let cx = w / 2;
+                    for x in (cx - 3)..=(cx + 3) {
+                        let green_ys: Vec<u32> = (0..h)
+                            .filter(|&y| {
+                                let p = img.get_pixel(x, y);
+                                p[3] > 200 && p[1] as i32 > p[0] as i32 + 18 && p[1] as i32 > p[2] as i32 + 18
+                            })
+                            .collect();
+                        assert!(green_ys.len() >= 10, "毛衣正面 {act_name} 中线绿色过少");
+                        let (y0, y1) = (*green_ys.first().unwrap(), *green_ys.last().unwrap());
+                        let hole_px = (y0..=y1)
+                            .filter(|&y| {
+                                let p = img.get_pixel(x, y);
+                                !(p[1] as i32 > p[0] as i32 + 10 && p[1] as i32 > p[2] as i32 + 10)
+                            })
+                            .count();
+                        assert_eq!(
+                            hole_px, 0,
+                            "毛衣正面 {act_name} 领口下方 x={x} 仍有 {hole_px} 像素米色/白色缺口（y={y0}..={y1}）"
+                        );
+                    }
+                }
+
+                // 条纹衫：上段翅膀与衣身连续带条纹，外段翅尖干净留白（Foreleg 有染色、Forelow 无染色，不重复画两截）
+                let (_, rig_st) = render_duck(&striped, &s, 1.0);
+                assert!(rig_st.uniforms.paint[3].color[3] > 0.5, "条纹衫上段翅膀应有条纹染色");
+                assert_eq!(rig_st.uniforms.paint[4].color[3], 0.0, "条纹衫外段翅尖不应重复染色导致断截");
+            }
         }
     }
 
