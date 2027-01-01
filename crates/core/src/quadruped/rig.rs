@@ -330,10 +330,19 @@ impl Rig<'_> {
         }
     }
 
-    fn tail(&mut self, tail: &Tail, tail_upright: f32, hip_r: f32, time: f32) {
+    fn tail(&mut self, tail: &Tail, tail_upright: f32, hip_r: f32, time: f32, cloak: bool) {
         let pose = self.pose;
+        // 站立时尾根高度为 7，蜷身、趴下和坐下时低于 -3。随骨骼过渡逐渐收进披风。
+        let visible = if cloak { smooth((pose.tail_base.z + 3.) / 10.) } else { 1. };
+        if visible == 0. {
+            return;
+        }
         let (length, fluff, curl, lift) = match *tail {
             Tail::Puff { size, white } => {
+                // 短绒尾够不到领口，整个藏在披风下。
+                if cloak {
+                    return;
+                }
                 let n = pose.hip + v3(-hip_r * 0.95, 0.0, 4.0);
                 let part = if white { Part::Trim } else { Part::Tail };
                 self.add(
@@ -378,15 +387,19 @@ impl Rig<'_> {
             el += 0.48 * c + (0.25 - pose.tail_up).max(0.0) * 0.55 * c.min(1.0);
             sd /= 1.0 + 0.42 * c;
         }
+        // 被提起时尾巴本来会下垂，穿披风时让它从上沿伸出。
+        if cloak {
+            el = el.max(0.4);
+        }
         let feathered_low = lift < 0.0 && fluff > 1.0;
         let count = if feathered_low { 14usize } else { 18usize };
         let n = count as f32;
-        let seg = 60.0 * length * (1.0 - pose.tuck * 0.55) / n;
+        let seg = 60.0 * length * (1.0 - pose.tuck * 0.55) / n * visible;
         let core_fluff = if feathered_low { 1.0 + (fluff - 1.0) * 0.18 } else { fluff };
         let radius = |t: f32| {
             5.2 - 2.2 * t
                 + (core_fluff - 1.0) * 4.2 * sin(PI * (0.12 + t * 0.86).min(1.0))
-                + if t == 0.0 { 0.8 } else { 0.0 }
+                + if t == 0.0 && !cloak { 0.8 } else { 0.0 }
         };
         let mut spine_pts = [v3(0.0, 0.0, 0.0); 15];
         let mut spine_ups = [v3(0.0, 0.0, 0.0); 15];
@@ -409,7 +422,7 @@ impl Rig<'_> {
             } else {
                 v3(-1.0, 0.0, 0.0)
             };
-            let blend = if i == 0 {
+            let blend = if i == 0 && !cloak {
                 7.0
             } else if feathered_low {
                 2.5
@@ -696,7 +709,10 @@ pub(super) fn build(
     let axis = (pose.chest - pose.hip).unit();
     let back = Extra { up: (v3(-axis.z, 0.0, axis.x) + v3(0.0, 0.0, 0.001)).unit(), ..UP };
     let (hip_r, chest_r) = (pose.hip_r * spec.chub, pose.chest_r * spec.chub);
-    r.add((pose.hip, hip_r), (pose.chest, chest_r), Part::Body, 0.0, back);
+    // 跑步腾空时背面最陡。只收进披风下的臀部和后腿根，脚、尾骨和服装仍用原锚点。
+    let cloak = worn.cloak;
+    let hip = if cloak { pose.hip + v3(4., 0., -3.) } else { pose.hip };
+    r.add((hip, if cloak { hip_r * 0.75 } else { hip_r }), (pose.chest, chest_r), Part::Body, 0.0, back);
     let neck = V3::mix(pose.chest, pose.head, 0.6);
     r.add((pose.chest, chest_r * (0.92 + 0.14 * fl)), (neck, (13.0 + 4.8 * fl) * hs), Part::Neck, 9.0, back);
     let crown = Extra { up: r.u, ..UP };
@@ -741,9 +757,9 @@ pub(super) fn build(
 
     r.leg(pose.chest + v3(0.0, 6.0, -3.0), pose.fl, true, spec.leg_length, spec.leg_fluff);
     r.leg(pose.chest + v3(0.0, -6.0, -3.0), pose.fr, true, spec.leg_length, spec.leg_fluff);
-    r.leg(pose.hip + v3(-1.0, 7.0, -3.0), pose.hl, false, spec.leg_length, spec.leg_fluff);
-    r.leg(pose.hip + v3(-1.0, -7.0, -3.0), pose.hr, false, spec.leg_length, spec.leg_fluff);
-    r.tail(&spec.tail, tail_upright, hip_r, time);
+    r.leg(hip + v3(-1.0, 7.0, -3.0), pose.hl, false, spec.leg_length, spec.leg_fluff);
+    r.leg(hip + v3(-1.0, -7.0, -3.0), pose.hr, false, spec.leg_length, spec.leg_fluff);
+    r.tail(&spec.tail, tail_upright, hip_r, time, cloak);
     let dressed_out = r.dress(worn, spec, hip_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
 
