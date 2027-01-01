@@ -40,6 +40,7 @@ impl<'a> Scene<'a> {
                 body.wear(&outfit, Wardrobe::builtin());
             }
         }
+        body.set_coat(settings.coat_colors(&character.id));
         body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         body.snap(&cat.state);
         Self { character, cat, body, dpi: 1., alpha: (settings.opacity * 255.).round() as u8 }
@@ -69,6 +70,7 @@ impl<'a> Scene<'a> {
     pub fn apply(&mut self, settings: &cat_settings::Settings, clothes: bool) {
         Self::configure(&mut self.cat, settings);
         self.alpha = (settings.opacity * 255.).round() as u8;
+        self.body.set_coat(settings.coat_colors(&self.character.id));
         self.body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         if clothes {
             self.body.wear(&crate::studio::outfit(settings, self.character), Wardrobe::builtin());
@@ -549,6 +551,50 @@ mod tests {
         assert_eq!(saved.outfits.len(), 1);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn coat_color_updates_in_place_and_random_outfit_preserves_coat() {
+        let all = cat_core::builtins();
+        let cat = all.iter().find(|c| c.id == "marmalade").unwrap();
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let mut settings = cat_settings::Settings::default();
+        let mut scene = Scene::new(cat, 7, &settings);
+        let baseline = rig(&scene);
+        // 让角色走动到中途，验证改毛色不重建身体、不造成位置或姿势跳动
+        scene.cat.jump(p2(0., 0.));
+        for _ in 0..25 {
+            scene.step(1. / 60., &MouseSample { p: p2(600., 0.), ..Default::default() }, options);
+        }
+        let pos_before = scene.cat.pos;
+        let state_before = (scene.cat.state.act, scene.cat.state.t, scene.cat.state.phase, scene.cat.state.heading);
+        let mid_before = rig(&scene);
+
+        settings.set_coat_color("marmalade", "fur", Some(0x3e8ede));
+        settings.set_coat_color("marmalade", "removed_future_slot", Some(0xff00ff));
+        scene.apply(&settings, false);
+        let mid_after = rig(&scene);
+        assert_eq!(scene.cat.pos, pos_before, "改毛色不应移动位置");
+        assert_eq!(
+            (scene.cat.state.act, scene.cat.state.t, scene.cat.state.phase, scene.cat.state.heading),
+            state_before,
+            "改毛色不应重置动作状态"
+        );
+        assert_eq!(mid_after.prims, mid_before.prims, "改毛色不应重建身体或造成姿势跳动");
+        assert_ne!(mid_after.uniforms.fur, mid_before.uniforms.fur, "桌面角色应立即变色");
+
+        // 随机换装与脱下全部绝不改动毛色
+        scene.dress(&mut settings, Some(123));
+        assert_eq!(settings.coat_hex("marmalade", "fur"), Some(0x3e8ede));
+        assert_eq!(rig(&scene).uniforms.fur, mid_after.uniforms.fur);
+        scene.dress(&mut settings, None);
+        assert_eq!(settings.coat_hex("marmalade", "fur"), Some(0x3e8ede));
+        assert_eq!(rig(&scene).uniforms.fur, mid_after.uniforms.fur);
+
+        // 恢复默认后与未改过的新建 Scene 逐比特一致
+        settings.reset_coat("marmalade");
+        let fresh = Scene::new(cat, 7, &settings);
+        assert_eq!(rig(&fresh).uniforms, baseline.uniforms);
     }
 
     #[test]

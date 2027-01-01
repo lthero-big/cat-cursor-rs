@@ -265,7 +265,10 @@ fn apply_coats(base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Prim, aa: f32) 
     if c0.color.w > 0.0 {
         let nb = w.b.xyz - w.a.xyz;
         let nl = max(length(nb), 1e-3);
-        let d_neck = max(dot(sp - w.a.xyz, nb) / nl - 0.42 * nl, (u.head_c.w + 2.2) - length(sp - u.head_c.xyz));
+        // 颈部仅排除正对下巴前方的一小段（防侧面下巴冒碎块），睡觉蜷身时肩颈后侧保持完整覆盖
+        let head_front = dot(sp - u.head_c.xyz, u.head_f.xyz);
+        let d_neck = max(dot(sp - w.a.xyz, nb) / nl - 0.85 * nl, head_front - 0.28 * u.head_c.w);
+        let dx_lo = select((c0.range.x - s_along) * b_len, -99.0, c0.range.x <= -0.5);
         var d = 99.0;
         if c0.range.y >= 1.4 {
             if part == FORELEG {
@@ -273,20 +276,21 @@ fn apply_coats(base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Prim, aa: f32) 
             } else if part == NECK {
                 d = d_neck;
             } else if part == BODY || part == HINDLEG {
-                let dx_lo = select((c0.range.x - s_along) * b_len, -99.0, c0.range.x <= -0.5);
-                d = max(max(dx_lo, (s_along - c0.range.y) * b_len), max((c0.range.z - s_up) * r_ref, (s_up - c0.range.w) * r_ref));
+                // 全袖上衣不截断躯干前帽，避免睡觉/打滚蜷身时肩胸露毛
+                d = max(dx_lo, max((c0.range.z - s_up) * r_ref, (s_up - c0.range.w) * r_ref));
             }
         } else {
             var d_shirt = 99.0;
             if part == NECK {
-                d_shirt = d_neck;
+                // 衬衫领口只覆盖颈部前胸侧，避免背面顶部露出白色横块
+                d_shirt = max(d_neck, -head_front);
             } else if part == BODY {
-                d_shirt = max((c0.range.x - s_along) * b_len, (s_along - 1.85) * b_len);
+                d_shirt = max((c0.range.y - 0.08 - s_along) * b_len, -99.0);
             }
             out = mix(out, coat_shade(c0.trim.rgb, d_shirt, nrm.y, aa), cover(d_shirt, aa));
             if part == BODY || part == HINDLEG {
                 d = max(
-                    max((c0.range.x - s_along) * b_len, (s_along - c0.range.y) * b_len),
+                    max(dx_lo, (s_along - c0.range.y) * b_len),
                     max((c0.range.z - s_up) * r_ref, (s_up - c0.range.w) * r_ref)
                 );
             }
@@ -298,20 +302,10 @@ fn apply_coats(base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Prim, aa: f32) 
         out = mix(out, coat_shade(col, d, nrm.y, aa), cover(d, aa));
     }
 
-    // 1: 背部围裙腰带/胸片/肩带
+    // 1: 围裙腰带（仅贴合躯干 BODY 一圈，不切割前腿、不画易断开的肩带）
     let c1 = u.coat[1];
-    if c1.color.w > 0.0 && (part == BODY || part == NECK || part == FORELEG || part == HINDLEG) {
-        let w0 = c1.range.x; let w1 = c1.range.y;
-        let d_waist = select(99.0, max((w0 - s_along) * b_len, (s_along - w1) * b_len), part != NECK);
-        let d_bib = max(
-            max((w1 - s_along) * b_len, (abs(s_left) - 0.62) * r_ref),
-            max((s_up - c1.range.w) * r_ref, (c1.range.z - s_up) * r_ref)
-        );
-        let u_t = clamp((s_along - w1) / max(1.05 - w1, 0.2), 0.0, 1.0);
-        let strap_x = max((w0 - s_along) * b_len, (s_along - 1.38) * b_len);
-        let strap_l = (abs(abs(s_left) - mix(0.38, 0.50, u_t)) - 0.16) * r_ref;
-        let strap_u = max((-0.05 - s_up) * r_ref, select(-99.0, (s_up - 0.68) * r_ref, part == NECK));
-        let d = min(min(d_waist, d_bib), max(max(strap_x, strap_l), strap_u));
+    if c1.color.w > 0.0 && part == BODY {
+        let d = max((c1.range.x - s_along) * b_len, (s_along - c1.range.y) * b_len);
         out = mix(out, coat_shade(c1.color.rgb, d, nrm.y, aa), cover(d, aa));
     }
     return out;

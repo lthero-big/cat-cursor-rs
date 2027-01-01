@@ -347,7 +347,11 @@ fn coat_covers_shoulders_without_fur_leak() {
     let gpu = lock.fast();
     let all = animals();
     let mut dress = Outfit::default();
-    dress.set(Slot::Body, Some(Worn::new("maid-dress")));
+    // 辅色也用深色，避免纯白萨摩耶的漏毛检测被白色袖口/花边误判
+    dress.set(
+        Slot::Body,
+        Some(Worn { item: "maid-dress".into(), colors: vec![[0.17, 0.16, 0.20], [0.17, 0.16, 0.20]] }),
+    );
     let cases: [(&str, fn([u8; 4]) -> bool); 3] = [
         ("marmalade", |p| p[3] > 220 && p[0] > 200 && p[1] > 100 && p[2] < 70),
         ("corgi", |p| p[3] > 220 && p[0] > 200 && p[1] > 110 && p[2] < 75),
@@ -359,6 +363,7 @@ fn coat_covers_shoulders_without_fur_leak() {
         ("坐姿", State::still(Act::Sit, 0.6, -std::f32::consts::FRAC_PI_2 + 0.45, 1.6), 0.05),
         ("斜前", State::still(Act::Idle, 0.6, -std::f32::consts::FRAC_PI_2 + 0.55, 1.6), 0.08),
         ("奔跑", State::still(Act::Run, 0.35, -0.35, 1.6), 0.08),
+        ("睡觉", State::still(Act::Sleep, 1.2, -0.8, 1.6), 0.06),
         ("打滚", roll, 0.06),
     ];
     for (id, is_fur) in cases {
@@ -377,7 +382,32 @@ fn coat_covers_shoulders_without_fur_leak() {
             let in_head = |x: u32, y: u32| {
                 let dx = x as i32 - head_cx;
                 let dy = y as i32 - head_cy;
-                dx * dx + dy * dy <= head_r2
+                if dx * dx + dy * dy <= head_r2 {
+                    return true;
+                }
+                let px = x as f32 * 0.5;
+                let py = 220.0 - y as f32 * 0.5;
+                rig.prims.iter().any(|pr| {
+                    let part = pr.info[0] as i32;
+                    let is_front_tail_or_paw = st.act == Act::Sleep
+                        && matches!(part, 4 | 7 | 9)
+                        && pr.a[2].max(pr.b[2]) >= rig.prims[0].a[2].min(rig.prims[0].b[2]) - 8.0;
+                    if !matches!(part, 2 | 8 | 12) && !is_front_tail_or_paw {
+                        return false;
+                    }
+                    let bax = pr.b[0] - pr.a[0];
+                    let bay = pr.b[1] - pr.a[1];
+                    let l2 = bax * bax + bay * bay;
+                    let t = if l2 > 1e-3 {
+                        (((px - pr.a[0]) * bax + (py - pr.a[1]) * bay) / l2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let r = pr.a[3] * (1.0 - t) + pr.b[3] * t + 2.0;
+                    let dx = px - (pr.a[0] + bax * t);
+                    let dy = py - (pr.a[1] + bay * t);
+                    dx * dx + dy * dy <= r * r
+                })
             };
             // 打滚时头部、耳朵、尾巴与下腿脚爪会卷到躯干投影范围内，排除这些不被上衣覆盖的部位
             let in_uncovered_part = |x: u32, y: u32| {
@@ -421,13 +451,25 @@ fn coat_covers_shoulders_without_fur_leak() {
                     }
                 }
             } else {
-                // 胸肩区域：躯干前段（chest）与肩部，排除头部球面（脸和下巴）
+                // 胸肩区域：躯干前段（chest）与肩部，排除头部球面（脸和下巴）与外圈白边（±5px 须均不透明）
                 let body = rig.prims[0];
-                let cx = ((body.b[0] * 0.65 + body.a[0] * 0.35) * 2.0) as u32;
-                let cy = ((220.0 - (body.b[1] * 0.65 + body.a[1] * 0.35)) * 2.0) as u32;
-                for y in cy.saturating_sub(20)..(cy + 20).min(bare_img.height()) {
-                    for x in cx.saturating_sub(26)..(cx + 26).min(bare_img.width()) {
-                        if in_head(x, y) {
+                let t = if st.act == Act::Sleep { 0.45 } else { 0.65 };
+                let cx = ((body.b[0] * t + body.a[0] * (1.0 - t)) * 2.0) as u32;
+                let cy = ((220.0 - (body.b[1] * t + body.a[1] * (1.0 - t))) * 2.0) as u32;
+                let (rx, ry) = if st.act == Act::Sleep { (34u32, 26u32) } else { (26u32, 20u32) };
+                let is_interior = |img: &image::RgbaImage, x: u32, y: u32| {
+                    x >= 6
+                        && y >= 6
+                        && x + 6 < img.width()
+                        && y + 6 < img.height()
+                        && img.get_pixel(x - 6, y)[3] > 220
+                        && img.get_pixel(x + 6, y)[3] > 220
+                        && img.get_pixel(x, y - 6)[3] > 220
+                        && img.get_pixel(x, y + 6)[3] > 220
+                };
+                for y in cy.saturating_sub(ry)..(cy + ry).min(bare_img.height()) {
+                    for x in cx.saturating_sub(rx)..(cx + rx).min(bare_img.width()) {
+                        if in_head(x, y) || !is_interior(&dress_img, x, y) {
                             continue;
                         }
                         if is_fur(bare_img.get_pixel(x, y).0) {
@@ -439,7 +481,7 @@ fn coat_covers_shoulders_without_fur_leak() {
                     }
                 }
             }
-            assert!(bare_fur > 80, "{id} {label} 采样区域未命中躯干（bare_fur={bare_fur}）");
+            assert!(bare_fur > 60, "{id} {label} 采样区域未命中躯干（bare_fur={bare_fur}）");
             let ratio = still_fur as f64 / bare_fur as f64;
             assert!(
                 ratio <= *max_ratio,

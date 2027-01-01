@@ -125,6 +125,14 @@ pub enum Action {
     Pick(usize),
     /// 角色页分类筛选；`None` 表示全部。
     CategoryFilter(Option<cat_core::Category>),
+    /// 角色页切换当前编辑的毛色部位。
+    CoatTab(usize),
+    /// 修改当前角色指定毛色部位的颜色。
+    CoatColor(usize, u32),
+    /// 打开当前角色指定毛色部位的取色弹窗。
+    CoatPalette(usize),
+    /// 恢复当前角色的默认毛色。
+    CoatReset,
     /// 动作页选中/取消选中某个闲置小动作卡片（选中时播放预览）。
     SelectIdleMove(cat_core::IdleMove),
     /// 动作页单独开关某个闲置小动作。
@@ -227,6 +235,18 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         ToyPick(i) => s.toy = Plaything::ALL[i],
         TrackPick(mode) => s.track = mode,
         _ if matches!(c.look, Look::Picture(_)) => (),
+        CoatColor(k, rgb) => {
+            let slots = c.color_slots();
+            if let Some(slot) = slots.get(k) {
+                let rgb = rgb & 0x00ff_ffff;
+                if rgb == wardrobe::hex(slot.default) {
+                    s.set_coat_color(&c.id, slot.key, None);
+                } else {
+                    s.set_coat_color(&c.id, slot.key, Some(rgb));
+                }
+            }
+        }
+        CoatReset => s.reset_coat(&c.id),
         OutlineColorPick(color) if s.outline_width > 0. => {
             s.outline_color = color.map(|n| format!("{n:06X}"));
         }
@@ -299,6 +319,8 @@ pub struct Studio {
     slot: usize,
     /// 头饰分组筛选（0 全部、1 帽饰、2 头套、3 主题）。
     head_group: usize,
+    /// 角色页正在编辑的毛色部位序号。
+    coat_slot: usize,
     /// 动作页当前鼠标悬停或选中的闲置小动作（平时静止，悬停或选中时才播放）。
     hovered_move: Option<cat_core::IdleMove>,
     /// 点「试一下」后若光标停在同一张卡片上，等移开再重新触发悬停，避免单次播放变成无限循环。
@@ -340,6 +362,7 @@ impl Studio {
             scroll: 0,
             slot: 0,
             head_group: 0,
+            coat_slot: 0,
             hovered_move: None,
             hover_suppressed: None,
             move_play: None,
@@ -380,6 +403,9 @@ impl Studio {
         self.dirty = true;
     }
     pub fn sync(&mut self, s: Settings) {
+        if self.settings.selected != s.selected {
+            self.coat_slot = 0;
+        }
         self.settings = s;
         self.popup = None;
         self.drag = None;
@@ -415,10 +441,12 @@ impl Studio {
     pub fn release(&mut self) {
         self.drag = None;
     }
+    fn is_color_popup(&self) -> bool {
+        matches!(self.popup, Some(Palette(..) | OutlinePalette | CoatPalette(..)))
+    }
     /// 当前是否有文本/数值/颜色输入框处于活跃编辑状态。
     pub fn editing(&self) -> bool {
-        self.numeric_edit.is_some()
-            || matches!(self.popup, Some(Save | Palette(..) | OutlinePalette))
+        self.numeric_edit.is_some() || matches!(self.popup, Some(Save)) || self.is_color_popup()
     }
     /// 取出排队中的后续修改（例如提交数值同时点击其他按钮）。
     pub fn take_edit(&mut self) -> Option<Edit> {
@@ -489,6 +517,7 @@ impl Studio {
                 match self.popup {
                     Some(Palette(slot, k)) => self.apply(Color(slot, k, rgb), 0.),
                     Some(OutlinePalette) => self.apply(OutlineColorPick(Some(rgb)), 0.),
+                    Some(CoatPalette(k)) => self.apply(CoatColor(k, rgb), 0.),
                     _ => None,
                 }
             }
@@ -574,6 +603,17 @@ impl Studio {
                     self.color_edit = None;
                     return committed;
                 }
+                CoatTab(k) => {
+                    self.coat_slot = k;
+                    self.color_edit = None;
+                    return committed;
+                }
+                Pick(idx) => {
+                    self.coat_slot = 0;
+                    self.color_edit = None;
+                    let next = self.apply(Pick(idx), 0.);
+                    return self.emit(committed, next);
+                }
                 EditNumber(f) => {
                     self.color_edit = None;
                     self.open_numeric(f);
@@ -585,6 +625,24 @@ impl Studio {
                         let o = outfit(&self.settings, &self.all[selected(&self.settings, &self.all)]);
                         let now = wardrobe::worn(&o, slot).and_then(|w| w.1.get(k).copied());
                         let color = now?;
+                        self.hsv = wardrobe::to_hsv(color);
+                        self.color_edit = Some(input::ColorEdit::new(color));
+                    } else if let Some(ce) = &mut self.color_edit {
+                        ce.focused = false;
+                    }
+                    self.popup = Some(a);
+                    return committed;
+                }
+                CoatPalette(k) => {
+                    if open != Some(a) {
+                        let c = &self.all[selected(&self.settings, &self.all)];
+                        let slots = c.color_slots();
+                        let Some(slot) = slots.get(k) else {
+                            self.color_edit = None;
+                            return committed;
+                        };
+                        let color = self.settings.coat_hex(&c.id, slot.key).unwrap_or_else(|| wardrobe::hex(slot.default));
+                        self.coat_slot = k;
                         self.hsv = wardrobe::to_hsv(color);
                         self.color_edit = Some(input::ColorEdit::new(color));
                     } else if let Some(ce) = &mut self.color_edit {
@@ -718,6 +776,18 @@ impl Studio {
                 }
                 self.apply(OutlineColorPick(Some(color)), 0.)
             }
+            (_, Some(CoatPalette(k))) => {
+                if a == Hue {
+                    self.hsv[0] = u as f32
+                } else {
+                    (self.hsv[1], self.hsv[2]) = (u as f32, 1. - v as f32)
+                }
+                let color = wardrobe::from_hsv(self.hsv);
+                if let Some(ce) = &mut self.color_edit {
+                    ce.sync_from_color(color);
+                }
+                self.apply(CoatColor(k, color), 0.)
+            }
             _ => None,
         }
     }
@@ -726,9 +796,7 @@ impl Studio {
         if self.popup == Some(Save) {
             return Some(wardrobe::CARET);
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette))
-            && self.color_edit.as_ref().is_some_and(|ce| ce.focused)
-        {
+        if self.is_color_popup() && self.color_edit.as_ref().is_some_and(|ce| ce.focused) {
             return Some(wardrobe::COLOR_CARET);
         }
         self.numeric_edit.as_ref().map(|e| (e.rect.x, e.rect.y + e.rect.h))
@@ -785,7 +853,7 @@ impl Studio {
                 }
             }
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             match key {
                 Key::Escape => {
                     self.popup = None;
@@ -877,7 +945,7 @@ impl Studio {
             }
             return None;
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             if let Some(ce) = &mut self.color_edit {
                 if !ce.focused {
                     ce.focused = true;
@@ -908,7 +976,7 @@ impl Studio {
         if let Some(edit) = &self.numeric_edit {
             return Some(edit.input.copy());
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             if let Some(ce) = &mut self.color_edit {
                 let text = if ce.focused { ce.input.copy() } else { format!("#{:06X}", wardrobe::from_hsv(self.hsv)) };
                 if !ce.invalid {
@@ -932,7 +1000,7 @@ impl Studio {
             }
             return (taken, None);
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             if let Some(ce) = &mut self.color_edit {
                 if ce.focused {
                     let taken = ce.input.cut();
@@ -965,7 +1033,7 @@ impl Studio {
             }
             return None;
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             if let Some(ce) = &mut self.color_edit {
                 if ce.focused && ce.input.insert_char(ch) {
                     return self.apply_color_input();
@@ -1038,6 +1106,7 @@ impl Studio {
             self.full = true;
         }
         let full = std::mem::take(&mut self.full);
+        let coat = self.settings.coat_colors(&self.all[i].id);
         let outline = (self.settings.outline_width as f32, self.settings.outline_rgb());
         let active_move = if self.page == PAGE_ACTIONS && self.popup.is_none() {
             self.move_stage.map(|(m, rect, top_r)| {
@@ -1050,7 +1119,7 @@ impl Studio {
         } else {
             None
         };
-        self.canvas.animate(&self.all[i], &o, outline, time, active_move, full)
+        self.canvas.animate(&self.all[i], &o, &coat, outline, time, active_move, full)
     }
     /// 要更新的主区域图片和位置（像素）。界面没变时为左侧预览，整窗刷新时为整个窗口。
     pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
@@ -1348,7 +1417,7 @@ mod tests {
         ui.wheel(5);
         ui.frame(0.6);
         assert!(ui.scroll > 0);
-        assert!(ui.canvas.hits.iter().all(|(r, a)| !matches!(a, Pick(_)) || r.y >= 180));
+        assert!(ui.canvas.hits.iter().all(|(r, a)| !matches!(a, Pick(_)) || r.y >= pages::CHAR_TOP));
         press(&mut ui, Pick(poodle));
         assert_eq!(ui.settings.selected, "poodle");
         ui.wheel(-100);
@@ -1433,6 +1502,112 @@ mod tests {
         press(&mut ui, CategoryFilter(Some(Category::Custom)));
         assert_eq!(ui.settings.selected, "marmalade");
         assert!(ui.canvas.hits.iter().any(|(_, a)| matches!(a, Pick(idx) if ui.all[*idx].id == "custom-picture")));
+    }
+    #[test]
+    fn coat_color_customization_ui() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+
+        // 1. 橘猫有 3 个可见部位（主毛色、花纹、耳内），未改过时「恢复默认」不可点
+        let coat_tabs = |ui: &Studio| -> Vec<usize> {
+            ui.canvas
+                .hits
+                .iter()
+                .filter_map(|(_, a)| match a {
+                    CoatTab(k) => Some(*k),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(coat_tabs(&ui), vec![0, 1, 2]);
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == CoatReset));
+        let preview_default = ui.frame(0.6).2.data().to_vec();
+
+        // 2. 点击快捷毛色立即改变预览，仅保存改过的颜色，且静止时仍只更新左侧预览局部
+        press(&mut ui, CoatColor(0, 0x8f99a6));
+        assert_eq!(ui.settings.coat_hex("marmalade", "fur"), Some(0x8f99a6));
+        assert_eq!(ui.settings.coats["marmalade"].len(), 1);
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == CoatReset));
+        let preview_blue = ui.frame(0.6).2.data().to_vec();
+        assert_ne!(preview_default, preview_blue, "改毛色应立即更新预览");
+        let idle_patch = ui.frame_patches(0.7);
+        assert!(idle_patch.main.1 > 0 && idle_patch.main.2.width() < 300 && idle_patch.extra.is_none());
+
+        // 3. 切到「花纹」并用共享取色弹窗直接输入/粘贴十六进制颜色、无效输入保留原色
+        press(&mut ui, CoatTab(1));
+        press(&mut ui, CoatPalette(1));
+        assert!(ui.editing() && ui.caret().is_some());
+        assert!(ui.paste("#3F444F").is_some());
+        assert_eq!(ui.settings.coat_hex("marmalade", "fur2"), Some(0x3f444f));
+        press(&mut ui, CopyColor);
+        assert_eq!(ui.take_copy().as_deref(), Some("#3F444F"));
+        ui.key(Key::SelectAll);
+        assert_eq!(ui.paste("bad-hex"), None);
+        assert!(ui.color_edit.as_ref().unwrap().invalid);
+        assert_eq!(ui.settings.coat_hex("marmalade", "fur2"), Some(0x3f444f));
+        ui.key(Key::Escape);
+        ui.frame(0.6);
+        assert_eq!(ui.popup, None);
+
+        // 4. 每个角色分别记住自己的毛色，切角色重置部位选中项到主毛色；随机换装不改毛色
+        let shiba_idx = ui.all.iter().position(|c| c.id == "shiba").unwrap();
+        let marmalade_idx = ui.all.iter().position(|c| c.id == "marmalade").unwrap();
+        ui.wheel(5);
+        ui.frame(0.6);
+        press(&mut ui, Pick(shiba_idx));
+        assert_eq!(ui.coat_slot, 0);
+        assert_eq!(coat_tabs(&ui), vec![0, 1, 2, 3]);
+        assert!(!ui.settings.has_coat_override("shiba"));
+        press(&mut ui, CoatColor(0, 0x16171c));
+        assert_eq!(ui.settings.coat_hex("shiba", "fur"), Some(0x16171c));
+        assert_eq!(ui.settings.coat_hex("marmalade", "fur"), Some(0x8f99a6));
+
+        press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, Tab(wardrobe::SETS_TAB));
+        let sets_custom = ui.frame(0.6).2.data().to_vec();
+        press(&mut ui, Random);
+        assert_eq!(ui.settings.coat_hex("shiba", "fur"), Some(0x16171c), "随机换装不能改毛色");
+
+        // 5. 恢复默认只恢复当前角色，回到默认后与原始预览逐像素一致；且换装页套装缩略图随毛色更新
+        press(&mut ui, Page(PAGE_CHARACTERS));
+        press(&mut ui, CoatReset);
+        press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, Tab(wardrobe::SETS_TAB));
+        let sets_default = ui.frame(0.6).2.data().to_vec();
+        assert_ne!(sets_custom, sets_default, "换装页套装缩略图应显示改过的毛色");
+        press(&mut ui, Page(PAGE_CHARACTERS));
+        press(&mut ui, CoatColor(0, 0x16171c));
+        ui.wheel(-10);
+        ui.frame(0.6);
+        press(&mut ui, Pick(marmalade_idx));
+        press(&mut ui, CoatReset);
+        assert!(!ui.settings.has_coat_override("marmalade"));
+        assert_eq!(ui.settings.coat_hex("shiba", "fur"), Some(0x16171c), "恢复橘猫不应影响柴犬");
+        assert_eq!(preview_default, ui.frame(0.6).2.data(), "恢复默认后预览应与原图一致");
+
+        // 6. 鸭分类角色支持改毛色；图片角色不支持且无毛色操作按钮
+        let mut duck = ui.all[0].clone();
+        duck.id = "call-duck".into();
+        duck.name = "柯尔鸭".into();
+        duck.category = cat_core::Category::Duck;
+        let duck_idx = ui.all.len();
+        ui.all.push(duck);
+        let pic_idx = ui.all.len();
+        ui.all.push(sample_picture_character());
+        ui.dirty = true;
+        ui.frame(0.6);
+        press(&mut ui, CategoryFilter(Some(cat_core::Category::Duck)));
+        press(&mut ui, Pick(duck_idx));
+        press(&mut ui, CoatColor(0, 0xf2e2c6));
+        assert_eq!(ui.settings.coat_hex("call-duck", "fur"), Some(0xf2e2c6));
+
+        press(&mut ui, CategoryFilter(Some(cat_core::Category::Custom)));
+        press(&mut ui, Pick(pic_idx));
+        assert!(!ui
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, a)| matches!(a, CoatTab(_) | CoatColor(..) | CoatPalette(_) | CoatReset)));
     }
     #[test]
     fn actions_page_controls_and_preview() {
@@ -1911,6 +2086,25 @@ mod tests {
                 frame.save_png(dir.join(format!("{label}-{z}.png"))).unwrap();
             };
             shot(&mut ui, "01-characters");
+            press(&mut ui, CoatColor(0, 0x8f99a6));
+            press(&mut ui, CoatTab(1));
+            press(&mut ui, CoatColor(1, 0x3f444f));
+            shot(&mut ui, "01d-characters-coat-edited");
+            press(&mut ui, CoatPalette(1));
+            shot(&mut ui, "01e-characters-coat-picker");
+            press(&mut ui, Cancel);
+            press(&mut ui, CoatReset);
+            let hamster_idx = ui.all.iter().position(|c| c.id == "hamster").unwrap();
+            let marmalade_idx = ui.all.iter().position(|c| c.id == "marmalade").unwrap();
+            ui.wheel(5);
+            ui.frame(0.6);
+            press(&mut ui, Pick(hamster_idx));
+            press(&mut ui, CoatColor(0, 0xf2e2c6));
+            shot(&mut ui, "01g-characters-coat-5slots");
+            press(&mut ui, CoatReset);
+            ui.wheel(-10);
+            ui.frame(0.6);
+            press(&mut ui, Pick(marmalade_idx));
             press(&mut ui, CategoryFilter(Some(cat_core::Category::Dog)));
             shot(&mut ui, "01c-characters-dogs");
             press(&mut ui, CategoryFilter(None));
@@ -2046,6 +2240,7 @@ mod tests {
             ui.settings.selected = "custom-picture".into();
             ui.dirty = true;
             ui.frame(0.6);
+            shot(&mut ui, "01f-characters-picture-coat");
             press(&mut ui, Page(PAGE_WARDROBE));
             shot(&mut ui, "12-picture");
             press(&mut ui, Page(PAGE_SETTINGS));

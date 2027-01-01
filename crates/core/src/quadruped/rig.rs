@@ -556,6 +556,126 @@ impl super::Quadruped {
     }
 }
 
+fn luma(c: Rgb) -> f32 {
+    c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11
+}
+
+fn color_dist(a: Rgb, b: Rgb) -> f32 {
+    (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
+}
+
+fn mix_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+fn pick_contrast(bgs: [Rgb; 2]) -> Rgb {
+    const CANDIDATES: [Rgb; 3] = [[0.12, 0.09, 0.08], [0.90, 0.86, 0.80], [0.68, 0.50, 0.34]];
+    let mut best = CANDIDATES[0];
+    let mut best_d = -1.0f32;
+    for c in CANDIDATES {
+        let d = color_dist(c, bgs[0]).min(color_dist(c, bgs[1]));
+        if d > best_d {
+            best_d = d;
+            best = c;
+        }
+    }
+    best
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct CoatFlags {
+    pub customized: bool,
+    pub nose_customized: bool,
+}
+
+/// 仅在用户改过毛色时保障深浅极端毛色下眼睛、闭眼线和微笑嘴角仍看得清，不改动着色器，未改毛色时逐比特不变。
+fn face_colors(
+    spec: &QuadrupedSpec,
+    eyes: Eyes,
+    eye_open: f32,
+    coat_flags: CoatFlags,
+) -> (Rgb, Rgb, f32, Option<Rgb>) {
+    let mut eye_col = spec.eyes.color;
+    let mut pupil_col = spec.eyes.pupil;
+    let mut pupil_size = spec.eyes.pupil_size;
+    let mut nose_col = spec.nose.as_ref().map(|n| n.color);
+    if !coat_flags.customized {
+        return (eye_col, pupil_col, pupil_size, nose_col);
+    }
+
+    let coat = &spec.coat;
+    let eye_bgs = match coat.pattern {
+        super::Pattern::Points => [coat.fur2, coat.fur2],
+        super::Pattern::Husky if !coat.blaze => [coat.fur2, coat.fur2],
+        super::Pattern::Patches => [coat.fur, coat.fur2],
+        _ => [coat.fur, coat.fur],
+    };
+    let min_dist = |c: Rgb| color_dist(c, eye_bgs[0]).min(color_dist(c, eye_bgs[1]));
+
+    let closed_or_happy =
+        matches!(eyes, Eyes::Closed | Eyes::Happy) || (eyes == Eyes::Open && eye_open < 0.25);
+    if closed_or_happy {
+        // 与 cat.wgsl 闭眼/开心眼选色逻辑一致，检测其输出与眼睛底毛的对比度。
+        let mut wgsl_c = spec.eyes.pupil;
+        if color_dist(spec.eyes.color, coat.fur) > 0.5 && spec.eyes.pupil_size < 0.8 {
+            wgsl_c = spec.eyes.color;
+        }
+        if color_dist(wgsl_c, coat.fur) < 0.3 {
+            wgsl_c = spec.eyes.color;
+        }
+        if min_dist(wgsl_c) < 0.55 {
+            let chosen = if min_dist(spec.eyes.pupil) >= 0.65 {
+                spec.eyes.pupil
+            } else if min_dist(spec.eyes.color) >= 0.65 {
+                spec.eyes.color
+            } else {
+                pick_contrast(eye_bgs)
+            };
+            eye_col = chosen;
+            pupil_col = chosen;
+        }
+    } else if eyes == Eyes::Dizzy {
+        if min_dist(eye_col) < 0.55 {
+            eye_col = if min_dist(spec.eyes.pupil) >= 0.65 { spec.eyes.pupil } else { pick_contrast(eye_bgs) };
+        }
+    } else {
+        // 睁眼：若虹膜与瞳孔都与眼周毛色过近（如黑眼角色改纯黑毛），抬亮虹膜边缘并留出环宽。
+        let hidden = eye_bgs
+            .iter()
+            .any(|&bg| color_dist(eye_col, bg) < 0.48 && color_dist(pupil_col, bg) < 0.48);
+        if hidden {
+            eye_col = pick_contrast(eye_bgs);
+            pupil_size = pupil_size.min(0.74);
+        } else if pupil_size < 0.65 && min_dist(eye_col) < 0.35 {
+            eye_col = mix_rgb(eye_col, pick_contrast(eye_bgs), 0.35);
+        }
+    }
+
+    // 未手动改鼻子颜色时，若下脸/口鼻底毛过暗导致默认鼻头与微笑嘴角融进毛色，轻微拉开对比。
+    if !coat_flags.nose_customized {
+        if let Some(nc) = nose_col {
+            let mouth_bg = if let Some(mc) = spec.muzzle.as_ref().and_then(|m| m.color) {
+                mc
+            } else {
+                match coat.pattern {
+                    super::Pattern::Tuxedo
+                    | super::Pattern::Points
+                    | super::Pattern::Urajiro
+                    | super::Pattern::Husky
+                    | super::Pattern::Mask => coat.fur2,
+                    super::Pattern::Feather => mix_rgb(coat.fur, coat.fur2, 0.30),
+                    _ => coat.fur,
+                }
+            };
+            if color_dist(nc, mouth_bg) < 0.38 {
+                nose_col = Some(if luma(mouth_bg) < 0.35 { [0.42, 0.38, 0.36] } else { [0.16, 0.13, 0.12] });
+            }
+        }
+    }
+
+    (eye_col, pupil_col, pupil_size, nose_col)
+}
+
 pub(super) fn build(
     pose: &Pose,
     tail_upright: f32,
@@ -563,6 +683,7 @@ pub(super) fn build(
     worn: &Dressed,
     state: &State,
     eyes: Eyes,
+    coat_flags: CoatFlags,
 ) -> RigFrame {
     let time = state.time;
     let pose = &scaled_pose(pose, spec, state);
@@ -632,6 +753,7 @@ pub(super) fn build(
     let lum = coat.fur[0] * 0.3 + coat.fur[1] * 0.59 + coat.fur[2] * 0.11;
     let line = coat.fur.map(|x| if lum < 0.25 { x + (1.0 - x) * 0.26 } else { x * 0.72 });
     let nose = spec.nose.as_ref();
+    let (eye_col, pupil_col, pupil_size, nose_col) = face_colors(spec, eyes, pose.eye_open, coat_flags);
     let spinner = if state.act == Act::Loading { frac(time * 1.1) } else { -1.0 };
     // 屁股上的小「x」：跟躯干一起走；长尾角色放在尾根与下腹花纹之间（蓬尾按蓬松度略下移），坐姿温和下移避免埋地，短圆尾按尾球相对臀部比例下移。
     let tail_drop = match spec.tail {
@@ -657,16 +779,16 @@ pub(super) fn build(
         head_u: r.view_dir(r.u).with(0.0),
         fur: rgb(coat.fur, 1.0),
         fur2: rgb(coat.fur2, 1.0),
-        eye: rgb(spec.eyes.color, 1.0),
-        pupil: rgb(spec.eyes.pupil, 1.0),
+        eye: rgb(eye_col, 1.0),
+        pupil: rgb(pupil_col, 1.0),
         outline: rgb(spec.outline, 1.0),
         line: rgb(line, 1.0),
         inner: maybe(spec.ears.inner),
         socks: maybe(coat.socks),
         muzzle: maybe(spec.muzzle.as_ref().and_then(|m| m.color)),
-        nose: nose.map_or([0.0; 4], |n| rgb(n.color, n.reach)),
+        nose: nose.map_or([0.0; 4], |n| rgb(nose_col.unwrap_or(n.color), n.reach)),
         p1: [coat.pattern as u8 as f32, 3.4 * spec.outline_width, eyes as u8 as f32, pose.eye_open],
-        p2: [pose.mouth, spinner, spec.eyes.pupil_size, spec.eyes.size],
+        p2: [pose.mouth, spinner, pupil_size, spec.eyes.size],
         p3: [0.17, flag(spec.ears.shape == EarShape::Round), flag(coat.blaze), flag(spec.ears.both_marked)],
         p4: nose.map_or([0.0; 4], |n| [n.width, n.height, n.drop, flag(n.smile)]),
         butt: butt_f.with(butt_arm),

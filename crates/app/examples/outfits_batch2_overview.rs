@@ -676,8 +676,72 @@ fn main() {
             ("女仆连衣裙", single("maid-dress")),
             ("女仆围裙（单穿）", single("maid-apron")),
             ("女仆小皮鞋", single("maid-shoes")),
-            ("女仆套装", maid_set),
+            ("女仆套装", maid_set.clone()),
         ],
         &dir.join("closeup_maid.png"),
     );
+
+    // 3x 高清专项复核图（每格 3.0x 渲染并紧裁角色区域，逐条对照复核意见）
+    let zoom_rows: Vec<(&str, Outfit, Vec<(&str, State)>)> = {
+        let std4 = || {
+            vec![
+                ("正面", State::still(Act::Idle, 0.6, -PI / 2.0, 1.6)),
+                ("斜侧面", State::still(Act::Idle, 0.6, -PI / 2.0 + 0.72, 1.6)),
+                ("侧面", State::still(Act::Idle, 0.6, -0.06, 1.6)),
+                ("背面", State::still(Act::Idle, 0.6, PI / 2.0, 1.6)),
+            ]
+        };
+        let mut sleep_views = std4();
+        sleep_views[0] = ("睡觉·斜前", State::still(Act::Sleep, 1.2, -0.8, 1.6));
+        sleep_views[1] = ("睡觉·侧面", State::still(Act::Sleep, 1.2, -0.06, 1.6));
+        sleep_views[2] = ("睡觉·正面", State::still(Act::Sleep, 1.2, -PI / 2.0, 1.6));
+        sleep_views[3] = ("睡觉·背面", State::still(Act::Sleep, 1.2, PI / 2.0, 1.6));
+        vec![
+            ("围裙单穿 (3x)", single("maid-apron"), std4()),
+            ("女仆套装 (3x)", maid_set.clone(), std4()),
+            ("女仆睡觉 (3x)", maid_set, sleep_views),
+            ("行商背心 (3x)", single("merchant-vest"), std4()),
+            ("贝雷帽 (3x)", single("beret"), std4()),
+            ("巫师帽 (3x)", single("wizard-hat"), std4()),
+            ("海盗帽 (3x)", single("pirate-hat"), std4()),
+            ("骑士头盔 (3x)", single("knight-helm"), std4()),
+        ]
+    };
+    let (tw, th, lw, hh, pad) = (440u32, 440u32, 220u32, 54u32, 10u32);
+    let cols = 4u32;
+    let w = pad + lw + cols * (tw + pad);
+    let h = pad + hh + zoom_rows.len() as u32 * (th + pad);
+    let mut zsheet = Pixmap::new(w, h).unwrap();
+    zsheet.fill(color(BG));
+    fill_rect(&mut zsheet, pad as f32, pad as f32, (w - 2 * pad) as f32, (hh - pad) as f32, HEADER_BG);
+    draw_text(&mut zsheet, &font, pad as f32 + (lw - pad) as f32 * 0.5, pad as f32 + (hh - pad) as f32 * 0.5, "3x 专项复核", 20.0, FG);
+    for (ci, col_name) in ["正面 / 视角1", "斜侧面 / 视角2", "侧面 / 视角3", "背面 / 视角4"].iter().enumerate() {
+        let x = pad + lw + ci as u32 * (tw + pad);
+        draw_text(&mut zsheet, &font, x as f32 + tw as f32 * 0.5, pad as f32 + (hh - pad) as f32 * 0.5, col_name, 18.0, FG);
+    }
+    for (ri, (label, outfit, states)) in zoom_rows.iter().enumerate() {
+        let y = pad + hh + ri as u32 * (th + pad);
+        fill_rect(&mut zsheet, pad as f32, y as f32, (lw - pad) as f32, th as f32, ROW_BG);
+        draw_text(&mut zsheet, &font, pad as f32 + (lw - pad) as f32 * 0.5, y as f32 + th as f32 * 0.5, label, 18.0, FG);
+        for (ci, (_, st)) in states.iter().enumerate() {
+            let x = pad + lw + ci as u32 * (tw + pad);
+            fill_rect(&mut zsheet, x as f32, y as f32, tw as f32, th as f32, TILE_BG);
+            let (img, problems) = gpu.dressed(cat, outfit, Wardrobe::builtin(), st, 3.0).unwrap();
+            assert!(problems.is_empty(), "{label}: {problems:?}");
+            let (iw, ih) = img.dimensions();
+            let (mut l, mut r, mut u, mut b) = (iw, 0u32, ih, 0u32);
+            for (px, py, p) in img.enumerate_pixels() {
+                if p[3] > 8 {
+                    l = l.min(px);
+                    r = r.max(px);
+                    u = u.min(py);
+                    b = b.max(py);
+                }
+            }
+            let cropped = image::imageops::crop_imm(&img, l, u, (r - l + 1).max(1), (b - u + 1).max(1)).to_image();
+            blit_fit(&mut zsheet, &cropped, x as f32 + 12.0, y as f32 + 12.0, (tw - 24) as f32, (th - 24) as f32);
+        }
+    }
+    zsheet.save_png(dir.join("zoom_fixes_3x.png")).unwrap();
+    println!("saved {} ({}x{})", dir.join("zoom_fixes_3x.png").display(), w, h);
 }

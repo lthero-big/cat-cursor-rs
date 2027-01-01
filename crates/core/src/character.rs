@@ -95,6 +95,14 @@ pub enum Look {
 }
 
 impl Character {
+    /// 列出这个角色改了看得出变化的颜色部位。图片角色不支持改毛色，返回空列表。
+    pub fn color_slots(&self) -> Vec<ColorSlot> {
+        match &self.look {
+            Look::Quadruped(s) => s.color_slots(),
+            Look::Picture(_) => Vec::new(),
+        }
+    }
+
     /// 读取一个角色。`file` 只用于错误信息；`image` 按文件名取图片，图片角色才会用到。
     pub fn parse(
         file: &str,

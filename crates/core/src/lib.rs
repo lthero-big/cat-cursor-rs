@@ -32,6 +32,7 @@ pub use outfit::{
 };
 pub use picture::{PictureFrame, PictureSpec, Placement};
 pub use puppet::{Body, Drawing, Puppet};
+pub use quadruped::ColorSlot;
 pub use reader::LoadError;
 pub use rng::Rng;
 pub use state::{Gaze, State};

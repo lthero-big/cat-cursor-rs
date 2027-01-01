@@ -57,6 +57,7 @@ fn preset_card(
     p: &mut Canvas,
     c: &Character,
     o: &Outfit,
+    coat: &[(&str, [f32; 3])],
     x: i32,
     y: i32,
     name: &str,
@@ -67,7 +68,7 @@ fn preset_card(
     let picked = look == o;
     p.panel(x, y, 190, 94, picked);
     p.hit(x, y, 190, 94, load);
-    p.icon(c, look, x + 43, y + 47, 70, 68);
+    p.icon(c, look, coat, x + 43, y + 47, 70, 68);
     p.label(x + 126, y + 47, 92, name, 16, INK);
     if picked {
         p.check(x + 174, y + 16)
@@ -90,6 +91,7 @@ pub fn paint(
     head_group: usize,
     scroll: &mut i32,
 ) -> i32 {
+    let coat = s.coat_colors(&c.id);
     let sets = cat_core::builtin_sets();
     let presets: Vec<_> = s.presets.iter().enumerate().filter_map(|(i, v)| Some((i, preset(v)?))).collect();
     let rows = |n: usize, per: usize| n.div_ceil(per) as i32;
@@ -103,14 +105,14 @@ pub fn paint(
         *scroll = (*scroll).clamp(0, max);
         let [tabs, sets_title, sets_grid, saved] = [142, content_y, sets_grid, saved].map(|y| y - *scroll);
 
-        draw_tabs(p, c, o, tab, tabs);
+        draw_tabs(p, c, o, &coat, tab, tabs);
         p.text(344, sets_title + 8, "主题套装", 18, INK, true);
         p.text(430, sets_title + 9, "点击一键穿齐，穿后可自由改色或单件替换", 13, MUTED, false);
         for (j, set) in sets.iter().enumerate() {
             let (x, y) = (344 + j as i32 % 3 * 201, sets_grid + j as i32 / 3 * 106);
-            preset_card(p, c, o, x, y, set.name, &set.outfit, LoadSet(j), None);
+            preset_card(p, c, o, &coat, x, y, set.name, &set.outfit, LoadSet(j), None);
         }
-        draw_saved(p, c, o, &presets, saved);
+        draw_saved(p, c, o, &coat, &presets, saved);
         return max;
     }
 
@@ -132,7 +134,7 @@ pub fn paint(
     *scroll = (*scroll).clamp(0, max);
     let [tabs, filters, cards, colors, saved] = [142, content_y, cards, colors, saved].map(|y| y - *scroll);
 
-    draw_tabs(p, c, o, tab, tabs);
+    draw_tabs(p, c, o, &coat, tab, tabs);
 
     if filter_bar {
         for (gi, title) in HEAD_GROUPS.iter().enumerate() {
@@ -209,11 +211,11 @@ pub fn paint(
         }
     }
 
-    draw_saved(p, c, o, &presets, saved);
+    draw_saved(p, c, o, &coat, &presets, saved);
     max
 }
 
-fn draw_tabs(p: &mut Canvas, c: &Character, o: &Outfit, tab: usize, tabs: i32) {
+fn draw_tabs(p: &mut Canvas, c: &Character, o: &Outfit, coat: &[(&str, [f32; 3])], tab: usize, tabs: i32) {
     let w = Wardrobe::builtin();
     for (i, slot) in Slot::ALL.into_iter().enumerate() {
         let (x, y) = (344 + i as i32 % 4 * 150, tabs + i as i32 / 4 * 52);
@@ -241,14 +243,21 @@ fn draw_tabs(p: &mut Canvas, c: &Character, o: &Outfit, tab: usize, tabs: i32) {
     let sets = cat_core::builtin_sets();
     let preview = sets.iter().find(|s| &s.outfit == o).or_else(|| sets.first());
     if let Some(set) = preview {
-        p.icon(c, &set.outfit, x + 25, y + 24, 34, 34);
+        p.icon(c, &set.outfit, coat, x + 25, y + 24, 34, 34);
     }
     p.text(x + 52, y + 24, "套装", 14, if i == tab { RED } else { MUTED }, true);
     p.text(-x - 122, y + 24, &sets.len().to_string(), 12, if i == tab { RED } else { 0xa5968a }, false);
     p.hit(x, y, 142, 48, Tab(i))
 }
 
-fn draw_saved(p: &mut Canvas, c: &Character, o: &Outfit, presets: &[(usize, (String, Outfit))], saved: i32) {
+fn draw_saved(
+    p: &mut Canvas,
+    c: &Character,
+    o: &Outfit,
+    coat: &[(&str, [f32; 3])],
+    presets: &[(usize, (String, Outfit))],
+    saved: i32,
+) {
     p.text(344, saved, "已保存的搭配", 18, INK, true);
     p.button(806, saved - 17, 130, "＋ 保存当前搭配", Save, false);
     if presets.is_empty() {
@@ -256,7 +265,7 @@ fn draw_saved(p: &mut Canvas, c: &Character, o: &Outfit, presets: &[(usize, (Str
     }
     for (j, (i, (name, look))) in presets.iter().enumerate() {
         let (x, y) = (344 + j as i32 % 3 * 201, saved + 33 + j as i32 / 3 * 106);
-        preset_card(p, c, o, x, y, name, look, Load(*i), Some(Delete(*i)));
+        preset_card(p, c, o, coat, x, y, name, look, Load(*i), Some(Delete(*i)));
     }
 }
 pub(super) fn swatch(p: &mut Canvas, x: i32, y: i32, color: u32, on: bool) {
@@ -278,10 +287,16 @@ pub fn popup(
     color_edit: Option<&input::ColorEdit>,
 ) {
     p.hit(0, 0, 960, 640, Cancel);
+    let coat = s.coat_colors(&c.id);
     match a {
-        Palette(..) | OutlinePalette => {
+        Palette(..) | OutlinePalette | CoatPalette(_) => {
             let title = match a {
                 Palette(slot, k) => format!("{} · {}", slot_name(slot), part(k)),
+                CoatPalette(k) => {
+                    let slots = c.color_slots();
+                    let label = slots.get(k).map_or("毛色", |s| s.label);
+                    format!("毛色 · {label}")
+                }
                 _ => "描边颜色".into(),
             };
             p.panel(600, 214, 324, 276, false);
@@ -322,7 +337,7 @@ pub fn popup(
             }
         }
         Save => {
-            dialog(p, c, o, "保存当前搭配", ConfirmSave(label(text.0)), "保存");
+            dialog(p, c, o, &coat, "保存当前搭配", ConfirmSave(label(text.0)), "保存");
             p.panel(516, 364, 248, 36, false);
             let shown = if text.0.is_empty() { "输入名称" } else { text.0 };
             let wide = p.width(shown, 15);
@@ -336,7 +351,7 @@ pub fn popup(
         }
         Delete(i) => {
             if let Some((name, look)) = s.presets.get(i).and_then(preset) {
-                dialog(p, c, &look, &format!("删除“{name}”？"), ConfirmDelete(i), "删除")
+                dialog(p, c, &look, &coat, &format!("删除“{name}”？"), ConfirmDelete(i), "删除")
             }
         }
         _ => (),
@@ -347,12 +362,12 @@ fn knob(p: &mut Canvas, x: i32, y: i32, color: u32) {
     p.dot(x, y, 9, WHITE);
     p.dot(x, y, 7, color)
 }
-fn dialog(p: &mut Canvas, c: &Character, o: &Outfit, title: &str, a: Action, ok: &str) {
+fn dialog(p: &mut Canvas, c: &Character, o: &Outfit, coat: &[(&str, [f32; 3])], title: &str, a: Action, ok: &str) {
     let tall = matches!(a, ConfirmSave(_)) as i32 * 46;
     p.panel(476, 230, 328, 212 + tall, false);
     p.hit(476, 230, 328, 212 + tall, Hold);
     p.label(640, 260, 290, title, 18, INK);
-    p.icon(c, o, 640, 316, 86, 78);
+    p.icon(c, o, coat, 640, 316, 86, 78);
     p.button(522, 382 + tall, 106, "取消", Cancel, false);
     p.button(652, 382 + tall, 106, ok, a, true)
 }
