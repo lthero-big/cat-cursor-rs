@@ -307,7 +307,7 @@ impl State {
     pub fn spin(&self) -> f32 {
         self.spin_offset
             + match self.act {
-                Act::Idle => self.idle_move.map_or(0.0, |m| m.turn(self.t)),
+                Act::Idle => self.idle_move.as_ref().map_or(0.0, |m| m.turn(self.t)),
                 Act::Purr => smooth(self.t / 2.0) * 2.0 * PI,
                 Act::Fall => smooth(self.t / 0.8) * 4.0 * PI,
                 _ => 0.0,

@@ -88,6 +88,7 @@ impl Scene {
         settings: &cat_settings::Settings,
     ) -> Self {
         let mut cat = Follower::new(character.anchor, seed);
+        cat.set_moves(catalog.as_deref().map_or_else(|| cat_core::MoveLibrary::builtin().clone(), |c| c.moves.clone()));
         Self::configure(&mut cat, settings);
         Self::from_state(character.clone(), catalog, cat, 1., settings)
     }
@@ -133,6 +134,7 @@ impl Scene {
         let next = catalog.selected(&settings.selected).clone();
         let outfit = crate::studio::outfit_with(settings, &next, &catalog.wardrobe);
         self.character = next;
+        self.cat.set_moves(catalog.moves.clone());
         self.catalog = Some(catalog);
         self.cat.anchor = self.character.anchor;
         self.skin_id = next_skin_id();
@@ -177,6 +179,7 @@ impl Scene {
     /// 在帧边界切换完整目录，保留跟随、拖动、动作进度及缩放。
     /// 当前角色外观发生变化时，经短暂淡出淡入再替换外形并保留姿势连续性，不跳回目标姿势。
     pub fn reload(&mut self, catalog: Arc<cat_update::content::Catalog>, settings: &cat_settings::Settings) {
+        self.cat.set_moves(catalog.moves.clone());
         let next = catalog.selected(&settings.selected);
         let next_outfit = crate::studio::outfit_with(settings, next, &catalog.wardrobe);
         if !matches!(self.transition, Some(Transition { phase: FadePhase::Out { .. }, .. }))
@@ -534,7 +537,12 @@ mod tests {
         let mut scene = Scene::new(&all[0], 1, &settings);
         scene.cat.size = 1.27;
         scene.dpi = 1.5;
-        let mut catalog = Catalog { version: BUILTIN, characters: all.clone(), wardrobe: Wardrobe::builtin().clone() };
+        let mut catalog = Catalog {
+            version: BUILTIN,
+            characters: all.clone(),
+            wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
+        };
         let mut hat = catalog.wardrobe.in_slot(Slot::Head).next().unwrap().clone();
         hat.id = "new-hat".into();
         catalog.wardrobe.overlay(hat, true);
@@ -546,7 +554,12 @@ mod tests {
         assert_eq!(scene.cat.size, 1.27);
         assert_eq!(scene.dpi, 1.5);
         assert!(scene.wear(&outfit).is_empty());
-        let removed = Arc::new(Catalog { version: BUILTIN, characters: all.clone(), wardrobe: Wardrobe::builtin().clone() });
+        let removed = Arc::new(Catalog {
+            version: BUILTIN,
+            characters: all.clone(),
+            wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
+        });
         scene.reload(removed, &settings);
         assert_eq!(scene.wear(&outfit).len(), 1);
         assert_eq!(settings.outfits[&all[0].id], outfit.to_json());
@@ -578,6 +591,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: updated_chars,
             wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
         });
         let skin_before = scene.skin_id;
         scene.reload(next, &settings);
@@ -610,7 +624,12 @@ mod tests {
 
         // 当前选中的扩展角色在下一版内容包中被移除时，淡入淡出切回首个内置角色，且保留原存档。
         settings.selected = "removed-pack-cat".into();
-        let fallback = Arc::new(Catalog { version: BUILTIN, characters: all.clone(), wardrobe: Wardrobe::builtin().clone() });
+        let fallback = Arc::new(Catalog {
+            version: BUILTIN,
+            characters: all.clone(),
+            wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
+        });
         scene.reload(fallback, &settings);
         for _ in 0..30 {
             scene.step(1. / 60., &MouseSample::default(), options);
@@ -652,6 +671,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: updated_chars,
             wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
         });
         scene.reload(updated_catalog, &settings);
         for _ in 0..30 {
@@ -680,6 +700,7 @@ mod tests {
             version: cat_update::Version(1, 1, 0),
             characters: with_pack,
             wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
         });
         scene.reload(with_pack_cat, &settings);
         for _ in 0..30 {
@@ -692,6 +713,7 @@ mod tests {
             version: BUILTIN,
             characters: all.clone(),
             wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
         });
         scene.reload(removed_cat, &settings);
         for _ in 0..30 {
@@ -786,7 +808,12 @@ mod tests {
         chars.push(pack_cat);
         let mut wardrobe = Wardrobe::builtin().clone();
         wardrobe.overlay(pack_hat, true);
-        let catalog = Arc::new(Catalog { version: cat_update::Version(1, 0, 0), characters: chars, wardrobe });
+        let catalog = Arc::new(Catalog {
+            version: cat_update::Version(1, 0, 0),
+            characters: chars,
+            wardrobe,
+            moves: cat_core::MoveLibrary::builtin().clone(),
+        });
         settings.outfits.insert("pack-cat".into(), ext_outfit.to_json());
         let mut scene = Scene::new(&builtins[0], 1, &settings);
         scene.apply_initial_catalog(catalog, &settings);
@@ -824,7 +851,12 @@ mod tests {
         chars.push(pack_cat);
         let mut wardrobe = Wardrobe::builtin().clone();
         wardrobe.overlay(pack_hood, true);
-        let catalog = Arc::new(Catalog { version: cat_update::Version(1, 0, 0), characters: chars, wardrobe });
+        let catalog = Arc::new(Catalog {
+            version: cat_update::Version(1, 0, 0),
+            characters: chars,
+            wardrobe,
+            moves: cat_core::MoveLibrary::builtin().clone(),
+        });
 
         scene.reload(catalog, &settings);
         assert!(scene.transition.is_none(), "穿着第二批服装安装内容包不应触发淡出淡入闪烁");
@@ -851,6 +883,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: builtins.clone(),
             wardrobe: w_v1,
+            moves: cat_core::MoveLibrary::builtin().clone(),
         });
 
         // 存档里穿着 pack-dress（body）+ 内置 maid-apron（back，requires body）
@@ -874,6 +907,7 @@ mod tests {
             version: cat_update::Version(2, 0, 0),
             characters: builtins.clone(),
             wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
         });
         scene.reload(v2.clone(), &settings);
         let _ = scene.draw();
@@ -1136,7 +1170,7 @@ mod tests {
             Clear,
             Load(0),
         ]) {
-            edit(&mut settings, &all, Wardrobe::builtin(), action, 0., 42);
+            edit(&mut settings, &all, Wardrobe::builtin(), cat_core::MoveLibrary::builtin(), action, 0., 42);
             scene.apply(&settings, action.changes_outfit());
             let actual = rig(&scene);
             let saved = rig(&Scene::new(cat, 7, &settings));
@@ -1167,7 +1201,12 @@ mod tests {
         wardrobe.overlay(pack_hat, true);
         wardrobe.overlay(pack_dress, true);
         wardrobe.overlay(pack_apron, true);
-        let catalog = Arc::new(Catalog { version: cat_update::Version(1, 0, 0), characters: chars, wardrobe });
+        let catalog = Arc::new(Catalog {
+            version: cat_update::Version(1, 0, 0),
+            characters: chars,
+            wardrobe,
+            moves: cat_core::MoveLibrary::builtin().clone(),
+        });
 
         let pack_hat_idx = catalog.wardrobe.items().iter().position(|g| g.id == "pack-hat").unwrap();
         let pack_apron_idx = catalog.wardrobe.items().iter().position(|g| g.id == "pack-apron").unwrap();
@@ -1190,7 +1229,7 @@ mod tests {
                 Clear,
                 Load(0),
             ]) {
-                edit(&mut settings, &catalog.characters, &catalog.wardrobe, action, 0., 42);
+                edit(&mut settings, &catalog.characters, &catalog.wardrobe, &catalog.moves, action, 0., 42);
                 let rebuilt = scene.sync_settings(
                     &catalog.characters,
                     Some(catalog.clone()),
@@ -1496,7 +1535,12 @@ fn reload_content_pack_while_using_call_duck_keeps_duck_without_flicker_and_disp
     pack_hat.id = "pack-duck-hat".into();
     wardrobe.overlay(pack_hat, true);
 
-    let catalog = Arc::new(Catalog { version: cat_update::Version(1, 0, 0), characters: chars, wardrobe });
+    let catalog = Arc::new(Catalog {
+        version: cat_update::Version(1, 0, 0),
+        characters: chars,
+        wardrobe,
+        moves: cat_core::MoveLibrary::builtin().clone(),
+    });
     scene.reload(Arc::clone(&catalog), &settings);
     assert_eq!(scene.character.id, "duck", "安装内容包后不应切换当前正在使用的柯尔鸭");
     assert_eq!(scene.alpha, 255, "柯尔鸭外观未变化时不应淡出或闪烁");
@@ -1533,6 +1577,7 @@ fn reload_content_pack_while_using_call_duck_keeps_duck_without_flicker_and_disp
         version: cat_update::Version(1, 1, 0),
         characters: updated_chars,
         wardrobe: Wardrobe::builtin().clone(),
+        moves: cat_core::MoveLibrary::builtin().clone(),
     });
     scene.reload(updated_catalog, &settings);
     assert_eq!(scene.skin_id, skin_before, "刚触发更新时应先淡出再替换");
@@ -1556,4 +1601,51 @@ fn reload_content_pack_while_using_call_duck_keeps_duck_without_flicker_and_disp
     assert_eq!(scene.character.id, "duck");
     assert!(swapped_delta.expect("应完成外观替换") < 6.0, "两足原地替换不应跳姿");
     let _ = BUILTIN;
+}
+
+#[test]
+fn reload_moves_plays_new_move_and_smoothly_finishes_removed_move() {
+    use cat_update::content::Catalog;
+
+    let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+    let all = cat_core::builtins();
+    let settings = cat_settings::Settings::default();
+    let mut scene = Scene::new(&all[0], 1, &settings);
+
+    let mut pack_spin_v: serde_json::Value =
+        serde_json::from_str(include_str!("../../core/moves/05-spin.json")).unwrap();
+    pack_spin_v["id"] = "pack-spin".into();
+    let pack_spin = cat_core::IdleMove::parse("pack-spin.json", &serde_json::to_vec(&pack_spin_v).unwrap()).unwrap();
+    let mut moves_v1 = cat_core::MoveLibrary::builtin().clone();
+    moves_v1.overlay(pack_spin.clone(), true);
+
+    let v1 = Arc::new(Catalog {
+        version: cat_update::Version(1, 0, 0),
+        characters: all.clone(),
+        wardrobe: Wardrobe::builtin().clone(),
+        moves: moves_v1,
+    });
+    scene.reload(v1, &settings);
+    assert_eq!(scene.alpha, 255, "仅新增动作不应触发角色淡出闪烁");
+    assert!(scene.cat.moves.get("pack-spin").is_some());
+
+    // 触发播放新动作至中途，随后热替换为不包含该动作的内容包
+    scene.cat.try_idle_move(pack_spin);
+    for _ in 0..30 {
+        scene.step(1. / 60., &MouseSample::default(), options);
+    }
+    assert_eq!(scene.cat.state.idle_move.as_ref().map(|m| m.id()), Some("pack-spin"));
+
+    let v2 = Arc::new(Catalog {
+        version: cat_update::Version(2, 0, 0),
+        characters: all,
+        wardrobe: Wardrobe::builtin().clone(),
+        moves: cat_core::MoveLibrary::builtin().clone(),
+    });
+    scene.reload(v2, &settings);
+    assert_eq!(scene.cat.state.idle_move, None, "移除正在播放的动作应立即进入平滑收尾");
+    for _ in 0..30 {
+        scene.step(1. / 60., &MouseSample::default(), options);
+        let _ = scene.draw();
+    }
 }

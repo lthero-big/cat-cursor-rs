@@ -1,6 +1,6 @@
 //! 动作页：闲置行为开关、按分类展示的闲置小动作卡片与闲置玩具选择。
 use super::{paint::*, *};
-use cat_core::{IdleGroup, IdleMove};
+use cat_core::{IdleGroup, MoveLibrary};
 
 /// 滚动内容从这里开始，上面是固定的标题栏与页面标题。
 pub const TOP: i32 = 138;
@@ -15,22 +15,23 @@ pub fn paint(
     p: &mut Canvas,
     c: &Character,
     w: &Wardrobe,
+    moves: &MoveLibrary,
     s: &Settings,
     o: &Outfit,
     coat: &[(&str, [f32; 3])],
     outline: (f32, Option<[f32; 3]>),
-    hovered: Option<IdleMove>,
-    selected_move: Option<IdleMove>,
+    hovered: Option<&str>,
+    selected_move: Option<&str>,
     scroll: &mut i32,
-) -> (i32, Option<(IdleMove, Rect, i32)>, Vec<(Rect, IdleMove)>) {
+) -> (i32, Option<(String, Rect, i32)>, Vec<(Rect, String)>) {
     let active = hovered.or(selected_move);
-    let enabled_total = IdleMove::SPECS.iter().filter(|spec| s.idle_move_enabled(spec.id)).count();
+    let enabled_total = moves.items().iter().filter(|mv| s.idle_move_enabled(mv.id())).count();
 
-    // 先算出各段内容高度以限制滚动范围（完全数据驱动，新增 IdleMove::SPECS 自动排版）。
+    // 先算出各段内容高度以限制滚动范围（完全数据驱动，内容包新增动作自动排版）。
     let mut y_cursor = 148 + 44 + 14; // 顶部两个并排开关行
-    let mut groups_layout: Vec<(IdleGroup, Vec<&cat_core::IdleSpec>, i32)> = Vec::new();
+    let mut groups_layout: Vec<(IdleGroup, Vec<(usize, &cat_core::IdleMove)>, i32)> = Vec::new();
     for group in IdleGroup::ALL {
-        let items: Vec<_> = IdleMove::SPECS.iter().filter(|spec| spec.group == group).collect();
+        let items: Vec<_> = moves.items().iter().enumerate().filter(|(_, mv)| mv.group() == group).collect();
         if items.is_empty() {
             continue;
         }
@@ -64,18 +65,18 @@ pub fn paint(
         p.hit(646, top_y, 290, 44, Toggle(Field::Bat));
     }
 
-    // 2. 分组展示所有闲置小动作卡片（来自 IdleMove::SPECS）
+    // 2. 分组展示所有闲置小动作卡片（来自 MoveLibrary）
     let mut active_stage = None;
     let mut visible_cards = Vec::new();
     for (group, items, raw_header_y) in groups_layout {
         let header_y = raw_header_y - *scroll;
         if header_y + 14 > TOP && header_y - 14 < 640 {
-            let on_in_group = items.iter().filter(|spec| s.idle_move_enabled(spec.id)).count();
+            let on_in_group = items.iter().filter(|(_, mv)| s.idle_move_enabled(mv.id())).count();
             p.text(348, header_y, group.name(), 16, INK, true);
             p.text(392, header_y + 1, &format!("{on_in_group}/{} 已开", items.len()), 13, MUTED, false);
         }
         let grid_y = header_y + 18;
-        for (idx, spec) in items.iter().enumerate() {
+        for (idx, (move_idx, mv)) in items.iter().enumerate() {
             let col = (idx % 3) as i32;
             let row = (idx / 3) as i32;
             let x = 344 + col * (CARD_W + 14);
@@ -83,10 +84,11 @@ pub fn paint(
             if y + CARD_H <= TOP || y >= 640 {
                 continue;
             }
-            let is_selected = selected_move == Some(spec.kind);
-            let is_hovered = hovered == Some(spec.kind);
-            let is_playing = active == Some(spec.kind);
-            let enabled = s.idle_move_enabled(spec.id);
+            let id = mv.id();
+            let is_selected = selected_move == Some(id);
+            let is_hovered = hovered == Some(id);
+            let is_playing = active == Some(id);
+            let enabled = s.idle_move_enabled(id);
             let effective_on = s.idle_moves && enabled;
 
             let border_w = if is_selected { 2 } else { 1 };
@@ -117,9 +119,9 @@ pub fn paint(
             let top_r = 13 - border_w;
             if is_playing {
                 p.move_stage_bg(stage, top_r);
-                active_stage = Some((spec.kind, stage, top_r));
+                active_stage = Some((id.to_owned(), stage, top_r));
             } else {
-                p.move_thumb(c, o, w, coat, outline, spec.kind, stage, top_r);
+                p.move_thumb(c, o, w, coat, outline, mv, stage, top_r);
             }
 
             // 中行：动作名称 + 独立开关
@@ -130,7 +132,7 @@ pub fn paint(
             } else {
                 MUTED
             };
-            p.text_fit(x + 12, y + 116, 118, spec.name, 15, name_col, is_selected || effective_on);
+            p.text_fit(x + 12, y + 116, 118, mv.name(), 15, name_col, is_selected || effective_on);
             small_toggle(p, x + 138, y + 106, enabled, s.idle_moves);
 
             // 底行：状态/时长 + 「试一下」按钮
@@ -143,7 +145,7 @@ pub fn paint(
             } else if !s.idle_moves {
                 p.text(x + 12, footer_y, "总开关关", 12, MUTED, false);
             } else {
-                p.text(x + 12, footer_y, &format!("{:.1} 秒", spec.duration), 12, MUTED, false);
+                p.text(x + 12, footer_y, &format!("{:.1} 秒", mv.duration()), 12, MUTED, false);
             }
 
             let btn_x = x + 106;
@@ -165,14 +167,14 @@ pub fn paint(
             if clip_bottom > clip_top {
                 visible_cards.push((
                     Rect { x, y: clip_top, w: CARD_W, h: clip_bottom - clip_top },
-                    spec.kind,
+                    id.to_owned(),
                 ));
             }
 
             // 命中区：卡片整体选中预览；独立开关与「试一下」压在上面优先响应
-            p.hit(x, y, CARD_W, CARD_H, SelectIdleMove(spec.kind));
-            p.hit(x + 130, y + 100, 54, 32, ToggleIdleMove(spec.kind));
-            p.hit(btn_x - 2, btn_y - 2, btn_w + 4, btn_h + 4, TryIdleMove(spec.kind));
+            p.hit(x, y, CARD_W, CARD_H, SelectIdleMove(*move_idx));
+            p.hit(x + 130, y + 100, 54, 32, ToggleIdleMove(*move_idx));
+            p.hit(btn_x - 2, btn_y - 2, btn_w + 4, btn_h + 4, TryIdleMove(*move_idx));
         }
     }
 
