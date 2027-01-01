@@ -58,6 +58,7 @@ pub fn name(c: &Character) -> &str {
         "frenchie" => "法斗",
         "poodle" => "泰迪",
         "duck" => "柯尔鸭",
+        "sleepy-duck" => "困困鸭",
         _ => &c.name,
     }
 }
@@ -1526,11 +1527,13 @@ mod tests {
         assert_eq!(ui.scroll, 0);
         // 角色页超过三行时可以滚动选到底部新狗和柯尔鸭，滚出顶部的卡片不再响应点击
         press(&mut ui, Page(0));
-        assert_eq!(ui.all.len(), 21);
+        assert_eq!(ui.all.len(), 22);
         assert!(ui.all.iter().all(|c| c.id != "frog"));
         let poodle = ui.all.iter().position(|c| c.id == "poodle").unwrap();
         let duck = ui.all.iter().position(|c| c.id == "duck").unwrap();
+        let sleepy_duck = ui.all.iter().position(|c| c.id == "sleepy-duck").unwrap();
         assert_eq!(name(&ui.all[duck]), "柯尔鸭");
+        assert_eq!(name(&ui.all[sleepy_duck]), "困困鸭");
         ui.wheel(5);
         ui.frame(0.6);
         assert!(ui.scroll > 0);
@@ -1593,7 +1596,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(duck_ids, vec!["duck"]);
+        assert_eq!(duck_ids, vec!["duck", "sleepy-duck"]);
 
         // 切到“狗”分类：只显示狗，不改变当前选中的橘猫，并记住该分类
         press(&mut ui, CategoryFilter(Some(Category::Dog)));

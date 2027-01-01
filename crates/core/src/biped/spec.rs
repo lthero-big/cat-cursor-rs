@@ -12,8 +12,18 @@ pub struct BipedSpec {
     pub head: f32,
     /// 脸颊宽度倍率，1 为标准。
     pub head_width: f32,
-    /// 眼距比例（相对头球半径），0.43 为四足默认，鸭子等鸟类可用约 0.56–0.62。
+    /// 脖子长度倍率，1 为标准，略大于 1 时拉长颈部留白。
+    pub neck_length: f32,
+    /// 小腿粗细倍率，1 为标准，小于 1 时收细小腿以突出扇形脚蹼。
+    pub leg_slim: f32,
+    /// 眼距比例（相对头球半径），0.43 为四足默认，鸭子等鸟类可用约 0.56–0.65。
     pub eye_sep: f32,
+    /// 半睁上眼皮遮盖比例（0 为全睁圆眼，约 0.44 为柔和浅盖放空眼皮）。
+    pub eyelid: f32,
+    /// 羽纹第三色（可选）：用于雏鸭头顶、后背、尾巴与翅尖的柔和棕纹。
+    pub mark_color: Option<Rgb>,
+    /// 困倦慢半拍动作气质（走着打瞌睡、闲置打哈欠与歪身打盹、点击慢半拍反馈；不影响跟随速度）。
+    pub drowsy: bool,
     pub coat: Coat,
     pub eyes: EyeSpec,
     pub ears: Option<Ears>,
@@ -92,6 +102,9 @@ impl BipedSpec {
                 Pattern::Solid => unreachable!(),
             };
             slots.push(ColorSlot { key: "fur2", label, default: self.coat.fur2 });
+        }
+        if let Some(mark) = self.mark_color {
+            slots.push(ColorSlot { key: "mark", label: "背纹", default: mark });
         }
         if let Some(bill) = &self.bill {
             slots.push(ColorSlot { key: "bill", label: "嘴", default: bill.color });

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "kind": "biped",
+  "id": "sleepy-duck",
+  "name": "Sleepy Duck",
+  "category": "duck",
+  "word": "QUACK...",
+  "footprint": "web",
+  "accent": "F6CE4B",
+  "anchor": { "reach": 31, "scale": 1 },
+  "body": { "chub": 1.02, "belly": 1.08, "head": 1.04, "head_width": 1.06, "neck_length": 1.06, "leg_slim": 0.58, "eye_sep": 0.63 },
+  "coat": { "pattern": "feather", "fur": "F6CE4B", "fur2": "FEF3BE", "socks": "D86D20", "blaze": true, "mark": "A2754C" },
+  "eyes": { "color": "261B15", "pupil": "140D0A", "pupil_size": 0.9, "size": 0.96, "eyelid": 0.44 },
+  "bill": { "width": 4.3, "length": 21.8, "thickness": 4.15, "drop": 5.0, "color": "E37B26", "lower_color": "C45E18" },
+  "arms": { "shape": "wing", "span": 0.96, "width": 0.96 },
+  "feet": { "shape": "webbed", "width": 1.0, "length": 0.98 },
+  "tail": { "shape": "tuft", "size": 0.80, "lift": 1.24 },
+  "drowsy": true,
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

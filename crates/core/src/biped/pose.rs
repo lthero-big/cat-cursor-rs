@@ -165,6 +165,7 @@ fn spring(a: &mut BipedPose, v: &mut BipedPose, goal: &BipedPose, rate: f32, dt:
 struct BaseCoat {
     fur: Rgb,
     fur2: Rgb,
+    mark: Option<Rgb>,
     socks: Option<Rgb>,
     bill: Option<(Rgb, Option<Rgb>)>,
     muzzle: Option<Rgb>,
@@ -177,6 +178,7 @@ impl BaseCoat {
         Self {
             fur: spec.coat.fur,
             fur2: spec.coat.fur2,
+            mark: spec.mark_color,
             socks: spec.coat.socks,
             bill: spec.bill.as_ref().map(|b| (b.color, b.lower_color)),
             muzzle: spec.muzzle.as_ref().and_then(|m| m.color),
@@ -230,6 +232,7 @@ impl Biped {
     pub(crate) fn set_coat<'a>(&mut self, overrides: impl IntoIterator<Item = (&'a str, Rgb)>) {
         self.spec.coat.fur = self.base_coat.fur;
         self.spec.coat.fur2 = self.base_coat.fur2;
+        self.spec.mark_color = self.base_coat.mark;
         self.spec.coat.socks = self.base_coat.socks;
         if let (Some(b), Some((base_c, base_l))) = (&mut self.spec.bill, self.base_coat.bill) {
             b.color = base_c;
@@ -259,6 +262,14 @@ impl Biped {
                     if !rgb_close(color, self.base_coat.fur2) {
                         self.spec.coat.fur2 = color;
                         self.coat_customized = true;
+                    }
+                }
+                "mark" => {
+                    if let Some(base) = self.base_coat.mark {
+                        if !rgb_close(color, base) {
+                            self.spec.mark_color = Some(color);
+                            self.coat_customized = true;
+                        }
                     }
                 }
                 "bill" => {
@@ -321,7 +332,7 @@ impl Biped {
         self.set_outline(width_scale, color);
     }
     pub(crate) fn snap(&mut self, s: &State) {
-        self.pose = target(s);
+        self.pose = target(s, self.spec.drowsy);
         bat(&mut self.pose, s);
         if s.act == Act::Type {
             press_keys(&mut self.pose, s);
@@ -372,7 +383,7 @@ impl Body for Biped {
             Act::Fall if s.t >= 0.8 => 14.0,
             _ => 17.0,
         };
-        let mut goal = target(s);
+        let mut goal = target(s, self.spec.drowsy);
         bat(&mut goal, s);
         if s.act == Act::Type {
             press_keys(&mut goal, s);
@@ -413,7 +424,7 @@ fn foot_step(p: f32, amp: f32, lift: f32) -> (V3, f32) {
     (v3(amp * (-1.0 + 2.0 * smooth(q)), 0.0, lift * sin(PI * q)), -0.34 * sin(PI * q))
 }
 
-fn target(s: &State) -> BipedPose {
+fn target(s: &State, drowsy: bool) -> BipedPose {
     let mut p = REST;
     let (t, time) = (s.t, s.time);
     let view_side = if cos(s.heading) <= 0.0 { 1.0 } else { -1.0 };
@@ -425,7 +436,22 @@ fn target(s: &State) -> BipedPose {
             p.chest.z += breathe * 0.38;
             p.tail_wag = sin(time * 1.4) * 0.16;
         }
-        Act::Walk => walk(&mut p, s.phase),
+        Act::Walk => {
+            walk(&mut p, s.phase);
+            if drowsy {
+                // 困困鸭专属：走路慢悠悠，偶尔走着走着头一点一点地打瞌睡，再惊醒（纯姿态表现，不拖慢跟随光标）
+                let cycle = frac(time / 7.5) * 7.5;
+                let entry = smooth((t - 0.6) / 0.5);
+                let nod = smooth((cycle - 3.0) / 0.55) * (1.0 - smooth((cycle - 4.35) / 0.22)) * entry;
+                let jolt = smooth((cycle - 4.35) / 0.14) * (1.0 - smooth((cycle - 4.72) / 0.30)) * entry;
+                let bob_nod = 0.72 + 0.28 * sin(cycle * 5.2);
+                p.head_pitch += (-0.22 * bob_nod * nod) + (0.14 * jolt);
+                p.head.z += (-2.2 * bob_nod * nod) + (1.5 * jolt);
+                p.head_roll += 0.13 * nod;
+                p.squash += 0.03 * jolt;
+                p.eye_open = (p.eye_open - 0.85 * nod).clamp(0.0, 1.0);
+            }
+        }
         Act::Run => run(&mut p, s.phase),
         Act::Sit => sit(&mut p, time),
         Act::Lift => {
@@ -460,7 +486,16 @@ fn target(s: &State) -> BipedPose {
             p.wing_r_tip = v3(-14.0, -22.0 - 3.0 * lean, 28.0);
         }
         Act::Play => super::play::pose(&mut p, s.toy, t),
-        Act::Type => typing(&mut p, s),
+        Act::Type => {
+            typing(&mut p, s);
+            if drowsy {
+                // 困困鸭肚子更圆宽，打字时重心略后收、双肘微贴身，避免背面朝向把身前小键盘遮住。
+                p.pelvis = v3(-13.5, 0.0, 15.0);
+                p.pelvis_r -= 2.2;
+                p.wing_l_mid.y -= 1.8;
+                p.wing_r_mid.y += 1.8;
+            }
+        }
         Act::Pounce => super::play::pounce(&mut p, t),
         Act::Swat => super::play::swat(&mut p, t),
         Act::Loading => {
@@ -536,9 +571,16 @@ fn target(s: &State) -> BipedPose {
     match s.act {
         Act::LeftPaw | Act::RightPaw | Act::BothPaws => {
             let both = s.act == Act::BothPaws;
-            let lift = smooth(t / 0.09);
-            let slap = smooth((t - 0.07) / 0.15);
-            let back = smooth((t - 0.24) / 0.14);
+            // 困困鸭专属：被点一下时先发愣慢半拍（约 0.08s 歪头微张嘴），再抬翅拍下；仅影响姿态，不拖慢跟随。
+            let t_act = if drowsy { (t - 0.08).max(0.0) } else { t };
+            if drowsy {
+                let daze = smooth(t / 0.04) * (1.0 - smooth((t - 0.07) / 0.05));
+                p.head_roll += 0.09 * daze;
+                p.mouth = (p.mouth + 0.22 * daze).clamp(0.0, 1.0);
+            }
+            let lift = smooth(t_act / 0.09);
+            let slap = smooth((t_act - 0.07) / 0.15);
+            let back = smooth((t_act - 0.24) / 0.14);
             let active = lift * (1.0 - back);
             let swing = sin(PI * slap) * (1.0 - back);
             p.squash = (0.07 * (1.0 - slap) - (if both { 0.10 } else { 0.06 }) * slap) * active;
@@ -617,6 +659,44 @@ fn target(s: &State) -> BipedPose {
             p.head_yaw = look.clamp(-0.25, 0.25);
             if let Some(m) = s.idle_move {
                 m.biped_pose(t, &mut p);
+            } else if drowsy && s.bat.is_none() {
+                // 困困鸭专属闲置表现（s.t > 1.2 后平滑淡入，常规静立图不受影响）：
+                // 1) 打哈欠（仰头张嘴眯眼舒气）
+                // 2) 站着睡着后身子一歪再猛然站稳（全程平滑包络、无单帧跳变）
+                let gate = smooth((t - 1.2) / 0.45);
+                let cyc = frac((t - 1.2).max(0.0) / 8.0) * 8.0;
+                // 打哈欠：cyc in [0.4, 2.5]
+                let yawn = smooth((cyc - 0.4) / 0.55) * (1.0 - smooth((cyc - 1.85) / 0.65)) * gate;
+                if yawn > 1e-4 {
+                    p.head_pitch += 0.20 * yawn;
+                    p.head.z += 1.6 * yawn;
+                    p.mouth = (p.mouth + 0.78 * yawn).clamp(0.0, 1.0);
+                    p.eye_open = (p.eye_open - 0.85 * yawn).clamp(0.0, 1.0);
+                    p.squash += 0.035 * yawn;
+                    p.wing_l_mid.y += 2.2 * yawn;
+                    p.wing_l_tip.y += 3.0 * yawn;
+                    p.wing_r_mid.y -= 2.2 * yawn;
+                    p.wing_r_tip.y -= 3.0 * yawn;
+                }
+                // 站着打盹歪身再站稳：cyc in [3.8, 6.6]
+                let sway = smooth((cyc - 3.8) / 1.1) * (1.0 - smooth((cyc - 5.45) / 0.24)) * gate;
+                let catch = smooth((cyc - 5.42) / 0.16) * (1.0 - smooth((cyc - 5.90) / 0.48)) * gate;
+                if sway > 1e-4 || catch > 1e-4 {
+                    let dir = if cos(s.heading) <= 0.0 { 1.0 } else { -1.0 };
+                    p.body_roll += dir * (0.17 * sway - 0.05 * catch);
+                    p.body_pitch += 0.06 * sway;
+                    p.head_roll += dir * (0.20 * sway - 0.06 * catch);
+                    p.head_pitch += (-0.14 * sway) + (0.08 * catch);
+                    p.head.y += dir * 2.6 * sway;
+                    p.mouth = (p.mouth + 0.24 * sway).clamp(0.0, 1.0);
+                    p.eye_open = (p.eye_open - 0.88 * sway).clamp(0.0, 1.0);
+                    p.wing_l_mid.y += 3.5 * catch;
+                    p.wing_l_tip.y += 5.5 * catch;
+                    p.wing_l_tip.z += 3.0 * catch;
+                    p.wing_r_mid.y -= 3.5 * catch;
+                    p.wing_r_tip.y -= 5.5 * catch;
+                    p.wing_r_tip.z += 3.0 * catch;
+                }
             }
         }
         _ => {}

@@ -467,7 +467,7 @@ impl Scene {
                 "bear" => Sound::Bear,
                 "puppy" | "shiba" | "corgi" | "frenchie" | "poodle" => Sound::SmallDog,
                 "golden" | "husky" | "border-collie" | "samoyed" => Sound::LargeDog,
-                "duck" => Sound::Duck,
+                "duck" | "sleepy-duck" => Sound::Duck,
                 _ if matches!(self.character.look, cat_core::Look::Picture(_)) => return None,
                 _ => Sound::Cat,
             },
@@ -933,7 +933,7 @@ mod tests {
     #[test]
     fn cues_are_edges_for_every_character() {
         let all = cat_core::builtins();
-        assert_eq!(all.len(), 21);
+        assert_eq!(all.len(), 22);
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
         for c in &all {
             for input in [
@@ -950,8 +950,8 @@ mod tests {
                         assert_eq!(cue, Some(Sound::LargeDog), "{} 应使用大狗叫声", c.id);
                     } else if matches!(c.id.as_str(), "puppy" | "shiba" | "corgi" | "frenchie" | "poodle") {
                         assert_eq!(cue, Some(Sound::SmallDog), "{} 应使用小狗叫声", c.id);
-                    } else if c.id == "duck" {
-                        assert_eq!(cue, Some(Sound::Duck), "柯尔鸭应使用鸭子叫声");
+                    } else if matches!(c.id.as_str(), "duck" | "sleepy-duck") {
+                        assert_eq!(cue, Some(Sound::Duck), "{} 应使用鸭子叫声", c.id);
                     }
                 }
                 for _ in 0..10 {

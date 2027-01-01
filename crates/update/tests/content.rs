@@ -392,4 +392,28 @@ fn biped_character_in_content_pack_packs_validates_installs_and_draws() {
         loaded_ch.max_prims(&reloaded.wardrobe)
     );
     assert!(heavy_frame.prims.len() <= cat_core::quadruped::MAX_PRIMS);
+
+    // 4. 内容包图元上限与参数解析校验同样覆盖困困鸭（Biped + drowsy/eyelid/leg_slim/mark）
+    let sleepy_src = include_str!("../../core/characters/23-sleepy-duck.json");
+    let mut pack_sleepy: serde_json::Value = serde_json::from_str(sleepy_src).unwrap();
+    pack_sleepy["id"] = "pack-sleepy-duck".into();
+    pack_sleepy["name"] = "测试困困鸭".into();
+    let sleepy_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(sleepy_dir.path().join("characters")).unwrap();
+    fs::write(sleepy_dir.path().join("characters/pack-sleepy-duck.json"), pack_sleepy.to_string()).unwrap();
+    let packed_sleepy = content::pack(sleepy_dir.path()).unwrap();
+    let decoded_sleepy = content::decode(&packed_sleepy, Version(1, 0, 0), BUILTIN).unwrap();
+    let s_ch = decoded_sleepy.selected("pack-sleepy-duck");
+    assert_eq!(s_ch.category, cat_core::Category::Duck);
+    let cat_core::Look::Biped(s_spec) = &s_ch.look else { panic!("应解析为 Look::Biped") };
+    assert!(s_ch.max_prims(&decoded_sleepy.wardrobe) <= cat_core::quadruped::MAX_PRIMS);
+    let mut s_puppet = cat_core::Puppet::with_wardrobe(s_ch, &decoded_sleepy.wardrobe);
+    s_puppet.snap(&st);
+    let cat_core::Drawing::Rig(s_bare) = s_puppet.draw(&st) else { unreachable!() };
+    assert_eq!(s_bare.prims.len(), s_spec.bare_prims(), "困困鸭 bare_prims 应与实际绘制图元数一致");
+    s_puppet.wear(&heavy, &decoded_sleepy.wardrobe);
+    s_puppet.snap(&st);
+    let cat_core::Drawing::Rig(s_heavy) = s_puppet.draw(&st) else { unreachable!() };
+    assert!(s_heavy.prims.len() <= s_ch.max_prims(&decoded_sleepy.wardrobe));
+    assert!(s_heavy.prims.len() <= cat_core::quadruped::MAX_PRIMS);
 }

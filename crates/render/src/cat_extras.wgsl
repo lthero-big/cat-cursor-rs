@@ -153,31 +153,56 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
     return clamp(m, 0.0, 1.0);
 }
 
-fn draw_face(base: vec3f, l: f32, up: f32, f: f32, aa: f32) -> vec3f {
+fn draw_face(base: vec3f, l: f32, up: f32, f: f32, hv: vec3f, hq: vec2f, aa: f32) -> vec3f {
     var col = base;
     let radius = u.head_c.w; let pupil = u.p2.z; let size = 0.245 * u.p2.w;
     if abs(l) < 1 {
         let e = vec2f(abs(l) - u.head_l.w, up - 0.03) / size;
-        let fw = max(aa / radius / size * 1.1 / max(0.3, abs(f)), 0.02);
+        let lid = u.head_f.w;
+        let lid_on = step(0.01, lid);
+        let sgn = select(-1.0, 1.0, l >= 0.0);
+        let sep = u.head_l.w;
+        let ef0 = sqrt(max(1.0 - sep * sep - 0.0009, 0.05));
+        let ec = normalize(u.head_f.xyz * ef0 + u.head_l.xyz * (sgn * sep) + u.head_u.xyz * 0.03);
+        let q = hv - ec;
+        let ex_axis = normalize(u.head_l.xyz * sgn - ec * dot(u.head_l.xyz * sgn, ec));
+        let ex = dot(q, ex_axis) / size;
+        let up_2d = normalize(vec2f(u.head_u.x, max(u.head_u.y, 0.45)));
+        let ey = dot(hq - ec.xy, up_2d) / size;
+        let eye_vis = select(1.0, ramp(0.10, 0.20, ec.z), lid > 0.01);
+        let fw = max(aa / radius / size * 1.1 / select(max(0.3, abs(f)), max(ec.z, 0.42), lid > 0.01), 0.02);
         let open = u.p1.w;
         var mode = i32(u.p1.z);
         if mode == 0 && open < 0.25 { mode = 2; }
         if mode == 0 {
-            let g = vec2f(e.x, e.y / mix(0.4, 1.0, open)); let r = length(g);
-            col = mix(col, u.eye.rgb, cover(r - 1, fw));
-            col = mix(col, u.pupil.rgb, cover(r - pupil, fw));
-            col = mix(col, vec3f(1), cover(length(g - vec2f(-0.24, 0.30)) - select(0.15, 0.24, pupil > 0.8), fw));
+            let g0 = vec2f(e.x, e.y / mix(0.4, 1.0, open));
+            let r = select(length(g0), length(q) / size, lid > 0.01);
+            let lid_eff = clamp(lid + (1.0 - open) * 0.65, 0.0, 0.95);
+            let lid_y = select(9.0, (1.0 - lid_eff * 1.14) - 0.06 * ex - 0.12 * ex * ex, lid > 0.01);
+            let cut = ey - lid_y;
+            let shine_pos = select(g0 - vec2f(-0.24, 0.30), vec2f(ex + 0.22, ey + 0.02), lid > 0.01);
+            col = mix(col, u.eye.rgb, cover(max(r - 1.0, cut), fw) * eye_vis);
+            col = mix(col, u.pupil.rgb, cover(max(r - pupil, cut), fw) * eye_vis);
+            col = mix(col, vec3f(1), cover(max(length(shine_pos) - select(0.15, 0.24, pupil > 0.8), cut), fw) * eye_vis);
+            let lid_col = base * vec3f(0.92, 0.85, 0.72);
+            col = mix(col, lid_col, cover(r - 1.0, fw) * cover(-cut, fw) * eye_vis * lid_on);
         } else if mode == 3 {
-            let r = length(e); let a = atan2(e.y, e.x) / TURN * select(-1.0, 1.0, l > 0);
+            let p_d = select(e, vec2f(ex, ey), lid > 0.01);
+            let r = select(length(e), length(q) / size, lid > 0.01);
+            let a = atan2(p_d.y, p_d.x) / TURN * select(-1.0, 1.0, l > 0);
             let spiral = stripes(r * 2.1 - a - u.view.w * 1.5);
-            col = mix(col, u.eye.rgb, cover(r - 1.05, fw) * ramp(0.35, 0.6, spiral));
+            col = mix(col, u.eye.rgb, cover(r - 1.05, fw) * ramp(0.35, 0.6, spiral) * eye_vis);
         } else {
-            let g = vec2f(e.x, e.y * select(-1.0, 1.0, mode == 1) + 0.45);
-            let arc = max(abs(length(g) - 1) - 0.17, -(g.y - 0.25));
+            let g = select(
+                vec2f(e.x, e.y * select(-1.0, 1.0, mode == 1) + 0.45),
+                vec2f(ex, ey * select(-1.0, 1.0, mode == 1) + 0.48),
+                lid > 0.01,
+            );
+            let arc = max(abs(length(g) - select(1.0, 0.92, lid > 0.01)) - select(0.17, 0.16, lid > 0.01), -(g.y - select(0.25, 0.28, lid > 0.01)));
             var c = u.pupil.rgb;
             if dot(abs(u.eye.rgb - u.fur.rgb), vec3f(1)) > 0.5 && pupil < 0.8 { c = u.eye.rgb; }
             if dot(abs(c - u.fur.rgb), vec3f(1)) < 0.3 { c = u.eye.rgb; }
-            col = mix(col, c, cover(arc, fw));
+            col = mix(col, c, cover(arc, fw) * eye_vis);
         }
     }
     let fa = aa / radius * 1.2;
@@ -606,7 +631,23 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
         col = w.color.rgb * mix(0.9, 1.0, clamp(nrm.y + 0.8, 0.0, 1.0));
     } else {
         let m = marking(part, w.info.w, T, dorsal, vec3f(l, up, f), part == HEAD && hh > 0);
-        col = mix(col, u.fur2.rgb, m);
+        let is_duckling = i32(u.p1.x) == FEATHER && u.p3.z > 0.5;
+        let m_eff = select(m, m * select(1.0, 0.15, part == TAIL), is_duckling);
+        col = mix(col, u.fur2.rgb, m_eff);
+        if is_duckling {
+            let d_body = ramp(0.28, 0.74, dorsal) * 0.55;
+            let d_neck = ramp(0.28, 0.74, dorsal) * 0.52;
+            let d_tail = (0.74 - 0.18 * T) * 0.72;
+            let d_wing = ramp(0.46, 0.94, T) * 0.48;
+            let cap = ramp(0.12, 0.36, up - 0.48 * f) * (1.0 - ramp(0.32, 0.58, abs(l)));
+            let d_head = select(0.0, cap * 0.46, hh > 0);
+            let d2 = select(0.0, d_body, part == BODY)
+                + select(0.0, d_neck, part == NECK)
+                + select(0.0, d_tail, part == TAIL)
+                + select(0.0, d_wing, part == FORELOW)
+                + select(0.0, d_head, part == HEAD);
+            col = mix(col, u.muzzle.rgb, d2 * u.muzzle.w);
+        }
         if part == PAW { col = mix(col, u.socks.rgb, u.socks.w); }
         if part == MUZZLE { col = mix(col, u.muzzle.rgb, u.muzzle.w); }
         if part == EAR {
@@ -644,16 +685,17 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
     let ground_tint = mix(vec3f(0.945, 0.925, 0.90), vec3f(1), ramp(-3.0, -0.6, (p.y - u.head_c.y) / radius));
     col *= ground_tint;
 
-    if !is_head && part != EAR && part < CLOTH && head_z > best && head_d > 0 {
+    let duck_neck = i32(u.p1.x) == FEATHER && u.p3.z > 0.5 && part == NECK;
+    if !is_head && !duck_neck && part != EAR && part < CLOTH && head_z > best && head_d > 0 {
         let side = dot(normalize(p - u.head_c.xy), normalize(vec2f(-F.x, -0.45)));
         let k = cover(abs(head_d - 0.5) - 0.3, aa) * 0.85 * ramp(0.12, 0.4, F.z) * ramp(-0.35, 0.75, side);
         col = mix(col, u.line.rgb, k);
     }
-    if part < EAR && !is_head && leg_z + 2 > best && leg_d < 2 {
+    if part < EAR && !is_head && !duck_neck && leg_z + 2 > best && leg_d < 2 {
         col = mix(col, u.line.rgb, cover(abs(leg_d - 0.4) - 0.25, aa) * 0.55);
     }
 
-    if is_head && hh > 0.08 * u.head_u.w && f > 0 { col = draw_face(col, l, up, f, aa); }
+    if is_head && hh > 0.08 * u.head_u.w && (f > 0 || u.head_f.w > 0.01) { col = draw_face(col, l, up, f, hv, hq, aa); }
     if u.nose.w > 0 && is_head && F.z > -0.25 {
         let c = u.head_c.xy + (F.xy * u.nose.w - u.head_u.xy * u.p4.z) * radius;
         let size = vec2f(u.p4.x * max(0.55, abs(F.z)), u.p4.y);

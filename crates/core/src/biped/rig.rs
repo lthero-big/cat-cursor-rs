@@ -226,28 +226,45 @@ impl Rig<'_> {
         }
     }
 
-    fn feet(&mut self, style: FootStyle, wearing_shoes: bool) {
+    fn feet(&mut self, style: FootStyle, spec: &BipedSpec, sleep_hide: f32, wearing_shoes: bool) {
         let p = self.pose;
+        let slim = spec.leg_slim < 0.99;
+        let leg_s = (0.5 + 0.5 * spec.chub).min(1.0);
+        let hide_s = 1.0 - 0.6 * sleep_hide;
         for (side_sign, fpos, fpitch) in [(1.0f32, p.foot_l, p.foot_l_pitch), (-1.0, p.foot_r, p.foot_r_pitch)] {
-            let hip_anchor = p.pelvis + v3(2.0, side_sign * 9.5, -10.5);
-            let ankle = fpos + v3(-1.2, 0.0, 4.6);
-            // 短腿与脚蹼同属橙色（Part::Paw 使用 socks 配色）；穿鞋时收拢脚蹼宽度防止从鞋侧穿模。
-            self.add_with((hip_anchor, 5.2), (ankle, 3.8), Part::Paw, 2.2, UP, false);
-            let heel = fpos + v3(-1.5, 0.0, 0.2);
+            let hip_anchor = p.pelvis + v3(2.0, side_sign * 9.5 * leg_s, -10.5);
+            let ankle = if slim { fpos + v3(-2.0, 0.0, 3.0) } else { fpos + v3(-1.2, 0.0, 4.6) };
+            // 短腿与脚蹼同属橙色（Part::Paw 使用 socks 配色）；leg_slim < 1 时收细小腿以突出扇形脚蹼。
+            let r_hip = 5.2 * leg_s * spec.leg_slim * hide_s;
+            let r_ankle = 3.8 * leg_s * spec.leg_slim * hide_s;
+            let leg_blend = if slim { 1.0 } else { 2.2 };
+            self.add_with((hip_anchor, r_hip), (ankle, r_ankle), Part::Paw, leg_blend, UP, false);
+            let heel = fpos + v3(if slim { -2.2 } else { -1.5 }, 0.0, 0.2);
             let (sp, cp) = sin_cos(fpitch);
             match style {
                 FootStyle::Webbed { width, length } => {
-                    // 固定输出 3 根脚趾图元，穿鞋时收拢至鞋腔内部，保持图元数恒定且零穿模。
-                    let (w_scale, l_scale, r_scale) = if wearing_shoes { (0.18, 0.48, 0.80) } else { (1.0, 1.0, 1.0) };
+                    // 固定输出 3 根脚趾图元，穿鞋或睡姿收进圆肚时平滑收拢，保持图元数恒定且零穿模。
+                    let (w_scale, l_scale, r_scale) = if wearing_shoes {
+                        (0.18, 0.48, 0.80)
+                    } else if sleep_hide > 0.01 {
+                        (1.0 - 0.75 * sleep_hide, 1.0 - 0.70 * sleep_hide, 1.0 - 0.50 * sleep_hide)
+                    } else {
+                        (1.0, 1.0, 1.0)
+                    };
+                    let (spread, side_len, mid_len, toe_r, mid_r, heel_r, web_blend) = if slim {
+                        (6.3, 9.6, 11.4, 2.35, 2.55, 2.3, 1.35)
+                    } else {
+                        (4.8, 9.4, 11.0, 3.6, 3.8, 3.9, 2.8)
+                    };
                     let toes = [
-                        (-4.8 * width * w_scale, 9.4 * length * l_scale, 3.6 * r_scale),
-                        (0.0, 11.0 * length * l_scale, 3.8 * r_scale),
-                        (4.8 * width * w_scale, 9.4 * length * l_scale, 3.6 * r_scale),
+                        (-spread * width * w_scale, side_len * length * l_scale, toe_r * r_scale),
+                        (0.0, mid_len * length * l_scale, mid_r * r_scale),
+                        (spread * width * w_scale, side_len * length * l_scale, toe_r * r_scale),
                     ];
                     for (ty, tx, tr) in toes {
                         let y_off = if wearing_shoes { 0.0 } else { side_sign * 0.7 };
                         let tip = heel + v3(tx * cp, ty + y_off, -tx * sp);
-                        self.add_with((heel, 3.9 * r_scale), (tip, tr), Part::Paw, 2.8 * r_scale, UP, false);
+                        self.add_with((heel, heel_r * r_scale), (tip, tr), Part::Paw, web_blend * r_scale, UP, false);
                     }
                 }
                 FootStyle::Paw { length, radius } => {
@@ -258,7 +275,7 @@ impl Rig<'_> {
         }
     }
 
-    fn arms(&mut self, style: ArmStyle, cloak: Option<&CloakHull>) {
+    fn arms(&mut self, style: ArmStyle, spec: &BipedSpec, cloak: Option<&CloakHull>) {
         let p = self.pose;
         let sh_y = if cloak.is_some() { 12.6 } else { 15.8 };
         let sh_l = p.chest + v3(-1.0, sh_y, 1.0);
@@ -278,11 +295,12 @@ impl Rig<'_> {
             };
             match style {
                 ArmStyle::Wing { span: _, width } => {
-                    // 睡姿护嘴侧的翅膀随弹簧平滑加厚包住嘴尖，入睡/醒来绝不单帧跳变粗细
+                    // 睡姿护嘴侧的翅膀随弹簧平滑加厚包住嘴尖（大嘴体型略增护嘴余量），入睡/醒来绝不单帧跳变粗细
                     let pillow = (p.wing_pillow * side_sign).clamp(0.0, 1.0);
-                    let r0 = (7.6 + 0.8 * pillow) * width * cloak_r;
-                    let r1 = (8.4 + 1.1 * pillow) * width * cloak_r;
-                    let r2 = (5.2 + 1.0 * pillow) * width * cloak_r;
+                    let extra = if spec.chub > 1.0 || spec.head > 1.0 { 1.4 * pillow } else { 0.0 };
+                    let r0 = (7.6 + 0.8 * pillow + extra) * width * cloak_r;
+                    let r1 = (8.4 + 1.1 * pillow + extra) * width * cloak_r;
+                    let r2 = (5.2 + 1.0 * pillow + extra) * width * cloak_r;
                     if let Some(hull) = cloak {
                         sh = hull.clamp_inside(sh, r0, 1.8);
                         if tuck_k > 1e-4 {
@@ -490,6 +508,31 @@ pub(super) fn build(
     coat_flags: CoatFlags,
 ) -> RigFrame {
     let time = state.time;
+    let mut eff = *pose;
+    // 略长颈部：睡姿转头埋进翅膀时平滑收回，保证嘴尖完整藏入翅膀；neck_length == 1 时零改动。
+    if (spec.neck_length - 1.0).abs() > 1e-4 {
+        let tuck = smooth((eff.head_yaw.abs() - 0.8) / 0.8);
+        let extra = (spec.neck_length - 1.0) * 18.0 * (1.0 - tuck);
+        let dir = (eff.head - eff.chest).unit();
+        eff.head += dir * extra;
+    }
+    // 胖圆肚 + 细腿角色：坐姿双脚平滑前移以完整露出脚蹼（与鞋子同步），睡姿沿 wing_pillow 平滑收进圆肚下方，避免被圆肚切碎。
+    let mut sleep_hide = 0.0f32;
+    let plump_belly = (spec.chub * spec.belly - 0.95).max(0.0);
+    if spec.leg_slim < 0.99 && plump_belly > 0.05 {
+        let low_body = smooth((20.5 - eff.pelvis.z) / 3.5);
+        let pillow_k = eff.wing_pillow.abs().clamp(0.0, 1.0);
+        let sit_k = low_body * (1.0 - pillow_k) * smooth((eff.foot_l.x - 5.5) / 3.5);
+        let sit_fwd = plump_belly * 22.0 * sit_k;
+        eff.foot_l.x += sit_fwd;
+        eff.foot_r.x += sit_fwd;
+        sleep_hide = low_body * pillow_k;
+        if sleep_hide > 1e-4 {
+            eff.foot_l = V3::mix(eff.foot_l, v3(-2.0, 5.0, 9.0), sleep_hide);
+            eff.foot_r = V3::mix(eff.foot_r, v3(-2.0, -5.0, 9.0), sleep_hide);
+        }
+    }
+    let pose = &eff;
     let ((syaw, cyaw), (sp, cp), (sr, cr)) =
         (sin_cos(pose.head_yaw), sin_cos(pose.head_pitch), sin_cos(pose.head_roll));
     let f = v3(cyaw * cp, syaw * cp, sp);
@@ -535,7 +578,7 @@ pub(super) fn build(
     r.add((pose.pelvis, pelvis_r), (pose.chest, chest_r), Part::Body, 0.0, back);
 
     // 2. 双腿与脚蹼（固定 8 段）
-    r.feet(spec.feet, wearing_shoes);
+    r.feet(spec.feet, spec, sleep_hide, wearing_shoes);
 
     // 3. 尾巴
     r.tail(spec.tail, pelvis_r, wearing_cape);
@@ -608,17 +651,18 @@ pub(super) fn build(
     let cloak_hull = worn.cloak_params().map(|(top, bot, radii, aspect, sway)| {
         r.compute_cloak_hull(top, bot, radii, aspect, sway, spec, pelvis_r, chest_r, time)
     });
-    r.arms(spec.arms, cloak_hull.as_ref());
+    r.arms(spec.arms, spec, cloak_hull.as_ref());
 
     // 8. 换装
     let dressed_out = r.dress(worn, spec, pelvis_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
 
-    // 9. Uniforms：保持 head_f / head_l / head_u 严格单位正交，用 head_l.w 传眼距（零缩放畸变、零边缘发糊）
+    // 9. Uniforms：保持 head_f / head_l / head_u 严格单位正交，用 head_l.w 传眼距、head_f.w 传上眼皮遮盖比例（零缩放畸变、零边缘发糊）
     let hc = project(r.world(r.eye_center_local(), true));
     let coat = &spec.coat;
     let lum = coat.fur[0] * 0.3 + coat.fur[1] * 0.59 + coat.fur[2] * 0.11;
-    let line = coat.fur.map(|x| if lum < 0.25 { x + (1.0 - x) * 0.26 } else { x * 0.72 });
+    let line_mul = if spec.mark_color.is_some() { 0.84 } else { 0.72 };
+    let line = coat.fur.map(|x| if lum < 0.25 { x + (1.0 - x) * 0.26 } else { x * line_mul });
     let nose = spec.nose.as_ref();
     let (eye_col, pupil_col, pupil_size, nose_col) = face_colors(spec, eyes, pose.eye_open, coat_flags);
     let spinner = if state.act == Act::Loading { frac(time * 1.1) } else { -1.0 };
@@ -634,7 +678,7 @@ pub(super) fn build(
     let uniforms = Uniforms {
         view: [0.0, 0.0, r.prims.len() as f32, time],
         head_c: hc.with(EYE_SPHERE_R * hs),
-        head_f: eye_f_v.with(0.0),
+        head_f: eye_f_v.with(spec.eyelid),
         head_l: eye_l_v.with(eye_sep),
         head_u: eye_u_v.with(1.0),
         fur: rgb(coat.fur, 1.0),
@@ -645,7 +689,7 @@ pub(super) fn build(
         line: rgb(line, 1.0),
         inner: maybe(spec.ears.as_ref().and_then(|e| e.inner)),
         socks: maybe(coat.socks),
-        muzzle: maybe(spec.muzzle.as_ref().and_then(|m| m.color)),
+        muzzle: maybe(spec.muzzle.as_ref().and_then(|m| m.color).or(spec.mark_color)),
         nose: nose.map_or([0.0; 4], |n| rgb(nose_col.unwrap_or(n.color), n.reach)),
         p1: [coat.pattern as u8 as f32, 3.4 * spec.outline_width, eyes as u8 as f32, pose.eye_open],
         p2: [mouth_2d, spinner, pupil_size, spec.eyes.size],
@@ -701,14 +745,16 @@ impl super::Biped {
             prims: Vec::new(),
         };
         let wearing_shoes = self.footwear.is_some();
+        let slim = self.spec.leg_slim < 0.99;
         [(1.0f32, pose.foot_l, pose.foot_l_pitch), (-1.0, pose.foot_r, pose.foot_r_pitch)].map(
             |(side_sign, fpos, fpitch)| {
-                let heel = fpos + v3(-1.5, 0.0, 0.2);
+                let heel = fpos + v3(if slim { -2.2 } else { -1.5 }, 0.0, 0.2);
                 let (sp, cp) = sin_cos(fpitch);
                 let tip = match self.spec.feet {
                     FootStyle::Webbed { length, .. } => {
                         let l_scale = if wearing_shoes { 0.48 } else { 1.0 };
-                        let tx = 11.0 * length * l_scale;
+                        let mid_len = if slim { 11.4 } else { 11.0 };
+                        let tx = mid_len * length * l_scale;
                         let y_off = if wearing_shoes { 0.0 } else { side_sign * 0.7 };
                         heel + v3(tx * cp, y_off, -tx * sp)
                     }
