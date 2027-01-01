@@ -145,9 +145,9 @@ jobs:
             crates/core/characters/01-midnight.json > "$pack_in/characters/pack-cat.json"
           sed -e 's/"santa-hat"/"pack-hat"/g' -e 's/"name": "[^"]*"/"name": "\\u661f\\u5149\\u5e3d"/' -e 's/"D8392F"/"3E8EDE"/g' \
             crates/core/outfits/11-santa-hat.json > "$pack_in/outfits/pack-hat.json"
-          target/release/examples/package_content.exe "$pack_in" 1.0.0 0.1.0 "$RUNNER_TEMP/content.paw"
+          target/release/examples/package_content.exe "$pack_in" 1.0.0 0.1.0 "$RUNNER_TEMP/content.paw" "$RUNNER_TEMP/items.json"
           scripts/package-update.sh --app deskpaw-content --version 1.0.0 --minimum 0.1.0 \
-            --exe "$RUNNER_TEMP/content.paw" --key "$key" --out target/trial/content
+            --inventory "$RUNNER_TEMP/items.json" --exe "$RUNNER_TEMP/content.paw" --key "$key" --out target/trial/content
           rm -rf "$key" "$pack_in" "$RUNNER_TEMP/content.paw"
           mkdir -p dist/server/files
           cp target/trial/old/deskpaw.exe trial/update/* dist/
