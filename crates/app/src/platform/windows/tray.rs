@@ -1,4 +1,4 @@
-use super::{window::Overlay, Result};
+use super::{fault, log, window::Overlay, Result};
 use windows::core::{w, HSTRING};
 use windows::Win32::{
     Foundation::POINT,
@@ -11,6 +11,7 @@ pub use crate::menu::*;
 pub struct Tray {
     data: NOTIFYICONDATAW,
     pub restart: u32,
+    added: bool,
 }
 
 impl Tray {
@@ -31,22 +32,42 @@ impl Tray {
             for (slot, ch) in data.szTip.iter_mut().zip(crate::studio::NAME.encode_utf16()) {
                 *slot = ch;
             }
-            let tray = Self { data, restart: RegisterWindowMessageW(w!("TaskbarCreated")) };
-            tray.add()?;
+            let mut tray = Self { data, restart: RegisterWindowMessageW(w!("TaskbarCreated")), added: false };
+            if !tray.try_add() {
+                log("托盘图标暂未就绪，稍后重试");
+            }
             Ok(tray)
         }
     }
     pub fn icon(&self) -> HICON {
         self.data.hIcon
     }
-    pub fn add(&self) -> Result<()> {
-        if !unsafe { Shell_NotifyIconW(NIM_ADD, &self.data) }.as_bool() {
-            return Err("无法添加托盘图标".into());
+    pub fn is_added(&self) -> bool {
+        self.added
+    }
+    pub fn try_add(&mut self) -> bool {
+        if fault::startup_not_ready("startup-tray", 2) {
+            return false;
         }
-        Ok(())
+        if unsafe { Shell_NotifyIconW(NIM_ADD, &self.data) }.as_bool() {
+            self.added = true;
+            true
+        } else {
+            false
+        }
+    }
+    /// 任务栏重启（`TaskbarCreated`）后重新注册托盘图标，失败不致命，留待主循环重试。
+    pub fn readd(&mut self) {
+        self.added = false;
+        if !self.try_add() {
+            log("重新添加托盘图标暂未就绪，稍后重试");
+        }
     }
     /// 在托盘旁弹出一条提示。全屏或勿扰时由系统决定是否显示。
     pub fn notify(&self, text: &str) {
+        if !self.added {
+            return;
+        }
         let mut data = self.data;
         data.uFlags = NIF_INFO;
         data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
@@ -63,7 +84,9 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+            if self.added {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+            }
             let _ = DestroyIcon(self.data.hIcon);
         }
     }

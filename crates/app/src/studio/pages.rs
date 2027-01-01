@@ -26,7 +26,7 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
         ],
     ),
     ("声音", &[(Audio, "音效"), (Volume, "音量"), (ClickSound, "点击声")]),
-    ("启动", &[(Startup, "启动时打开设置")]),
+    ("启动", &[(Autostart, "开机自动启动"), (Startup, "启动时打开设置")]),
     ("更新", &[(AutoUpdate, "自动更新"), (Version, "版本与状态")]),
 ];
 fn row_span(f: Field) -> i32 {
@@ -360,7 +360,7 @@ impl Studio {
                 };
                 p.text_fit(408, 115, 520, &summary, 14, MUTED, false);
             }
-            _ => preferences(p, c, s, self.scroll, &self.update, self.numeric_edit.as_mut()),
+            _ => preferences(p, c, s, self.scroll, &self.update, &self.autostart, self.numeric_edit.as_mut()),
         }
         match self.popup {
             Some(a) => wardrobe::popup(
@@ -433,6 +433,7 @@ fn preferences(
     s: &Settings,
     scroll: i32,
     info: &crate::update::UpdateInfo,
+    autostart: &crate::autostart::AutostartState,
     mut active: Option<&mut input::NumericEdit>,
 ) {
     p.rect(683, 93, 253, 42, 12, EDGE);
@@ -463,7 +464,11 @@ fn preferences(
             if !(150..610).contains(&y) {
                 continue;
             }
-            let enabled = field_enabled(f, c, s, info);
+            let enabled = if f == Autostart {
+                autostart.supported
+            } else {
+                field_enabled(f, c, s, info)
+            };
             let col = if enabled { INK } else { 0xb6aca5 };
             let card_h = if tall { 90 } else { 44 };
             let label_y = if tall { y + 23 } else { y };
@@ -585,6 +590,16 @@ fn preferences(
                         p.text(565, y, "只看大致区域，不记录按了什么键。", 14, MUTED, false);
                     } else if f == AutoUpdate {
                         p.text(565, y, "同时检查软件与衣服和动物", 14, MUTED, false);
+                    } else if f == Autostart {
+                        if let Some(err) = &autostart.error {
+                            p.text_fit(565, y, 292, err, 13, input::ERROR, false);
+                        } else if !autostart.supported {
+                            p.text_fit(565, y, 292, "当前系统暂不支持", 14, MUTED, false);
+                        } else if autostart.disabled_by_system {
+                            p.text_fit(565, y, 292, "已在任务管理器中禁用", 14, MUTED, false);
+                        } else {
+                            p.text_fit(565, y, 292, "登录时自动在后台运行", 14, MUTED, false);
+                        }
                     }
                     let on = match f {
                         AutoUpdate => s.auto_update,
@@ -595,6 +610,7 @@ fn preferences(
                         Bat => s.bat_cursor,
                         IdleMoves => s.idle_moves,
                         ClickSound => s.click_sound,
+                        Autostart => autostart.enabled,
                         Startup => s.open_settings_on_start,
                         _ => s.sounds,
                     };
