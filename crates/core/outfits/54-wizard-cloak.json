@@ -5,12 +5,12 @@
   "slot": "back",
   "colors": ["3A3170", "F2C53D"],
   "shapes": [
-    { "type": "capsule", "from": [13.0, 0, 0.5], "to": [-22.0, 0, 1.0], "radii": [4.8, 5.6], "sway": [0, 1.1], "blend": 2.0, "color": 1 },
-    { "type": "capsule", "from": [13.0, 5.2, -0.8], "to": [-21.0, 8.8, -2.0], "radii": [4.8, 5.4], "sway": [0, 1.1], "blend": 2.0, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [13.0, 10.6, -4.5], "to": [-19.5, 15.2, -6.8], "radii": [4.4, 5.0], "sway": [0, 1.1], "blend": 1.8, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [14.2, 0, 2.6], "to": [14.5, 11.2, -3.5], "radii": [2.8, 2.5], "mirror": true, "color": 2 },
-    { "type": "capsule", "from": [-1.5, 0, 5.2], "to": [-1.5, 0, 5.5], "radii": [2.6, 2.6], "sway": [0.4, 0.4], "color": 2 },
-    { "type": "capsule", "from": [-10.5, 8.6, 2.4], "to": [-10.5, 8.6, 2.7], "radii": [2.4, 2.4], "sway": [0.8, 0.8], "mirror": true, "color": 2 },
-    { "type": "capsule", "from": [-17.5, 0, 5.8], "to": [-17.5, 0, 6.1], "radii": [2.6, 2.6], "sway": [1.0, 1.0], "color": 2 }
+    { "type": "capsule", "from": [15.0, 0, 2.6], "to": [-26.0, 0, -9.5], "radii": [5.0, 6.2], "sway": [0, 1.2], "blend": 2.0, "color": 1 },
+    { "type": "capsule", "from": [15.0, 5.6, 0.8], "to": [-25.0, 10.2, -11.8], "radii": [4.8, 5.8], "sway": [0, 1.2], "blend": 2.0, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [15.2, 11.2, -3.5], "to": [-22.5, 18.0, -14.8], "radii": [4.5, 5.2], "sway": [0, 1.2], "blend": 1.8, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [14.2, 11.0, -1.8], "to": [24.6, 0.0, -14.8], "radii": [2.8, 3.6], "blend": 1.0, "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [-3.0, 0, 2.5], "to": [-3.0, 0, 2.8], "radii": [2.6, 2.6], "sway": [0.5, 0.5], "color": 2 },
+    { "type": "capsule", "from": [-12.5, 10.8, -3.0], "to": [-12.5, 10.8, -2.7], "radii": [2.5, 2.5], "sway": [0.9, 0.9], "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [-21.0, 0, -2.4], "to": [-21.0, 0, -2.1], "radii": [2.7, 2.7], "sway": [1.1, 1.1], "color": 2 }
   ]
 }

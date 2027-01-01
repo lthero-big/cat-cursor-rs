@@ -5,11 +5,12 @@
   "slot": "head",
   "colors": ["265496", "FBFAF5"],
   "shapes": [
-    { "type": "ring", "at": [-0.5, 0, 16.8], "size": [16.4, 17.0], "thickness": 2.3, "segments": 8, "color": 1 },
-    { "type": "capsule", "from": [-1.0, 0, 19.8], "to": [-1.4, 0, 24.2], "radii": [11.2, 9.6], "color": 1 },
-    { "type": "capsule", "from": [-1.0, 0, 19.0], "to": [-1.0, 0, 20.2], "radii": [11.5, 11.5], "color": 2 },
-    { "type": "capsule", "from": [2.8, -10.4, 21.0], "to": [-1.5, -14.8, 31.2], "radii": [3.0, 4.4], "sway": [0, 0.8], "blend": 1.4, "color": 2 },
-    { "type": "capsule", "from": [-1.5, -14.8, 31.2], "to": [-10.5, -17.8, 34.0], "radii": [4.4, 4.0], "sway": [0.8, 1.5], "blend": 1.4, "color": 2 },
-    { "type": "capsule", "from": [-10.5, -17.8, 34.0], "to": [-18.5, -18.2, 28.5], "radii": [3.8, 2.0], "sway": [1.5, 2.1], "blend": 1.2, "color": 2 }
+    { "type": "ring", "at": [-0.5, 0, 17.0], "size": [14.2, 14.8], "thickness": 3.4, "segments": 8, "color": 1 },
+    { "type": "capsule", "from": [-1.0, 0, 19.6], "to": [-1.5, 0, 26.8], "radii": [11.4, 9.2], "blend": 1.0, "color": 1 },
+    { "type": "capsule", "from": [-1.5, 0, 26.8], "to": [-1.5, 0, 27.2], "radii": [9.4, 9.4], "color": 1 },
+    { "type": "capsule", "from": [2.2, -10.8, 20.4], "to": [-1.5, -15.6, 30.2], "radii": [2.8, 4.3], "sway": [0, 0.7], "blend": 1.4, "color": 2 },
+    { "type": "capsule", "from": [-1.5, -15.6, 30.2], "to": [-9.5, -19.2, 33.4], "radii": [4.3, 4.0], "sway": [0.7, 1.4], "blend": 1.4, "color": 2 },
+    { "type": "capsule", "from": [-9.5, -19.2, 33.4], "to": [-17.5, -20.2, 29.4], "radii": [3.8, 2.8], "sway": [1.4, 2.0], "blend": 1.2, "color": 2 },
+    { "type": "capsule", "from": [-17.5, -20.2, 29.4], "to": [-22.2, -19.8, 24.2], "radii": [2.6, 1.4], "sway": [2.0, 2.4], "blend": 1.0, "color": 2 }
   ]
 }

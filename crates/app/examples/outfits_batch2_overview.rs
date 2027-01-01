@@ -368,6 +368,77 @@ fn render_special_dogs(gpu: &Offscreen, font: &FontSet, all: &[Character], out: 
     println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
 }
 
+fn render_closeup_sheet(
+    gpu: &Offscreen,
+    font: &FontSet,
+    cat: &Character,
+    title: &str,
+    entries: &[(&str, Outfit)],
+    out: &Path,
+) {
+    let wdb = Wardrobe::builtin();
+    let views = [("正面", -PI / 2.0), ("斜前", -0.85), ("侧面", -0.05), ("背面", PI / 2.0)];
+    let (scale, tw, th, label_w, header_h, pad) = (3.4f32, 340u32, 340u32, 176u32, 54u32, 8u32);
+    let w = pad + label_w + views.len() as u32 * (tw + pad);
+    let h = pad + header_h + entries.len() as u32 * (th + pad);
+    let mut sheet = Pixmap::new(w, h).unwrap();
+    sheet.fill(color(BG));
+
+    fill_rect(&mut sheet, pad as f32, pad as f32, (w - 2 * pad) as f32, (header_h - pad) as f32, HEADER_BG);
+    draw_text(
+        &mut sheet,
+        font,
+        pad as f32 + (label_w - pad) as f32 * 0.5,
+        pad as f32 + (header_h - pad) as f32 * 0.5,
+        title,
+        18.0,
+        FG,
+    );
+    for (ci, (vname, _)) in views.iter().enumerate() {
+        let x = pad + label_w + ci as u32 * (tw + pad);
+        draw_text(
+            &mut sheet,
+            font,
+            x as f32 + tw as f32 * 0.5,
+            pad as f32 + (header_h - pad) as f32 * 0.5,
+            vname,
+            20.0,
+            FG,
+        );
+    }
+
+    for (ri, (label, outfit)) in entries.iter().enumerate() {
+        let y = pad + header_h + ri as u32 * (th + pad);
+        fill_rect(&mut sheet, pad as f32, y as f32, (label_w - pad) as f32, th as f32, ROW_BG);
+        draw_text(
+            &mut sheet,
+            font,
+            pad as f32 + (label_w - pad) as f32 * 0.5,
+            y as f32 + th as f32 * 0.5,
+            label,
+            20.0,
+            FG,
+        );
+        for (ci, (_, heading)) in views.iter().enumerate() {
+            let x = pad + label_w + ci as u32 * (tw + pad);
+            fill_rect(&mut sheet, x as f32, y as f32, tw as f32, th as f32, TILE_BG);
+            let st = State::still(Act::Idle, 0.6, *heading, 1.6);
+            let (tile, probs) = gpu.dressed(cat, outfit, wdb, &st, scale).unwrap();
+            assert!(probs.is_empty(), "{label}: {probs:?}");
+            blit_fit(&mut sheet, &tile, x as f32, y as f32, tw as f32, th as f32);
+        }
+    }
+    sheet.save_png(out).unwrap();
+    println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
+}
+
+fn single(id: &str) -> Outfit {
+    let g = Wardrobe::builtin().get(id).unwrap_or_else(|| panic!("missing {id}"));
+    let mut o = Outfit::default();
+    o.set(g.slot, Some(Worn::new(&g.id)));
+    o
+}
+
 fn main() {
     let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "batch2-preview".into()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -379,4 +450,70 @@ fn main() {
     render_sets_sheet(&gpu, &font, &all, &dir.join("batch2_sets_overview.png"));
     render_maid_and_poses(&gpu, &font, &all, &dir.join("batch2_maid_and_poses.png"));
     render_special_dogs(&gpu, &font, &all, &dir.join("batch2_dogs_fit.png"));
+
+    let cat = all.iter().find(|c| c.id == "marmalade").unwrap();
+    render_closeup_sheet(
+        &gpu,
+        &font,
+        cat,
+        "头套与头部放大",
+        &[
+            ("小熊头套", single("bear-hood")),
+            ("兔子头套", single("bunny-hood")),
+            ("鲨鱼头套", single("shark-hood")),
+            ("小恐龙头套", single("dino-hood")),
+            ("青蛙头套", single("frog-hood")),
+            ("少女头巾", single("pearl-turban")),
+            ("骑士头盔", single("knight-helm")),
+            ("海盗眼罩", single("eyepatch")),
+            ("毛绒耳包", single("earmuffs")),
+        ],
+        &dir.join("closeup_hoods.png"),
+    );
+    render_closeup_sheet(
+        &gpu,
+        &font,
+        cat,
+        "帽子放大检查",
+        &[
+            ("贝雷帽", single("beret")),
+            ("巫师帽", single("wizard-hat")),
+            ("海盗帽", single("pirate-hat")),
+            ("火枪手帽", single("musketeer-hat")),
+            ("行商软帽", single("merchant-cap")),
+        ],
+        &dir.join("closeup_hats.png"),
+    );
+    render_closeup_sheet(
+        &gpu,
+        &font,
+        cat,
+        "披风与上装放大",
+        &[
+            ("普通披风（对照）", single("cape")),
+            ("大披风", single("grand-cloak")),
+            ("巫师斗篷", single("wizard-cloak")),
+            ("骑士板甲", single("knight-armor")),
+            ("行商背心", single("merchant-vest")),
+            ("火枪手罩衣", single("musketeer-tabard")),
+            ("海盗外套", single("pirate-coat")),
+        ],
+        &dir.join("closeup_cloaks_body.png"),
+    );
+    let maid_set = builtin_sets().iter().find(|s| s.id == "maid").unwrap().outfit.clone();
+    render_closeup_sheet(
+        &gpu,
+        &font,
+        cat,
+        "女仆各部件放大",
+        &[
+            ("女仆发箍", single("maid-headband")),
+            ("女仆领结", single("maid-collar")),
+            ("女仆连衣裙", single("maid-dress")),
+            ("女仆围裙（单穿）", single("maid-apron")),
+            ("女仆小皮鞋", single("maid-shoes")),
+            ("女仆套装", maid_set),
+        ],
+        &dir.join("closeup_maid.png"),
+    );
 }
