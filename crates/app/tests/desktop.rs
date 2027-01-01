@@ -991,6 +991,9 @@ fn survives_faults(own: &[[u8; 4]]) {
                 && unsafe { FindWindowW(w!("DeskPawYarn"), None) }
                     .is_ok_and(|w| unsafe { IsWindowVisible(w) }.as_bool())
         });
+        // 恢复跟随模式，避免影响后续测试对默认启动后替换箭头的检查
+        choose_menu(h, false, 2);
+        wait_for("退回菜单测试后恢复跟随", 5, || arrow() != own);
         quit(child, own, "pet-menu-error");
     }
     // 小猫自己丢失显卡：几次重建失败后恢复
