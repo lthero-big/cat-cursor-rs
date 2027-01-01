@@ -722,7 +722,7 @@ pub(super) fn build(
         view: [0.0, 0.0, r.prims.len() as f32, time],
         head_c: hc.with((19.0 + 1.4 * fl) * hs),
         head_f: r.view_dir(r.f).with(0.0),
-        head_l: r.view_dir(r.l).with(0.0),
+        head_l: r.view_dir(r.l).with(0.43),
         head_u: r.view_dir(r.u).with(0.0),
         fur: rgb(coat.fur, 1.0),
         fur2: rgb(coat.fur2, 1.0),

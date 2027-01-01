@@ -138,7 +138,8 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
         }
         case FEATHER: {
             if part == BODY || part == NECK || part == TAIL { m = ramp(-0.2, 0.45, -dorsal + 0.12) * 0.75; }
-            if part == FORELOW || part == HINDLOW || part == PAW || (part == FORELEG && u.head_l.w > 0.0) { m = 0.45; }
+            if part == FORELOW || part == HINDLOW || part == PAW { m = 0.45; }
+            if part == FORELEG { m = 0.45 * u.head_u.w; }
             if part == MUZZLE { m = 0.30; }
         }
         default: {}
@@ -150,8 +151,7 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, aa: f32) -> vec3f {
     var col = base;
     let radius = u.head_c.w; let pupil = u.p2.z; let size = 0.245 * u.p2.w;
     if abs(l) < 1 {
-        let eye_sep = select(0.43, u.head_l.w, u.head_l.w > 0.0);
-        let e = vec2f(abs(l) - eye_sep, up - 0.03) / size;
+        let e = vec2f(abs(l) - u.head_l.w, up - 0.03) / size;
         let fw = max(aa / radius / size * 1.1 / max(0.3, abs(f)), 0.02);
         let open = u.p1.w;
         var mode = i32(u.p1.z);
@@ -291,9 +291,10 @@ fn shade(at: vec2f) -> vec4f {
             col = mix(col, mark, cover(dx, 0.8 * inv) * ramp(0.45, 0.65, dot(bv, u.butt.xyz)) * select(0.0, 1.0, bh > 0.0));
         }
         if part < PAW && part != HEAD { // 染在身上的衣服，然后是鞋子
-            // 用立体的位置计算，骨头正对镜头时边缘也不会乱
+            // 用立体的位置计算，骨头正对镜头时边缘也不会乱；两足角色轮廓外侧过渡像素未命中表面时回落到骨头深度，避免条纹衫/毛衣边缘杂点
             let bone = w.b.xyz - w.a.xyz; let len = max(length(bone), 1e-3);
-            let along = dot(vec3f(p, best) - w.a.xyz, bone) / len;
+            let z_pos = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3 && u.head_u.w > 0.5);
+            let along = dot(vec3f(p, z_pos) - w.a.xyz, bone) / len;
             col = wear(u.paint[part], col, along, len, nrm.y, aa);
             col = wear(u.paint[part + 7], col, along, len, nrm.y, aa);
         }
@@ -312,7 +313,7 @@ fn shade(at: vec2f) -> vec4f {
         col = mix(col, u.line.rgb, cover(abs(leg_d - 0.4) - 0.25, aa) * 0.55);
     }
 
-    if is_head && hh > 0 && f > 0 { col = draw_face(col, l, up, f, aa); }
+    if is_head && hh > 0.08 * u.head_u.w && f > 0 { col = draw_face(col, l, up, f, aa); }
     if u.nose.w > 0 && is_head && F.z > -0.25 { // 鼻头在口鼻的尖端
         let c = u.head_c.xy + (F.xy * u.nose.w - u.head_u.xy * u.p4.z) * radius;
         let size = vec2f(u.p4.x * max(0.55, abs(F.z)), u.p4.y);

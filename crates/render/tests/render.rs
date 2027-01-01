@@ -1254,6 +1254,27 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
                         beige_back_neck, 0,
                         "毛衣背面 {act_name} 领口仍露出 {beige_back_neck} 像素米色补丁"
                     );
+
+                    // 条纹衫背面下臀白羽外轮廓不得出现由 best=-1e4 引起的断续蓝色杂点
+                    let body = rig_sw.prims[0];
+                    let hip_y = (h as f32 - body.a[1] * 2.0) as u32;
+                    let stray_blue_outline = (0..w)
+                        .flat_map(|x| (hip_y..h).map(move |y| (x, y)))
+                        .filter(|&(x, y)| {
+                            let bp = bare_img.get_pixel(x, y);
+                            let tp = st_img.get_pixel(x, y);
+                            bp[3] > 200
+                                && bp[0] > 195
+                                && bp[1] > 195
+                                && bp[2] > 190
+                                && tp[2] as i32 > tp[0] as i32 + 22
+                                && tp[2] as i32 > tp[1] as i32 + 12
+                        })
+                        .count();
+                    assert_eq!(
+                        stray_blue_outline, 0,
+                        "条纹衫背面 {act_name} 下臀轮廓仍出现 {stray_blue_outline} 个蓝色杂点"
+                    );
                 }
             }
         }
@@ -1333,6 +1354,19 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
                 );
             }
         }
+    }
+
+    // 背斜侧 1.2 不应出现紧贴头轮廓边缘的黑色眼睛残线
+    {
+        let s12 = State::still(Act::Idle, 0.5, 1.2, 1.6);
+        let (img12, rig12) = render_duck(&bare, &s12, 2.0);
+        let (_, h) = img12.dimensions();
+        let hy = h as f32 - rig12.head.y * 2.0;
+        let rim_dark = img12
+            .enumerate_pixels()
+            .filter(|&(_x, y, p)| (y as f32) < hy + 30.0 && p[3] > 200 && p[0] < 110 && p[1] < 110 && p[2] < 110)
+            .count();
+        assert_eq!(rim_dark, 0, "背斜侧 1.2 头边缘仍残留 {rim_dark} 个黑色眼睛残线像素");
     }
 
     // 爱心眼镜在正面与斜侧面应完全盖住黑眼珠（不露黑眼）

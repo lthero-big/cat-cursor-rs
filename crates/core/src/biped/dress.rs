@@ -94,8 +94,13 @@ impl Rig<'_> {
                         };
                     }
                     Limb::Neck => {
-                        // 两足短脖仅在背面领口微露：与衣身主色保持一致并上延贴齐头部，避免毛衣背面领口露出米色补丁
-                        let (c, to) = if *slot == Slot::Body { (colors[0], to.max(0.75)) } else { (colors[color], to) };
+                        // 毛衣（color != 0 为米色领口）在两足背面只露窄边，改为衣身主色并上延贴齐头部；
+                        // 条纹衫（color == 0）保持原短领范围，不外延覆盖胸口条纹。
+                        let (c, to) = if *slot == Slot::Body && color != 0 {
+                            (colors[0], to.max(0.75))
+                        } else {
+                            (colors[color], to)
+                        };
                         paint[Part::Neck as usize + layer] = Paint {
                             color: rgb(c, 1.0),
                             stripe: rgb(colors[1], stripes),

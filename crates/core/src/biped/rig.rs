@@ -468,9 +468,12 @@ pub(super) fn build(
     // 3. 尾巴
     r.tail(spec.tail, pelvis_r, wearing_cape);
 
-    // 4. 短而有收窄感的脖子（从胸腔顶部自然承接，避免正面穿毛衣时领口下方露出脖底米色块）
-    let neck_bot = pose.chest + v3(-1.2, 0.0, 11.0);
-    let neck_top = pose.head + v3(-1.0, 0.0, -10.0);
+    // 4. 短而有收窄感的脖子：站立时维持原位，低头吃东西时沿胸腔到头部真实轴线布置，
+    //    防止斜插胸腔造成毛衣/条纹衫靠头侧领口锯齿或切掉条纹（不改动动作姿势）
+    let neck_vec = pose.head - pose.chest;
+    let neck_lean = smooth((neck_vec.x / neck_vec.length().max(1.0) - 0.25) / 0.55);
+    let neck_bot = V3::mix(pose.chest + v3(-1.2, 0.0, 11.0), V3::mix(pose.chest, pose.head, 0.38), neck_lean);
+    let neck_top = V3::mix(pose.head + v3(-1.0, 0.0, -10.0), V3::mix(pose.chest, pose.head, 0.62), neck_lean);
     let neck_r = pose.neck_r * spec.chub.min(spec.head);
     r.add((neck_bot, neck_r + 0.6), (neck_top, neck_r), Part::Neck, 3.6, back);
 
@@ -556,7 +559,7 @@ pub(super) fn build(
         head_c: hc.with(EYE_SPHERE_R * hs),
         head_f: eye_f_v.with(0.0),
         head_l: eye_l_v.with(eye_sep),
-        head_u: eye_u_v.with(0.0),
+        head_u: eye_u_v.with(1.0),
         fur: rgb(coat.fur, 1.0),
         fur2: rgb(coat.fur2, 1.0),
         eye: rgb(eye_col, 1.0),
