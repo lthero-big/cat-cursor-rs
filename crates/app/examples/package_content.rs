@@ -85,6 +85,96 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if areas.iter().sum::<f64>() > 0.38 * areas.len() as f64 {
         return Err("平均计算面积超过 38%".into());
     }
+    if let Some(output) = args.get(5) {
+        use cat_update::content::{Item, ICON_LEN, SIDE};
+        let mut inventory = Vec::new();
+        let base = cat_core::builtins();
+        for c in &catalog.characters {
+            if !base.iter().any(|b| b.id == c.id) {
+                inventory.push(Item { kind: "animal".into(), id: c.id.clone(), icon: String::new() });
+            }
+        }
+        for g in catalog.wardrobe.items() {
+            if cat_core::Wardrobe::builtin().get(&g.id).is_none() {
+                inventory.push(Item { kind: "outfit".into(), id: g.id.clone(), icon: String::new() });
+            }
+        }
+        let count = ((15800usize.saturating_sub(serde_json::to_vec(&inventory)?.len())) / (ICON_LEN + 12)).min(4);
+        if count == 0 && !inventory.is_empty() {
+            return Err("清单过大".into());
+        }
+        let gpu = cat_render::Offscreen::new()?;
+        // 从目录末尾选图，优先保留最近追加的条目。
+        for item in inventory.iter_mut().rev().take(count) {
+            let mut outfit = Outfit::default();
+            let c = if item.kind == "animal" {
+                catalog.selected(&item.id)
+            } else {
+                let g = catalog.wardrobe.get(&item.id).unwrap();
+                outfit.wear_slot(g.slot, Some(Worn::new(&g.id)), &catalog.wardrobe);
+                catalog.selected("marmalade")
+            };
+            let img = gpu.dressed(c, &outfit, &catalog.wardrobe, &state, 1.)?.0;
+            let mut bounds = [img.width(), img.height(), 0, 0];
+            for (x, y, p) in img.enumerate_pixels() {
+                if p[3] > 32 {
+                    bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x + 1), bounds[3].max(y + 1)];
+                }
+            }
+            let [x, y, r, b] = bounds;
+            if r <= x || b <= y {
+                return Err("预览图为空".into());
+            }
+            let crop = image::imageops::crop_imm(&img, x, y, r - x, b - y).to_image();
+            let thumb = image::DynamicImage::ImageRgba8(crop).thumbnail(SIDE, SIDE).into_rgba8();
+            let mut tile = image::RgbaImage::new(SIDE, SIDE);
+            image::imageops::replace(
+                &mut tile,
+                &thumb,
+                ((SIDE - thumb.width()) / 2).into(),
+                ((SIDE - thumb.height()) / 2).into(),
+            );
+            item.icon = encode_icon(&tile);
+        }
+        std::fs::write(output, serde_json::to_vec(&inventory)?)?;
+    }
     std::fs::write(&args[4], bytes)?;
     Ok(())
+}
+
+// 固定 16 色调色板，透明背景为第 0 色。用最远点初始化，再迭代求每组的平均色。
+fn encode_icon(tile: &image::RgbaImage) -> String {
+    use std::fmt::Write;
+    let distance =
+        |a: &[u8; 4], b: &[u8; 4]| a.iter().zip(b).map(|(&x, &y)| (i32::from(x) - i32::from(y)).pow(2)).sum::<i32>();
+    let mut palette = [[0u8; 4]; 16];
+    for i in 1..16 {
+        palette[i] =
+            tile.pixels().max_by_key(|p| palette[..i].iter().map(|c| distance(&p.0, c)).min().unwrap()).unwrap().0;
+    }
+    let nearest = |p: &[u8; 4], colors: &[[u8; 4]; 16]| (0..16).min_by_key(|&i| distance(p, &colors[i])).unwrap();
+    for _ in 0..6 {
+        let mut sums = [[0u32; 4]; 16];
+        let mut counts = [0u32; 16];
+        for p in tile.pixels() {
+            let i = nearest(&p.0, &palette);
+            counts[i] += 1;
+            for (sum, &v) in sums[i].iter_mut().zip(&p.0) {
+                *sum += u32::from(v);
+            }
+        }
+        for i in 1..16 {
+            if counts[i] > 0 {
+                palette[i] = sums[i].map(|s| (s / counts[i]) as u8);
+            }
+        }
+    }
+    let mut out = String::new();
+    for b in palette.iter().flatten() {
+        write!(out, "{b:02x}").unwrap();
+    }
+    for p in tile.pixels() {
+        write!(out, "{:x}", nearest(&p.0, &palette)).unwrap();
+    }
+    out
 }
