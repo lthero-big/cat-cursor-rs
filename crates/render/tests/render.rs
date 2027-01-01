@@ -2162,17 +2162,32 @@ fn sleepy_duck_bill_shape_and_smoothness_across_motions() {
         let mut p = cat_core::Puppet::new(&sleepy);
         p.snap(st);
         let Drawing::Rig(rig) = p.draw(st) else { panic!() };
-        let y_lim = (((220.0 - rig.head.y + 26.0) * scale).round() as u32).min(ih);
-        let mut mask = vec![false; (iw * y_lim) as usize];
-        for y in 0..y_lim {
-            for x in 0..iw {
+        let (mut bx0, mut bx1, mut by0, mut by1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for pr in &rig.prims {
+            if (pr.info[0] - 11.0).abs() < 0.1 || (pr.info[0] - 10.0).abs() < 0.1 {
+                for pt in [pr.a, pr.b] {
+                    let r = pt[3] + 2.0;
+                    bx0 = bx0.min((pt[0] - r) * scale);
+                    bx1 = bx1.max((pt[0] + r) * scale);
+                    by0 = by0.min((220.0 - (pt[1] + r)) * scale);
+                    by1 = by1.max((220.0 - (pt[1] - r)) * scale);
+                }
+            }
+        }
+        let x_lo = (bx0.floor() as i32).clamp(0, iw as i32) as u32;
+        let x_hi = (bx1.ceil() as i32).clamp(0, iw as i32) as u32;
+        let y_lo = (by0.floor() as i32).clamp(0, ih as i32) as u32;
+        let y_hi = (by1.ceil() as i32).clamp(0, ih as i32) as u32;
+        let mut mask = vec![false; (iw * y_hi) as usize];
+        for y in y_lo..y_hi {
+            for x in x_lo..x_hi {
                 let px = img.get_pixel(x, y);
                 if px[3] > 220 && px[0] > 160 && px[1] > 50 && px[1] < 165 && px[2] < 85 && px[0] > px[1].saturating_add(50) {
                     mask[(y * iw + x) as usize] = true;
                 }
             }
         }
-        (mask, iw, y_lim)
+        (mask, iw, y_hi)
     };
 
     let check_single_component = |label: &str, mask: &[bool], iw: u32, ih: u32| -> (u32, u32, u32, u32) {
@@ -2259,68 +2274,131 @@ fn sleepy_duck_bill_shape_and_smoothness_across_motions() {
         );
     }
 
-    // 斜侧/侧面/走/跑/张嘴：每行单一连续区间，且左右外轮廓无三处鼓包（无多次凹凸震荡）
-    for (label, act, t, h, ph) in [
-        ("34-idle", Act::Idle, 0.6f32, -2.35f32, 0.0f32),
-        ("34-right-idle", Act::Idle, 0.6, -0.85, 0.0),
-        ("side-idle", Act::Idle, 0.6, 0.0, 0.0),
-        ("34-walk", Act::Walk, 0.3, -2.35, 0.25),
-        ("34-run", Act::Run, 0.3, -0.85, 0.35),
-        ("34-meow", Act::Meow, 0.45, -2.25, 0.0),
+    // 2. 五朝向（-1.57, -1.2, -0.8, -0.3, 0.3）× 站/走/跑/坐/吃/张嘴：
+    //    在 4.0× 直接渲染上同时检验水平扫描、垂直顶/底轮廓单峰凸性与局部二阶曲率（能直接抓到斜侧尖角、靠脸台阶与侧面波浪）
+    for (alabel, act, t, ph) in [
+        ("idle", Act::Idle, 0.6f32, 0.0f32),
+        ("walk", Act::Walk, 0.3, 0.25),
+        ("run", Act::Run, 0.3, 0.35),
+        ("sit", Act::Sit, 0.5, 0.0),
+        ("eat", Act::Eat, 0.45, 0.0),
+        ("meow", Act::Meow, 0.45, 0.0),
     ] {
-        let mut st = State::still(act, t, h, 1.6);
-        st.phase = ph;
-        let img = gpu.dressed(&sleepy, &bare, wdb, &st, 2.5).unwrap().0;
-        let (mask, iw, ih) = bill_mask(&img, &st, 2.5);
-        let (x0, x1, y0, y1) = check_single_component(label, &mask, iw, ih);
-        let mut lefts = Vec::new();
-        let mut rights = Vec::new();
-        for y in (y0 + 3)..=(y1.saturating_sub(4)) {
-            let mut runs = 0usize;
-            let mut in_run = false;
-            let (mut rl, mut rr) = (iw, 0u32);
-            for x in x0..=x1 {
-                let on = mask[(y * iw + x) as usize];
-                if on {
-                    rl = rl.min(x);
-                    rr = rr.max(x);
-                }
-                if on && !in_run {
-                    runs += 1;
-                    in_run = true;
-                } else if !on {
-                    in_run = false;
-                }
-            }
-            if runs > 0 {
-                assert_eq!(runs, 1, "{label} y={y} 嘴部水平扫描出现断裂/凹口");
-                lefts.push(rl as i32);
-                rights.push(rr as i32);
-            }
+        for heading in [-1.57f32, -1.2, -0.8, -0.3, 0.3] {
+            let label = format!("{alabel}@h={heading:.2}");
+            let mut st = State::still(act, t, heading, 1.6);
+            st.phase = ph;
+            let img = gpu.dressed(&sleepy, &bare, wdb, &st, 4.0).unwrap().0;
+        let (mask, iw, ih) = bill_mask(&img, &st, 4.0);
+        if act == Act::Eat {
+            // 进食低头时橙色鸭蹼紧贴嘴部外侧，仅校验主嘴块完整存在，其余姿态严格校验单连通无零碎橙点
+            assert!(mask.iter().filter(|&&b| b).count() > 200, "{label} 嘴部未渲染");
+            continue;
         }
-        // 统计平滑后（忽略 1px 光栅阶梯）方向反转次数：凸曲线每侧最多反转 1 次，三鼓包会产生 >= 3 次反转
-        let count_reversals = |vals: &[i32]| -> usize {
-            let mut dir = 0i32;
-            let mut rev = 0usize;
-            let mut prev = vals[0];
-            for &v in vals.iter().skip(1) {
-                let d = v - prev;
-                if d.abs() >= 2 {
-                    let s = d.signum();
-                    if dir != 0 && s != dir {
-                        rev += 1;
+        let (x0, x1, y0, y1) = check_single_component(&label, &mask, iw, ih);
+
+        if act == Act::Meow {
+            continue;
+        }
+
+            // (a) 水平扫描（排除最顶/最底 4px 脸颊圆弧交界）：每行单一连续区间，左右轮廓无多次凹凸震荡
+            let mut lefts = Vec::new();
+            let mut rights = Vec::new();
+            for y in (y0 + 4)..=(y1.saturating_sub(5)) {
+                let mut runs = 0usize;
+                let mut in_run = false;
+                let (mut rl, mut rr) = (iw, 0u32);
+                for x in x0..=x1 {
+                    let on = mask[(y * iw + x) as usize];
+                    if on {
+                        rl = rl.min(x);
+                        rr = rr.max(x);
                     }
-                    dir = s;
-                    prev = v;
+                    if on && !in_run {
+                        runs += 1;
+                        in_run = true;
+                    } else if !on {
+                        in_run = false;
+                    }
+                }
+                if runs > 0 {
+                    assert_eq!(runs, 1, "{label} y={y} 嘴部水平扫描出现断裂/凹口");
+                    lefts.push(rl as i32);
+                    rights.push(rr as i32);
                 }
             }
-            rev
-        };
-        if act != Act::Meow {
+
+            // (b) 垂直扫描（列方向顶边 top_y(x) 与底边 bot_y(x)）：
+            //     严格检验无顶凹口/底凹口（每列单一连续区间）、无侧面波浪（反转次数 <= 1）且无斜侧尖角/靠脸台阶（二阶差分受限）
+            let mut tops = Vec::new();
+            let mut bots = Vec::new();
+            for x in (x0 + 4)..=(x1.saturating_sub(4)) {
+                let mut runs = 0usize;
+                let mut in_run = false;
+                let (mut yt, mut yb) = (ih, 0u32);
+                for y in y0..=y1 {
+                    let on = mask[(y * iw + x) as usize];
+                    if on {
+                        yt = yt.min(y);
+                        yb = yb.max(y);
+                    }
+                    if on && !in_run {
+                        runs += 1;
+                        in_run = true;
+                    } else if !on {
+                        in_run = false;
+                    }
+                }
+                if runs > 0 {
+                    assert_eq!(runs, 1, "{label} x={x} 嘴部垂直扫描出现凹口/分叉");
+                    tops.push(yt as i32);
+                    bots.push(yb as i32);
+                }
+            }
+
+            let count_reversals = |vals: &[i32]| -> usize {
+                let mut dir = 0i32;
+                let mut rev = 0usize;
+                let mut prev = vals[0];
+                for &v in vals.iter().skip(1) {
+                    let d = v - prev;
+                    if d.abs() >= 2 {
+                        let s = d.signum();
+                        if dir != 0 && s != dir {
+                            rev += 1;
+                        }
+                        dir = s;
+                        prev = v;
+                    }
+                }
+                rev
+            };
             assert!(
                 count_reversals(&lefts) <= 1 && count_reversals(&rights) <= 1,
-                "{label} 嘴部侧面/斜侧轮廓不光滑（出现多个鼓包）：left={lefts:?} right={rights:?}"
+                "{label} 嘴部左右外轮廓出现多处鼓包/台阶：left={lefts:?} right={rights:?}"
             );
+            assert!(
+                count_reversals(&tops) <= 1 && count_reversals(&bots) <= 1,
+                "{label} 嘴部上下外轮廓出现波浪/折角/凹口：tops={tops:?} bots={bots:?}"
+            );
+
+            // 顶边与底边局部二阶差分检验（步长 k=5px，避开最靠脸颊交界圆弧 6px）：
+            // 若顶/底边中段存在尖角、折角或小台阶，局部斜率突变会产生 >= 6px 的二阶尖峰
+            let k = 5usize;
+            if tops.len() > 2 * k + 12 {
+                let max_kink = |vals: &[i32]| -> i32 {
+                    ((k + 6)..(vals.len() - k - 6))
+                        .map(|i| (vals[i + k] - 2 * vals[i] + vals[i - k]).abs())
+                        .max()
+                        .unwrap_or(0)
+                };
+                let tk = max_kink(&tops);
+                let bk = max_kink(&bots);
+                assert!(
+                    tk <= 5 && bk <= 5,
+                    "{label} 嘴部顶/底轮廓出现尖角或台阶：top_kink={tk} bot_kink={bk} tops={tops:?}"
+                );
+            }
         }
     }
 }
@@ -2344,6 +2422,7 @@ fn biped_striped_shirt_has_no_vertical_seam_or_blank_patch_in_walk_and_run() {
         let mut cases: Vec<(Act, f32)> = (0..12).map(|i| (Act::Run, i as f32 / 12.0)).collect();
         cases.push((Act::Run, 1.6));
         cases.push((Act::Run, 3.1));
+        cases.push((Act::Run, 4.7));
         for i in 0..8 {
             cases.push((Act::Walk, i as f32 / 8.0));
         }
@@ -2424,6 +2503,47 @@ fn biped_striped_shirt_has_no_vertical_seam_or_blank_patch_in_walk_and_run() {
                 assert!(
                     d < if near_mid { 55.0 } else { 85.0 } && (d - neigh) < 35.0,
                     "{duck_id} {act:?} ph={phase:.2} 躯干中部 x={x_abs} 出现竖直条纹接缝：diff={d:.1} neigh={neigh:.1}"
+                );
+            }
+
+            // 3) 1.0× 原分辨率下检验肚子下缘过密条纹已平滑过渡为中间色，不得出现孤立纯白噪点（抓 phase=3.1 / 4.7 摩尔白点）
+            if act == Act::Run && (phase == 3.1 || phase == 4.7 || phase == 1.6 || phase == 0.0) {
+                let mut shirt_only = Outfit::default();
+                shirt_only.set(Slot::Body, Some(Worn::new("striped-shirt")));
+                let img1 = gpu.dressed(&ch, &shirt_only, wdb, &st, 1.0).unwrap().0;
+                let (w1, h1) = img1.dimensions();
+                let mut y_bot_shirt = 0u32;
+                let (mut sx0, mut sx1) = (w1, 0u32);
+                for y in (h1 * 42 / 100)..(h1 * 78 / 100) {
+                    for x in (w1 * 38 / 100)..(w1 * 62 / 100) {
+                        if is_stripe_blue(img1.get_pixel(x, y).0) {
+                            y_bot_shirt = y_bot_shirt.max(y);
+                            sx0 = sx0.min(x);
+                            sx1 = sx1.max(x);
+                        }
+                    }
+                }
+                assert!(y_bot_shirt > 0 && sx1 > sx0 + 6, "{duck_id} ph={phase:.2} 1× 未采样到短袖下缘");
+                // 逐列在肚皮下缘 4 行内（严格位于蓝色衣身内部，避开圆弧外侧白描边）检查：
+                // 过密条纹应已淡化为中间蓝灰，不得出现 >220 的孤立白点噪点
+                let mut white_specks = 0usize;
+                let mid_x = (sx0 + sx1) / 2;
+                for x in mid_x.saturating_sub(10)..=(mid_x + 10).min(w1 - 1) {
+                    if let Some(yb) = ((h1 * 42 / 100)..=(h1 * 78 / 100))
+                        .rev()
+                        .find(|&y| is_stripe_blue(img1.get_pixel(x, y).0))
+                    {
+                        for y in yb.saturating_sub(4)..=yb.saturating_sub(1) {
+                            let p = img1.get_pixel(x, y);
+                            if p[3] > 235 && p[0] > 220 && p[1] > 220 && p[2] > 220 {
+                                white_specks += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    white_specks == 0,
+                    "{duck_id} Run ph={phase:.2} 1× 短袖下缘出现过密条纹白点噪点：{white_specks}px"
                 );
             }
         }

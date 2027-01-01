@@ -232,7 +232,7 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, hv: vec3f, hq: vec2f, aa: f32
 }
 
 // 给身体染上一段颜色。along 是沿骨头走了多远；从 0 开始或到 1 结束时，把圆头也染上。
-fn wear(cloth: Paint, base: vec3f, along: f32, len: f32, light: f32, aa: f32) -> vec3f {
+fn wear(cloth: Paint, base: vec3f, along: f32, len: f32, light: f32, aa: f32, grad: f32) -> vec3f {
     if cloth.color.w == 0 { return base; }
     let low = select(cloth.range.x * len - along, -99.0, cloth.range.x <= 0);
     let high = select(along - cloth.range.y * len, -99.0, cloth.range.y >= 1);
@@ -240,7 +240,11 @@ fn wear(cloth: Paint, base: vec3f, along: f32, len: f32, light: f32, aa: f32) ->
     var col = cloth.color.rgb;
     if cloth.stripe.w > 0 {
         let gap = len / cloth.stripe.w;
-        col = mix(col, cloth.stripe.rgb, cover((0.5 - stripes(along / gap)) * gap * 0.5, aa));
+        let s_aa = aa * max(grad, 1.0);
+        let raw = cover((0.5 - stripes(along / gap)) * gap * 0.5, s_aa);
+        // 掠射边缘条纹过密（接近或小于 1 像素）时平滑过渡至中间色，避免出现零星白点与摩尔杂纹
+        let fade = select(0.0, ramp(0.42, 0.88, s_aa / gap), grad > 1.05);
+        col = mix(col, cloth.stripe.rgb, mix(raw, 0.5, fade));
     }
     col *= mix(0.86, 1.0, clamp(light + 0.7, 0.0, 1.0));
     col *= mix(1.0, 0.8, cover(-d - 1.1, aa)); // 衣边
@@ -266,7 +270,7 @@ fn shade(at: vec2f) -> vec4f {
             let ba = q.b.xy - q.a.xy;
             let t = clamp(dot(p - q.a.xy, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
             let r = mix(q.a.w, q.b.w, t); let z = mix(q.a.z, q.b.z, t);
-            if d < nearest { nearest = d; near_i = i; near_t = t; }
+            if d < nearest && !(u.head_f.w > 0.01 && part == TRIM && d > 0.0 && D < 0.0) { nearest = d; near_i = i; near_t = t; }
             if d < 0 {
                 let off = p - mix(q.a.xy, q.b.xy, t); let h = sqrt(max(r * r - dot(off, off), 0.0));
                 if z + h > best { best = z + h; win = i; win_t = t; nrm = vec3f(off, h) / r; }
@@ -342,6 +346,7 @@ fn shade(at: vec2f) -> vec4f {
             let bone = w.b.xyz - w.a.xyz; let len = max(length(bone), 1e-3);
             var z_pos = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3 && u.head_u.w > 0.5);
             var cloth_light = nrm.y;
+            var cloth_grad = 1.0;
             if part == BODY && u.head_u.w > 0.5 && (u.paint[part].color.w > 0.0 || u.paint[part + 7].color.w > 0.0) {
                 let ba = w.b.xy - w.a.xy;
                 let da = p - w.a.xy; let db = p - w.b.xy;
@@ -367,14 +372,23 @@ fn shade(at: vec2f) -> vec4f {
                 let hb2 = rb * rb - dot(db, db);
                 let zb = select(-1e4, w.b.z + sqrt(max(hb2, 0.0)), hb2 > 0.0);
                 var z_true = zs;
-                var l_true = ds.y / max(r_s, 1e-3);
-                if za > z_true { z_true = za; l_true = da.y / max(ra, 1e-3); }
-                if zb > z_true { z_true = zb; l_true = db.y / max(rb, 1e-3); }
-                if z_true > -9e3 { z_pos = z_true; cloth_light = l_true; }
+                var off_w = ds; var r_w = r_s; var h2_w = hs2;
+                if za > z_true { z_true = za; off_w = da; r_w = ra; h2_w = q0; }
+                if zb > z_true { z_true = zb; off_w = db; r_w = rb; h2_w = hb2; }
+                if z_true > -9e3 {
+                    z_pos = z_true;
+                    let inv_r = 1.0 / max(r_w, 1e-3);
+                    cloth_light = off_w.y * inv_r;
+                    let nx = off_w.x * inv_r; let ny = cloth_light; let nz = sqrt(max(h2_w, 0.0)) * inv_r;
+                    let ub = bone / len;
+                    cloth_grad = length(vec2f(ub.x * nz - ub.z * nx, ub.y * nz - ub.z * ny)) / max(nz, 0.04);
+                } else {
+                    cloth_grad = 10.0;
+                }
             }
             let along = dot(vec3f(p, z_pos) - w.a.xyz, bone) / len;
-            col = wear(u.paint[part], col, along, len, cloth_light, aa);
-            col = wear(u.paint[part + 7], col, along, len, cloth_light, aa);
+            col = wear(u.paint[part], col, along, len, cloth_light, aa, cloth_grad);
+            col = wear(u.paint[part + 7], col, along, len, cloth_light, aa, cloth_grad);
         }
     }
 
