@@ -2522,6 +2522,7 @@ mod tests {
 
     #[test]
     fn content_pack_wardrobe_supports_head_filter_requires_and_removal() {
+        let _alone = alone();
         use cat_update::content::Catalog;
         let gpu = cat_render::Offscreen::new().expect("无可用显卡或软件渲染");
         let mut ui = Studio::new(Settings::default(), 1., gpu).unwrap();
