@@ -1,2 +1,6 @@
 /target
 *.log
+/site/node_modules
+/site/dist
+/site/src/pkg
+/site/wasm/target
