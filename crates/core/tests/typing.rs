@@ -442,7 +442,7 @@ fn desktop_pet_mode_types_in_place_and_wakes_from_sleep() {
 #[test]
 fn all_characters_and_dressed_outfits_support_typing_without_overflow() {
     let all = builtins();
-    assert_eq!(all.len(), 21);
+    assert_eq!(all.len(), 20);
     let w = Wardrobe::builtin();
     let mut full = Outfit::default();
     for s in Slot::ALL {
