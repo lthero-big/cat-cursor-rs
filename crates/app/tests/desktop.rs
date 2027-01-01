@@ -17,10 +17,18 @@ use std::sync::{
     mpsc, Arc, Mutex, MutexGuard,
 };
 use std::time::{Duration, Instant};
-use windows::core::w;
-use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::{
+    CloseHandle, COLORREF, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM,
+    LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE, REG_SZ,
+    REG_VALUE_TYPE,
+};
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -228,7 +236,208 @@ fn exe_in(local_appdata: &Path, args: &[&str]) -> Child {
 }
 
 fn run_file(file: &Path, local_appdata: &Path, args: &[&str]) -> Child {
-    Command::new(file).env("LOCALAPPDATA", local_appdata).args(args).env("DESKPAW_QUIET", "1").spawn().unwrap()
+    run_file_env(file, local_appdata, args, &[])
+}
+
+fn run_file_env(file: &Path, local_appdata: &Path, args: &[&str], envs: &[(&str, &str)]) -> Child {
+    let mut cmd = Command::new(file);
+    cmd.env("LOCALAPPDATA", local_appdata).args(args).env("DESKPAW_QUIET", "1");
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.spawn().unwrap()
+}
+
+/// 隔离的开机自动启动测试键名，测试结束或失败时自动从 HKCU 清理干净，绝不改动真实的 `DeskPaw`。
+struct TestAutostartKey {
+    name: String,
+}
+
+impl TestAutostartKey {
+    const RUN_KEY: &'static str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const APPROVED_KEY: &'static str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+    fn new(tag: &str) -> Self {
+        let key = Self { name: format!("DeskPawDesktopTest.{tag}.{}", std::process::id()) };
+        key.cleanup();
+        key
+    }
+
+    fn read_run(&self) -> Option<String> {
+        let (kind, bytes) = Self::read_raw(Self::RUN_KEY, &self.name)?;
+        if kind != REG_SZ {
+            return None;
+        }
+        let mut wide: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        while wide.last() == Some(&0) {
+            wide.pop();
+        }
+        Some(String::from_utf16_lossy(&wide))
+    }
+
+    fn write_run(&self, command: &str) {
+        let mut h = HKEY::default();
+        let sub = HSTRING::from(Self::RUN_KEY);
+        assert_eq!(
+            unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    &sub,
+                    Some(0),
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE,
+                    None,
+                    &mut h,
+                    None,
+                )
+            },
+            ERROR_SUCCESS
+        );
+        let val = HSTRING::from(&self.name);
+        let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes: Vec<u8> = wide.into_iter().flat_map(u16::to_le_bytes).collect();
+        let err = unsafe { RegSetValueExW(h, &val, Some(0), REG_SZ, Some(&bytes)) };
+        let _ = unsafe { RegCloseKey(h) };
+        assert_eq!(err, ERROR_SUCCESS);
+    }
+
+    fn read_approved(&self) -> Option<Vec<u8>> {
+        let (kind, bytes) = Self::read_raw(Self::APPROVED_KEY, &self.name)?;
+        (kind == REG_BINARY).then_some(bytes)
+    }
+
+    fn set_approved_disabled(&self, bytes: &[u8]) {
+        let mut h = HKEY::default();
+        let sub = HSTRING::from(Self::APPROVED_KEY);
+        assert_eq!(
+            unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    &sub,
+                    Some(0),
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE,
+                    None,
+                    &mut h,
+                    None,
+                )
+            },
+            ERROR_SUCCESS
+        );
+        let val = HSTRING::from(&self.name);
+        let err = unsafe { RegSetValueExW(h, &val, Some(0), REG_BINARY, Some(bytes)) };
+        let _ = unsafe { RegCloseKey(h) };
+        assert_eq!(err, ERROR_SUCCESS);
+    }
+
+    /// 统计当前测试前缀下指向指定 exe 路径的 Run 条目数，确认更新/回滚后不会出现两份。
+    fn count_run_entries_for(&self, exe: &Path) -> usize {
+        let needle = exe.to_string_lossy().to_ascii_lowercase();
+        let mut h = HKEY::default();
+        let sub = HSTRING::from(Self::RUN_KEY);
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &sub, Some(0), KEY_QUERY_VALUE, &mut h) } != ERROR_SUCCESS {
+            return 0;
+        }
+        let mut count = 0usize;
+        let mut idx = 0u32;
+        loop {
+            let mut name_buf = [0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let mut kind = 0u32;
+            let mut data_buf = [0u8; 2048];
+            let mut data_len = data_buf.len() as u32;
+            let err = unsafe {
+                RegEnumValueW(
+                    h,
+                    idx,
+                    Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    Some(&mut kind),
+                    Some(data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                )
+            };
+            if err != ERROR_SUCCESS {
+                break;
+            }
+            idx += 1;
+            if kind == REG_SZ.0 {
+                let mut wide: Vec<u16> =
+                    data_buf[..data_len as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                while wide.last() == Some(&0) {
+                    wide.pop();
+                }
+                let text = String::from_utf16_lossy(&wide).to_ascii_lowercase();
+                if text.contains(&needle) {
+                    count += 1;
+                }
+            }
+        }
+        let _ = unsafe { RegCloseKey(h) };
+        count
+    }
+
+    fn read_raw(subkey: &str, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
+        let mut h = HKEY::default();
+        let sub = HSTRING::from(subkey);
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &sub, Some(0), KEY_QUERY_VALUE, &mut h) } != ERROR_SUCCESS {
+            return None;
+        }
+        let val = HSTRING::from(name);
+        let mut kind = REG_VALUE_TYPE::default();
+        let mut size = 0u32;
+        let err = unsafe { RegQueryValueExW(h, &val, None, Some(&mut kind), None, Some(&mut size)) };
+        if err != ERROR_SUCCESS && err != ERROR_MORE_DATA {
+            let _ = unsafe { RegCloseKey(h) };
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let err = unsafe { RegQueryValueExW(h, &val, None, Some(&mut kind), Some(buf.as_mut_ptr()), Some(&mut size)) };
+        let _ = unsafe { RegCloseKey(h) };
+        if err != ERROR_SUCCESS {
+            return None;
+        }
+        buf.truncate(size as usize);
+        Some((kind, buf))
+    }
+
+    fn delete(subkey: &str, name: &str) {
+        let mut h = HKEY::default();
+        let sub = HSTRING::from(subkey);
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &sub, Some(0), KEY_SET_VALUE, &mut h) } == ERROR_SUCCESS {
+            let val = HSTRING::from(name);
+            let err = unsafe { RegDeleteValueW(h, &val) };
+            assert!(
+                err == ERROR_SUCCESS || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND,
+                "清理测试键 {subkey}\\{name} 失败：{err:?}"
+            );
+            let _ = unsafe { RegCloseKey(h) };
+        }
+    }
+
+    fn cleanup(&self) {
+        Self::delete(Self::RUN_KEY, &self.name);
+        Self::delete(Self::APPROVED_KEY, &self.name);
+    }
+}
+
+impl Drop for TestAutostartKey {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+/// 拆分注册表里保存的带引号命令行：`"C:\...\deskpaw.exe" --background`。
+fn parse_registered_command(cmd: &str) -> (PathBuf, Vec<String>) {
+    let trimmed = cmd.trim();
+    let after = trimmed.strip_prefix('"').expect("注册表命令应使用双引号包裹路径");
+    let end = after.find('"').expect("注册表命令缺少闭合双引号");
+    let exe = PathBuf::from(&after[..end]);
+    let args = after[end + 1..].split_whitespace().map(str::to_owned).collect();
+    (exe, args)
 }
 
 fn exe(args: &[&str]) -> Child {
@@ -1040,6 +1249,152 @@ fn survives_faults(own: &[[u8; 4]]) {
     assert_all_gone(own, "等待重建时退出");
 }
 
+/// 开机自动启动完整桌面测试：设置页点开关读写/清除、按登记命令启动不弹设置且单实例、
+/// 移动含空格中文目录后自动更新路径、任务管理器禁用不自改回、写入失败回退提示，以及开机未就绪重试。
+fn autostart_on_desktop(own: &[[u8; 4]]) {
+    let key = TestAutostartKey::new("main");
+    let root = std::env::temp_dir().join(format!("deskpaw-autostart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    {
+        let mut store = cat_settings::Store::open(root.join("DeskPaw")).unwrap();
+        store
+            .update(|s| {
+                s.auto_update = false;
+                // 保持启动时打开设置开启，用于验证按登记的 `--background` 命令启动时不会弹设置窗口。
+                s.open_settings_on_start = true;
+            })
+            .unwrap();
+        store.flush().unwrap();
+    }
+    let env_key = [("DESKPAW_AUTOSTART_NAME", key.name.as_str())];
+    let open_bottom_settings = |child: &mut Child, tag: &str| {
+        if studio().is_none() {
+            open_studio();
+        }
+        wait_for("设置窗口打开", 60, || studio().is_some());
+        let first = studio_shown(child, &format!("{tag}-open"));
+        click_studio(704, 34);
+        wait_for("换到设置页", 60, || differs(&studio_page(&format!("{tag}-settings")), &first) > 10);
+        let top = studio_page(&format!("{tag}-settings"));
+        let down = WPARAM(((-120 * 25i32) << 16) as u32 as usize);
+        unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
+        wait_for("滚到启动一栏", 60, || differs(&studio_page(&format!("{tag}-bottom")), &top) > 2);
+    };
+
+    // 1. 打开设置页点「开机自动启动」：登记正确；再点一次：登记消失且不留残余；再点一次开启供后续启动测试。
+    let mut child = run_file_env(Path::new(EXE), &root, &["--display", "layered"], &env_key);
+    wait_for("程序启动", 30, || overlay().is_some() && arrow() != own);
+    open_bottom_settings(&mut child, "autostart-1");
+    assert_eq!(key.read_run(), None, "默认不应有开机启动登记");
+    let expected_exe = format!("\"{EXE}\" --background");
+
+    // 滚到底后「开机自动启动」在 y=356，「启动时打开设置」在 y=402。
+    click_studio(890, 356);
+    wait_for("点击开关写入 Run", 10, || key.read_run().as_deref() == Some(expected_exe.as_str()));
+    Shot::take(studio().unwrap(), "autostart-enabled");
+    let settings_text = std::fs::read_to_string(root.join("DeskPaw").join("settings.json")).unwrap_or_default();
+    assert!(!settings_text.contains("autostart") && !settings_text.contains("autoStart"), "设置文件不应另存开机启动状态");
+
+    click_studio(890, 356);
+    wait_for("再次点击删除 Run", 10, || key.read_run().is_none() && key.read_approved().is_none());
+
+    click_studio(890, 356);
+    wait_for("重新开启 Run", 10, || key.read_run().as_deref() == Some(expected_exe.as_str()));
+    let registered_cmd = key.read_run().unwrap();
+    click_studio(922, 34);
+    wait_for("关闭设置窗口", 10, || studio().is_none());
+    quit(child, own, "切换开机启动后退出");
+
+    // 2. 用登记的命令启动：宠物出现、不弹设置窗口；已在运行时再执行一次不会开出第二只。
+    let (cmd_exe, cmd_args) = parse_registered_command(&registered_cmd);
+    let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
+    let mut child = run_file_env(&cmd_exe, &root, &arg_refs, &env_key);
+    wait_for("按登记命令启动后出现宠物", 30, || overlay().is_some() && arrow() != own);
+    pump(Duration::from_secs(2));
+    assert!(studio().is_none() && !log_of(&child).contains("设置窗口"), "开机启动不应弹出设置窗口");
+    assert_follows(&mut child);
+
+    let mut second = run_file_env(&cmd_exe, &root, &arg_refs, &env_key);
+    wait_for("重复后台启动自行退出", 10, || second.try_wait().unwrap().is_some());
+    assert!(second.wait().unwrap().success());
+    assert_running(&mut child);
+    assert_eq!((overlays(), copies()), (1, 2), "程序已在运行时不应再开出第二只");
+    quit(child, own, "登记命令启动后退出");
+
+    // 3. 把程序移到含空格和中文的文件夹后打开：自动把登记改成新路径，且用新登记命令可正常启动。
+    let moved_dir = root.join("中文 路径").join("DeskPaw 移动版");
+    std::fs::create_dir_all(&moved_dir).unwrap();
+    let moved_exe = moved_dir.join("deskpaw.exe");
+    std::fs::copy(EXE, &moved_exe).unwrap();
+    let expected_moved = format!("\"{}\" --background", moved_exe.display());
+
+    let child = run_file_env(&moved_exe, &root, &["--background", "--display", "layered"], &env_key);
+    wait_for("移动目录后启动", 30, || overlay().is_some() && arrow() != own);
+    wait_for("已开启时登记自动更新为新路径", 10, || key.read_run().as_deref() == Some(expected_moved.as_str()));
+    quit(child, own, "移动目录同步后退出");
+
+    let (moved_cmd_exe, moved_cmd_args) = parse_registered_command(&key.read_run().unwrap());
+    let moved_arg_refs: Vec<&str> = moved_cmd_args.iter().map(String::as_str).collect();
+    let child = run_file_env(&moved_cmd_exe, &root, &moved_arg_refs, &env_key);
+    wait_for("含空格中文路径按登记命令启动", 30, || overlay().is_some() && arrow() != own);
+    pump(Duration::from_secs(2));
+    assert!(studio().is_none(), "含空格中文路径开机启动不应弹设置窗口");
+    quit(child, own, "含空格中文路径启动后退出");
+
+    // 4. 在任务管理器「启动应用」里禁用：程序不得自己改回；设置页显示关闭，用户点击后才恢复并写入当前路径。
+    let disabled_blob = [0x03u8, 0, 0, 0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    key.set_approved_disabled(&disabled_blob);
+    let mut child = run_file_env(Path::new(EXE), &root, &["--background", "--display", "layered"], &env_key);
+    wait_for("任务管理器禁用后启动", 30, || overlay().is_some() && arrow() != own);
+    pump(Duration::from_secs(1));
+    assert_eq!(key.read_approved().as_deref(), Some(disabled_blob.as_slice()), "程序不得自己解除任务管理器禁用");
+    assert_eq!(key.read_run().as_deref(), Some(expected_moved.as_str()), "被禁用时不得自动改写路径");
+    open_bottom_settings(&mut child, "autostart-tm");
+    click_studio(890, 356);
+    wait_for("设置里重新打开后恢复启动项", 10, || {
+        key.read_approved().is_none() && key.read_run().as_deref() == Some(expected_exe.as_str())
+    });
+    click_studio(922, 34);
+    wait_for("关闭设置窗口", 10, || studio().is_none());
+    quit(child, own, "任务管理器恢复后退出");
+
+    // 5. 写入失败：开关回到原状态并显示简短原因，不改动实际登记。
+    let err_env = [("DESKPAW_AUTOSTART_NAME", key.name.as_str()), ("DESKPAW_FAULT", "autostart-error")];
+    let mut child = run_file_env(Path::new(EXE), &root, &["--background", "--display", "layered"], &err_env);
+    wait_for("写入失败测试启动", 30, || overlay().is_some() && arrow() != own);
+    open_bottom_settings(&mut child, "autostart-err");
+    let before_err = studio_page("autostart-before-err");
+    click_studio(890, 356);
+    wait_log(&mut child, "开机自动启动修改失败：", 1);
+    wait_for("界面显示写入失败原因", 10, || {
+        let after = studio_page("autostart-after-err");
+        after.iter().zip(&before_err).filter(|(p, q)| (0..3).any(|i| p[i].abs_diff(q[i]) > 8)).count() > 50
+    });
+    assert_eq!(key.read_run().as_deref(), Some(expected_exe.as_str()), "写入失败后登记应保持原状");
+    click_studio(922, 34);
+    wait_for("关闭设置窗口", 10, || studio().is_none());
+    quit(child, own, "写入失败测试退出");
+
+    // 6. 开机时桌面/显示设备或任务栏暂未就绪：能等到可用，不闪退、不丢指针。
+    for (fault_name, expected_log) in [
+        ("startup-display", "启动等待显示设备就绪（第 2 次"),
+        ("startup-tray", "托盘图标已就绪"),
+    ] {
+        let mut child = run_file_env(
+            Path::new(EXE),
+            &root,
+            &["--background", "--display", "layered"],
+            &[("DESKPAW_AUTOSTART_NAME", key.name.as_str()), ("DESKPAW_FAULT", fault_name)],
+        );
+        wait_for(&format!("{fault_name} 等到就绪并出现宠物"), 30, || overlay().is_some() && arrow() != own);
+        wait_log(&mut child, expected_log, 1);
+        assert_follows(&mut child);
+        quit(child, own, fault_name);
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// 真实启动流程下，旧目录 `CatCursorRs` 的设置、换装与自定义角色会被迁移到 `DeskPaw`，且旧目录保持原样。
 fn migrates_legacy_settings_on_desktop(own: &[[u8; 4]]) {
     let root = std::env::temp_dir().join(format!("deskpaw-migrate-{}", std::process::id()));
@@ -1199,6 +1554,9 @@ impl Upgrade {
     fn start(&self) -> Child {
         run_file(&self.exe(), &self.root, &["--display", "layered"])
     }
+    fn start_with_env(&self, envs: &[(&str, &str)]) -> Child {
+        run_file_env(&self.exe(), &self.root, &["--display", "layered"], envs)
+    }
     fn quit(self, own: &[[u8; 4]]) {
         assert!(run_file(&self.exe(), &self.root, &["--quit"]).wait().unwrap().success());
         assert_all_gone(own, "更新后退出");
@@ -1234,7 +1592,10 @@ fn upgrades_when_the_balloon_is_clicked(trial: &Path, site: &Path, own: &[[u8; 4
         store.flush().unwrap();
         image
     };
-    let mut old = run.start();
+    let autostart = TestAutostartKey::new("upgrade");
+    let expected_cmd = format!("\"{}\" --background", run.exe().display());
+    autostart.write_run(&expected_cmd);
+    let mut old = run.start_with_env(&[("DESKPAW_AUTOSTART_NAME", &autostart.name)]);
     wait_for("旧版启动", 30, || overlay().is_some() && arrow() != own);
     wait_for("自动检查并下载", 60, || run.state("new.manifest").exists());
     assert!(run.is_old(), "重启之前不应替换");
@@ -1272,15 +1633,20 @@ fn upgrades_when_the_balloon_is_clicked(trial: &Path, site: &Path, own: &[[u8; 4
     assert_eq!(store.characters()[0].name, "自定义角色");
     assert_eq!(store.image(&image).unwrap(), b"\x89PNG\r\n\x1a\ndeskpaw-update");
     drop(store);
+    assert_eq!(autostart.read_run().as_deref(), Some(expected_cmd.as_str()), "自动更新后开机启动登记应保持有效");
+    assert_eq!(autostart.count_run_entries_for(&run.exe()), 1, "自动更新后不应出现两份开机启动项");
     run.quit(own);
 }
 
 /// 新版本有问题时，下次启动会先装上再自动换回旧版，并且不再安装。
 fn returns_to_the_old_version(trial: &Path, site: &Path, base_url: &str, kind: &str, own: &[[u8; 4]]) {
     let run = Upgrade::new(trial, site, kind);
+    let autostart = TestAutostartKey::new(&format!("rollback-{kind}"));
+    let expected_cmd = format!("\"{}\" --background", run.exe().display());
+    autostart.write_run(&expected_cmd);
     run.publish(kind);
     run.stage(base_url);
-    let mut first = run.start();
+    let mut first = run.start_with_env(&[("DESKPAW_AUTOSTART_NAME", &autostart.name)]);
     wait_for(&format!("{kind}：换回旧版"), 90, || first.try_wait().unwrap().is_some());
     wait_for(&format!("{kind}：旧版重新启动"), 30, || overlays() == 1 && arrow() != own);
     assert!(run.is_old(), "{kind}：没有换回旧版\n{}", app_log());
@@ -1289,6 +1655,8 @@ fn returns_to_the_old_version(trial: &Path, site: &Path, base_url: &str, kind: &
     let state = std::fs::read_to_string(run.state("state.json")).unwrap();
     assert!(state.contains("0.9.0") && state.contains("\"pending\":null"), "{kind}：{state}");
     wait_for("只剩旧程序和它的守护进程", 5, || copies() == 2);
+    assert_eq!(autostart.read_run().as_deref(), Some(expected_cmd.as_str()), "{kind}：换回旧版后开机启动登记应仍有效");
+    assert_eq!(autostart.count_run_entries_for(&run.exe()), 1, "{kind}：换回旧版后不应出现两份开机启动项");
     run.quit(own);
 }
 
@@ -1601,6 +1969,7 @@ fn works_on_a_real_desktop() {
     }
     quick_menus(&own);
     opens_settings_on_start(&own);
+    autostart_on_desktop(&own);
     survives_faults(&own);
 
     // 新启动的程序接替旧的，且旧程序的守护进程不会撤掉新的圆点
