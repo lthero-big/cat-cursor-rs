@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "grand-cloak",
+  "name": "大披风",
+  "slot": "back",
+  "colors": ["B52B36", "F0C850"],
+  "shapes": [
+    {
+      "type": "drape",
+      "anchor": "cloak",
+      "top": [-4.0, 0.0, 1.15],
+      "bot": [-6.0, 0.0, -19.5],
+      "radii": [17.4, 28.5],
+      "aspect": 1.45,
+      "open": 0.60,
+      "pleats": 12.0,
+      "trim_width": 0.12,
+      "collar_close": 0.48,
+      "collar_trim": 0.14,
+      "clasp_size": 0.46,
+      "sway": 1.4,
+      "color": 1
+    }
+  ]
+}

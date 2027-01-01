@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "wizard-cloak",
+  "name": "巫师斗篷",
+  "slot": "back",
+  "colors": ["3A3170", "F2C53D"],
+  "shapes": [
+    {
+      "type": "drape",
+      "anchor": "cloak",
+      "top": [-4.0, 0.0, 1.15],
+      "bot": [-5.0, 0.0, -17.5],
+      "radii": [16.8, 26.8],
+      "aspect": 1.40,
+      "open": 0.54,
+      "pleats": 10.0,
+      "scallop": 0.14,
+      "trim_width": 0.10,
+      "collar_close": 0.46,
+      "collar_trim": 0.13,
+      "clasp_size": 0.42,
+      "sway": 1.2,
+      "color": 1
+    }
+  ]
+}

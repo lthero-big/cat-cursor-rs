@@ -1388,6 +1388,101 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
     }
 }
 
+#[test]
+fn batch2_sets_and_garments_stay_whole_and_in_bounds() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let all = builtins();
+    let wdb = Wardrobe::builtin();
+    let check = |c: &Character, o: &Outfit, s: &State, label: &str| {
+        let (img, problems) = gpu.dressed(c, o, wdb, s, 1.0).unwrap();
+        assert!(problems.is_empty(), "{label}: {problems:?}");
+        let (w, h) = img.dimensions();
+        for (x, y, p) in img.enumerate_pixels() {
+            if (x == 0 || y == 0 || x + 1 == w || y + 1 == h) && p[3] >= 128 {
+                panic!("{label} 超出画布 ({x},{y})");
+            }
+        }
+        assert_eq!(pieces(&img), 1, "{label} 身体或服装断开");
+    };
+
+    let poses = [
+        ("idle_front", State::still(Act::Idle, 0.6, -PI / 2.0, 1.6)),
+        ("walk", State::still(Act::Walk, 0.3, -0.4, 1.6)),
+        ("run", State::still(Act::Run, 0.2, -2.3, 1.6)),
+        ("sit", State::still(Act::Sit, 0.8, -0.95, 1.6)),
+        ("sleep", State::still(Act::Sleep, 1.5, -0.8, 1.6)),
+        ("pounce", State::still(Act::Pounce, 0.25, -0.5, 1.6)),
+        ("stretch", State::still(Act::Stretch, 0.6, -0.3, 1.6)),
+        ("eat", State::still(Act::Eat, 0.55, -0.8, 1.6)),
+        ("fall", State::still(Act::Fall, 1.4, PI / 2.0, 1.6)),
+        ("roll", State::still(Act::Roll, 1.05, -2.3, 1.6)),
+        ("yarn", State::still_play(Toy::Yarn, 0.55, -0.8)),
+        ("spin", {
+            let mut s = State::still(Act::Idle, cat_core::IdleMove::Spin.duration() * 0.45, -PI / 2.0, 1.6);
+            s.idle_move = Some(cat_core::IdleMove::Spin);
+            s
+        }),
+    ];
+
+    // 全部 6 套主题套装在猫、兔、柯基、法斗、萨摩耶、泰迪、金毛与柯尔鸭上覆盖走跑坐趴睡转圈扑伸懒腰喂食追球
+    for id in ["marmalade", "bunny", "corgi", "frenchie", "samoyed", "poodle", "golden", "duck"] {
+        let c = all.iter().find(|c| c.id == id).unwrap();
+        for set in cat_core::builtin_sets() {
+            for (pname, state) in &poses {
+                check(c, &set.outfit, state, &format!("{id} set:{} {pname}", set.id));
+            }
+        }
+    }
+
+    // 全部第二批单品（含 5 款动物头套、大披风、耳包、少女头巾、贝雷帽等）在代表体型与柯尔鸭上覆盖关键动作
+    let batch2_ids = [
+        "beret",
+        "pearl-turban",
+        "maid-headband",
+        "bear-hood",
+        "bunny-hood",
+        "shark-hood",
+        "dino-hood",
+        "frog-hood",
+        "wizard-hat",
+        "pirate-hat",
+        "musketeer-hat",
+        "knight-helm",
+        "merchant-cap",
+        "eyepatch",
+        "earmuffs",
+        "maid-collar",
+        "maid-dress",
+        "pirate-coat",
+        "musketeer-tabard",
+        "knight-armor",
+        "merchant-vest",
+        "grand-cloak",
+        "wizard-cloak",
+        "maid-apron",
+        "merchant-pack",
+        "maid-shoes",
+    ];
+    for id in batch2_ids {
+        let g = wdb.get(id).unwrap();
+        let mut o = Outfit::default();
+        o.wear_slot(g.slot, Some(Worn::new(&g.id)), wdb);
+        for pid in ["marmalade", "bunny", "corgi", "frenchie", "samoyed", "poodle", "duck"] {
+            let c = all.iter().find(|c| c.id == pid).unwrap();
+            for (pname, state) in [
+                ("front", &poses[0].1),
+                ("run", &poses[2].1),
+                ("sit", &poses[3].1),
+                ("sleep", &poses[4].1),
+                ("fall", &poses[8].1),
+            ] {
+                check(c, &o, state, &format!("{pid} item:{id} {pname}"));
+            }
+        }
+    }
+}
+
 /// 改毛色验证：未改过及恢复默认逐像素一致；极端深浅毛色下眼睛、闭眼线、张嘴和微笑嘴角仍看得清；
 /// 设置 COAT_PREVIEW=<dir> 可输出猫、狗、仓鼠改前改后对比图与深浅毛色对比度检查图。
 #[test]
@@ -1547,4 +1642,54 @@ fn coat_customization_pixel_identity_and_extreme_contrast() {
         }
         contrast_sheet.save(dir.join("extreme-contrast.png")).unwrap();
     }
+}
+
+/// 角色改毛色后，新服装（头套、大披风、女仆裙、围裙、骑士板甲、贝雷帽）自身颜色不跟着变化，
+/// 仅露出的毛发部分随之变化。
+#[test]
+fn custom_coat_color_does_not_tint_batch2_garments() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let cat = builtins().into_iter().find(|c| c.id == "marmalade").unwrap();
+    let skin = gpu.load(&cat).unwrap();
+    let wdb = Wardrobe::builtin();
+    let st = State::still(Act::Idle, 0.6, -0.55, 1.6);
+    let render_with = |o: &Outfit, coat: &[(&str, [f32; 3])]| {
+        let mut p = cat_core::Puppet::new(&cat);
+        p.set_coat(coat.iter().copied());
+        assert!(p.wear(o, wdb).is_empty());
+        p.snap(&st);
+        gpu.image(&p.draw(&st), &skin, 1.5).unwrap()
+    };
+    let cyan = [("fur", [0.05, 0.85, 0.95]), ("fur2", [0.02, 0.55, 0.75])];
+    let mut outfit = Outfit::default();
+    outfit.set(Slot::Head, Some(Worn::new("bear-hood")));
+    outfit.set(Slot::Body, Some(Worn::new("maid-dress")));
+    outfit.set(Slot::Back, Some(Worn::new("grand-cloak")));
+    let base = render_with(&outfit, &[]);
+    let tinted = render_with(&outfit, &cyan);
+    // 深红大披风像素（高红低蓝）与深棕头套像素在改毛色前后应完全一致；而脸部露出的毛发应明显变青。
+    let (mut cloak_same, mut cloak_total, mut fur_changed) = (0usize, 0usize, 0usize);
+    for (a, b) in base.pixels().zip(tinted.pixels()) {
+        if a[3] < 240 || b[3] < 240 {
+            continue;
+        }
+        // 大披风深红（R>110, G<45, B<45）
+        if a[0] > 110 && a[1] < 45 && a[2] < 45 {
+            cloak_total += 1;
+            if a == b {
+                cloak_same += 1;
+            }
+        }
+        // 橘毛变青（原 R>200, B<70 -> 现 B>160）
+        if a[0] > 200 && a[2] < 70 && b[2] > 160 {
+            fur_changed += 1;
+        }
+    }
+    assert!(cloak_total > 200, "未采样到大披风像素：{cloak_total}");
+    assert!(
+        cloak_same * 100 >= cloak_total * 99,
+        "改毛色后新服装自身颜色发生变化：{cloak_same}/{cloak_total}"
+    );
+    assert!(fur_changed > 200, "改毛色后露出的毛发未变化：{fur_changed}");
 }

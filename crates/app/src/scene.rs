@@ -36,7 +36,8 @@ impl<'a> Scene<'a> {
         Self::configure(&mut cat, settings);
         let mut body = Puppet::new(character);
         if let Some(value) = settings.outfits.get(&character.id) {
-            if let Ok(outfit) = Outfit::parse(&character.id, value.to_string().as_bytes()) {
+            if let Ok(mut outfit) = Outfit::parse(&character.id, value.to_string().as_bytes()) {
+                outfit.sanitize(Wardrobe::builtin());
                 body.wear(&outfit, Wardrobe::builtin());
             }
         }

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "merchant-pack",
+  "name": "行商行囊",
+  "slot": "back",
+  "colors": ["8A5A3A", "E2B14B"],
+  "shapes": [
+    { "type": "capsule", "from": [-6.5, 4.6, 4.8], "to": [4.5, 4.6, 4.8], "radii": [6.8, 6.4], "blend": 1.4, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [-4.5, 0, 6.2], "to": [3.5, 0, 6.2], "radii": [6.2, 6.0], "blend": 1.4, "color": 1 },
+    { "type": "capsule", "from": [5.8, -9.8, 10.6], "to": [5.8, 9.8, 10.6], "radii": [4.4, 4.4], "blend": 1.0, "color": 2 },
+    { "type": "capsule", "from": [5.8, 5.4, 10.6], "to": [5.8, 5.4, 10.9], "radii": [4.7, 4.7], "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [6.8, 7.2, -0.5], "to": [16.5, 9.0, -5.2], "radii": [1.8, 1.8], "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [16.5, 9.0, -5.2], "to": [9.5, 13.0, -14.0], "radii": [1.8, 1.8], "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [-11.2, 0, 2.0], "to": [-13.6, 0, -1.6], "radii": [3.0, 2.8], "sway": [0, 0.8], "color": 2 }
+  ]
+}

@@ -147,6 +147,12 @@ impl Rig<'_> {
         let w = self.turn(self.rot(self.rot_vec_body(d, apply_waddle)));
         v3(w.x, w.y * CAM_SIN + w.z * CAM_COS, -w.y * CAM_COS + w.z * CAM_SIN)
     }
+    pub(super) fn project_pt(&self, p: V3, apply_waddle: bool) -> V3 {
+        project(self.world(p, apply_waddle))
+    }
+    pub(super) fn project_ground(&self, p: V3, apply_waddle: bool) -> V2 {
+        ground(self.world(p, apply_waddle))
+    }
     fn flat(&self, p: V3, apply_waddle: bool) -> V2 {
         let q = project(self.world(p, apply_waddle));
         v2(q.x, q.y)
@@ -249,20 +255,28 @@ impl Rig<'_> {
         }
     }
 
-    fn arms(&mut self, style: ArmStyle) {
+    fn arms(&mut self, style: ArmStyle, wearing_cloak: bool) {
         let p = self.pose;
         let sh_l = p.chest + v3(-1.0, 15.8, 1.0);
         let sh_r = p.chest + v3(-1.0, -15.8, 1.0);
-        for (side_sign, sh, mid, tip) in
+        for (side_sign, sh, mut mid, mut tip) in
             [(1.0f32, sh_l, p.wing_l_mid, p.wing_l_tip), (-1.0, sh_r, p.wing_r_mid, p.wing_r_tip)]
         {
+            // 穿大披风/巫师斗篷时双翅略微贴身收进斗篷内，避免翅肘白毛从披风侧面穿出
+            let cloak_r = if wearing_cloak {
+                mid.y -= side_sign * 4.2;
+                tip.y -= side_sign * 3.0;
+                0.86
+            } else {
+                1.0
+            };
             match style {
                 ArmStyle::Wing { span: _, width } => {
                     // 睡姿护嘴侧的翅膀随弹簧平滑加厚包住嘴尖，入睡/醒来绝不单帧跳变粗细
                     let pillow = (p.wing_pillow * side_sign).clamp(0.0, 1.0);
-                    let r0 = (7.6 + 0.8 * pillow) * width;
-                    let r1 = (8.4 + 1.1 * pillow) * width;
-                    let r2 = (5.2 + 1.0 * pillow) * width;
+                    let r0 = (7.6 + 0.8 * pillow) * width * cloak_r;
+                    let r1 = (8.4 + 1.1 * pillow) * width * cloak_r;
+                    let r2 = (5.2 + 1.0 * pillow) * width * cloak_r;
                     let e0 = Extra { t0: 0.0, t1: 0.5, side: side_sign, ..UP };
                     let e1 = Extra { t0: 0.5, t1: 1.0, side: side_sign, ..UP };
                     // 上段翅根用 Foreleg、外段翅尖用 Forelow，与毛衣/条纹衫袖子分段严格对应（无断截）；
@@ -527,14 +541,16 @@ pub(super) fn build(
         r.add((a, m.base_radius * hs), (b, m.tip_radius * hs), Part::Muzzle, m.blend, crown);
     }
     if let Some(ears) = &spec.ears {
-        r.ears(ears.shape, ears.size);
+        if !worn.hides_ears() {
+            r.ears(ears.shape, ears.size);
+        }
     }
 
     // 7. 翅膀/手臂
-    r.arms(spec.arms);
+    r.arms(spec.arms, worn.has_cloak());
 
     // 8. 换装
-    let paint = r.dress(worn, spec, pelvis_r, chest_r, time);
+    let dressed_out = r.dress(worn, spec, pelvis_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
 
     // 9. Uniforms：保持 head_f / head_l / head_u 严格单位正交，用 head_l.w 传眼距（零缩放畸变、零边缘发糊）
@@ -583,7 +599,10 @@ pub(super) fn build(
         butt: [0.0; 4],
         butt_d1: [0.0; 4],
         butt_d2: [0.0; 4],
-        paint,
+        paint: dressed_out.paint,
+        hood: dressed_out.hood,
+        coat: dressed_out.coat,
+        drapes: dressed_out.drapes,
     };
 
     let crown_top = r.flat(r.on_head(-1.0, 0.0, 22.0), true);

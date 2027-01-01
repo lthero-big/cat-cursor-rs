@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "merchant-vest",
+  "name": "行商背心",
+  "slot": "body",
+  "colors": ["7A5438", "F2E6D0"],
+  "shapes": [
+    { "type": "coat", "mode": "tunic", "from": -0.6, "to": 1.15, "up_range": [-3.0, 3.0], "trim_width": 0.0, "color": 1 },
+    { "type": "paint", "on": "upper_arm", "from": 0.0, "to": 1.0, "color": 2 },
+    { "type": "paint", "on": "forearm", "from": 0, "to": 0.28, "color": 2 }
+  ]
+}
