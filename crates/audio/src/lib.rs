@@ -1,51 +1,130 @@
-//! Embedded sound effects synthesized from scratch by `scripts/generate_sounds.py`.
+//! Embedded sound effects. Where each clip comes from: `sounds/README.md`.
 //! Windows and macOS play through the default device.
 //! Other targets use silent output so tests need no audio drivers.
 use std::{
     collections::HashMap,
-    sync::{mpsc, Arc},
+    hash::{BuildHasher, RandomState},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
+/// Sample rate of every clip. Nothing in them reaches above 8 kHz.
+const RATE: u32 = 24_000;
+
 macro_rules! sounds {
-    ($($name:ident => $file:literal),+) => {
+    ($($name:ident => $file:literal [$($n:literal)+]),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
         pub enum Sound { $($name),+ }
 
         impl Sound {
             pub const ALL: &'static [Self] = &[$(Self::$name),+];
 
-            fn wav_bytes(self) -> &'static [u8] {
+            /// The versions of this sound, as WAV files.
+            fn takes(self) -> &'static [&'static [u8]] {
                 match self {
-                    $(Self::$name => include_bytes!(concat!("../sounds/", $file, ".wav"))),+
+                    $(Self::$name => &[$(include_bytes!(concat!("../sounds/", $file, "-", $n, ".wav"))),+]),+
                 }
-            }
-
-            fn decode(self) -> hound::Result<Vec<i16>> {
-                let mut reader = hound::WavReader::new(self.wav_bytes())?;
-                let spec = reader.spec();
-                if spec.channels != 1
-                    || spec.sample_rate != 48000
-                    || spec.bits_per_sample != 16
-                    || spec.sample_format != hound::SampleFormat::Int
-                {
-                    return Err(hound::Error::FormatError("expected mono 48 kHz PCM16"));
-                }
-                reader.samples().collect()
             }
         }
     };
 }
 
 sounds! {
-    Click => "tap", RightClick => "tap2", Scroll => "roll",
-    Purr => "purr", Fall => "fall", Cat => "voice-cat", Fox => "voice-fox",
-    Rabbit => "voice-bunny", Bear => "voice-bear", Dog => "voice-dog", Picture => "voice-picture"
+    Click => "tap-left" [1 2 3 4],
+    RightClick => "tap-right" [1 2 3 4],
+    Scroll => "roll" [1 2 3 4],
+    Purr => "purr" [1 2 3 4],
+    Fall => "fall" [1 2 3 4],
+    Cat => "cat" [1 2 3 4 5 6],
+    Fox => "fox" [1 2 3 4],
+    Rabbit => "rabbit" [1 2 3 4 5 6],
+    Hamster => "hamster" [1 2 3 4 5],
+    Bear => "bear" [1 2 3 4 5],
+    SmallDog => "dog-small" [1 2 3 4 5 6],
+    LargeDog => "dog-large" [1 2 3 4 5 6],
+    Duck => "duck" [1 2 3 4 5],
 }
 
+impl Sound {
+    pub fn is_click(self) -> bool {
+        matches!(self, Self::Click | Self::RightClick)
+    }
+
+    /// Time from one start to the next. Requests in between are dropped, not delayed.
+    fn gap(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::Click | Self::RightClick => 60,
+            Self::Scroll => 1500,
+            Self::Fall => 2000,
+            // Calls and purrs. Longer than the longest purr, so they never overlap.
+            _ => 4000,
+        })
+    }
+}
+
+fn decode(wav: &[u8]) -> hound::Result<Vec<i16>> {
+    let mut reader = hound::WavReader::new(wav)?;
+    let spec =
+        hound::WavSpec { channels: 1, sample_rate: RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    if reader.spec() != spec {
+        return Err(hound::Error::FormatError("expected mono 24 kHz PCM16"));
+    }
+    reader.samples().collect()
+}
+
+/// One playback: which version, how fast (which also shifts the pitch) and how loud.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Take {
+    index: usize,
+    speed: f32,
+    gain: f32,
+}
+
+/// Decides whether and how each request is played.
+struct Picker {
+    last: HashMap<Sound, (Instant, usize)>,
+    rng: u64,
+}
+
+impl Picker {
+    fn new(seed: u64) -> Self {
+        Self { last: HashMap::new(), rng: seed | 1 }
+    }
+
+    /// Xorshift64.
+    fn random(&mut self) -> u64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        self.rng
+    }
+
+    fn between(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * ((self.random() >> 40) as f32 / (1u64 << 24) as f32)
+    }
+
+    fn pick(&mut self, sound: Sound, at: Instant) -> Option<Take> {
+        let last = self.last.get(&sound).copied();
+        if last.is_some_and(|(t, _)| at.saturating_duration_since(t) < sound.gap()) {
+            return None;
+        }
+        let count = sound.takes().len() as u64;
+        let index = match last {
+            // Skip over the previous version.
+            Some((_, old)) => {
+                let i = (self.random() % (count - 1)) as usize;
+                i + (i >= old) as usize
+            }
+            None => (self.random() % count) as usize,
+        };
+        self.last.insert(sound, (at, index));
+        Some(Take { index, speed: self.between(0.95, 1.05), gain: self.between(0.8, 1.) })
+    }
+}
+
+/// Requests waiting for the audio thread, and clips playing at once.
 const LIMIT: usize = 6;
-const COOLDOWN: Duration = Duration::from_millis(450);
 
 #[derive(Clone)]
 pub struct Audio(mpsc::SyncSender<(Sound, f32, Instant)>);
@@ -54,21 +133,24 @@ impl Audio {
     pub fn new() -> std::io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(LIMIT);
         thread::Builder::new().spawn(move || {
-            let mut last = HashMap::new();
-            let mut cache = HashMap::new();
-            let mut active = Vec::<thread::JoinHandle<()>>::new();
-            for (sound, volume, at) in rx {
-                active.retain(|job| !job.is_finished());
-                if active.len() >= LIMIT || !allowed(&last, sound, at) {
-                    continue;
-                }
-                let Some(samples) = cache.entry(sound).or_insert_with(|| sound.decode().ok().map(Arc::new)).clone()
-                else {
-                    continue;
+            let mut picker = Picker::new(RandomState::new().hash_one(0));
+            let mut speaker = Speaker::default();
+            loop {
+                // Block for good while the device is closed, so silence costs nothing.
+                let next = match speaker.close_after() {
+                    Some(wait) => rx.recv_timeout(wait),
+                    None => rx.recv().map_err(Into::into),
                 };
-                if let Ok(job) = thread::Builder::new().spawn(move || output(samples, volume)) {
-                    active.push(job);
-                    last.insert(sound, at);
+                match next {
+                    Ok((sound, volume, at)) => {
+                        if let Some(take) = picker.pick(sound, at) {
+                            if let Ok(samples) = decode(sound.takes()[take.index]) {
+                                speaker.play(samples, take.speed, volume * take.gain);
+                            }
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => speaker = Speaker::default(),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
         })?;
@@ -83,129 +165,159 @@ impl Audio {
     }
 }
 
-fn allowed(last: &HashMap<Sound, Instant>, sound: Sound, at: Instant) -> bool {
-    matches!(sound, Sound::Click | Sound::RightClick)
-        || last.get(&sound).is_none_or(|t| at.duration_since(*t) >= COOLDOWN)
+/// The default output device. Opened by the first clip and shared by those that follow, because opening
+/// it takes time and closing it cuts off what is still in its buffer. Closed after a short silence,
+/// so the next clip finds the current default device.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Default)]
+struct Speaker {
+    device: Option<(rodio::OutputStream, rodio::OutputStreamHandle)>,
+    /// When each playing clip ends.
+    ends: Vec<Instant>,
+    /// When to close the device.
+    close: Option<Instant>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn output(samples: Arc<Vec<i16>>, volume: f32) {
-    // Reopen for each short clip so a stale stream cannot pin a disconnected device.
-    let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
-        return;
-    };
-    let Ok(sink) = rodio::Sink::try_new(&handle) else {
-        return;
-    };
-    let timeout = Duration::from_secs_f64(samples.len() as f64 / 48000.0 + 2.0);
-    sink.set_volume(volume);
-    sink.append(rodio::buffer::SamplesBuffer::new(1, 48000, (*samples).clone()));
-    let start = Instant::now();
-    while !sink.empty() && start.elapsed() < timeout {
-        thread::sleep(Duration::from_millis(15));
+impl Speaker {
+    const IDLE: Duration = Duration::from_secs(3);
+
+    fn close_after(&self) -> Option<Duration> {
+        self.close.map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    fn play(&mut self, samples: Vec<i16>, speed: f32, volume: f32) {
+        let now = Instant::now();
+        self.ends.retain(|end| *end > now);
+        if self.ends.len() >= LIMIT {
+            return;
+        }
+        if self.device.is_none() {
+            self.device = rodio::OutputStream::try_default().ok();
+        }
+        let Some((_, handle)) = &self.device else { return };
+        let Ok(sink) = rodio::Sink::try_new(handle) else {
+            // The device is gone. Look for another one next time.
+            *self = Self::default();
+            return;
+        };
+        let rate = (RATE as f32 * speed) as u32;
+        let end = Instant::now() + Duration::from_secs_f64(samples.len() as f64 / rate as f64);
+        sink.set_volume(volume);
+        sink.append(rodio::buffer::SamplesBuffer::new(1, rate, samples));
+        sink.detach();
+        self.ends.push(end);
+        self.close = self.close.max(Some(end + Self::IDLE));
     }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn output(_: Arc<Vec<i16>>, _: f32) {}
+#[derive(Default)]
+struct Speaker;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+impl Speaker {
+    fn close_after(&self) -> Option<Duration> {
+        None
+    }
+    fn play(&mut self, _: Vec<i16>, _: f32, _: f32) {}
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SAMPLE_RATE: usize = 48_000;
-
-    fn max_duration_secs(sound: Sound) -> f64 {
+    fn max_secs(sound: Sound) -> f64 {
         match sound {
-            Sound::Click | Sound::RightClick => 0.10,
-            Sound::Scroll => 0.65,
-            Sound::Purr | Sound::Fall => 2.00,
-            Sound::Cat | Sound::Fox | Sound::Rabbit | Sound::Bear | Sound::Dog | Sound::Picture => 1.00,
+            Sound::Click | Sound::RightClick => 0.12,
+            Sound::Purr => 3.3,
+            _ => 1.2,
         }
     }
 
+    /// Loudest 100 ms of the clip in dBFS.
+    fn loudness(pcm: &[i16]) -> f64 {
+        let window = (RATE as usize / 10).min(pcm.len());
+        let energy = |s: &[i16]| s.iter().map(|&v| (v as f64 / 32768.).powi(2)).sum::<f64>() / window as f64;
+        10. * pcm.windows(window).step_by(240).map(energy).fold(0., f64::max).log10()
+    }
+
     #[test]
-    fn clips_format_and_duration() {
-        assert_eq!(Sound::ALL.len(), 11);
-        let mut total_bytes = 0usize;
+    fn every_clip_is_short_soft_and_clean() {
+        let mut total = 0;
         for &sound in Sound::ALL {
-            let raw = sound.wav_bytes();
-            total_bytes += raw.len();
-            let reader = hound::WavReader::new(raw).unwrap();
-            let spec = reader.spec();
-            assert_eq!(spec.channels, 1, "{sound:?} must be mono");
-            assert_eq!(spec.sample_rate, SAMPLE_RATE as u32, "{sound:?} must be 48 kHz");
-            assert_eq!(spec.bits_per_sample, 16, "{sound:?} must be 16-bit");
-            assert_eq!(spec.sample_format, hound::SampleFormat::Int, "{sound:?} must be integer PCM");
-
-            let pcm = sound.decode().unwrap();
-            assert!(pcm.len() >= 1000 && pcm.iter().any(|&v| v != 0), "{sound:?} must be non-empty");
-            let duration_secs = pcm.len() as f64 / SAMPLE_RATE as f64;
-            let limit = max_duration_secs(sound);
-            assert!(duration_secs <= limit, "{sound:?} duration {duration_secs:.3}s exceeds limit {limit:.3}s");
+            assert!((4..=6).contains(&sound.takes().len()), "{sound:?}");
+            let mut levels = vec![];
+            for (i, wav) in sound.takes().iter().enumerate() {
+                let name = format!("{sound:?} {}", i + 1);
+                total += wav.len();
+                let pcm = decode(wav).unwrap();
+                let secs = pcm.len() as f64 / RATE as f64;
+                assert!((0.05..=max_secs(sound)).contains(&secs), "{name}: {secs:.2} s");
+                let level = loudness(&pcm);
+                assert!((-30. ..=-19.).contains(&level), "{name}: {level:.1} dB");
+                levels.push(level);
+                let peak = pcm.iter().map(|v| v.unsigned_abs()).max().unwrap();
+                assert!(peak <= 16384, "{name}: peak {peak}");
+                // Silent ends, or it would click.
+                let edge = RATE as usize / 500;
+                let ends = pcm[..edge].iter().chain(&pcm[pcm.len() - edge..]);
+                assert!(ends.map(|v| v.unsigned_abs()).max().unwrap() <= 32, "{name}: edges");
+                let mean = pcm.iter().map(|&v| v as f64).sum::<f64>() / pcm.len() as f64;
+                assert!(mean.abs() < 33., "{name}: offset {mean:.1}");
+            }
+            let range = levels.iter().fold(f64::MIN, |a, &b| a.max(b)) - levels.iter().fold(f64::MAX, |a, &b| a.min(b));
+            assert!(range <= 3., "{sound:?}: versions differ by {range:.1} dB");
         }
-        // Keep total embedded WAV size within the original budget so exe size does not grow.
-        assert!(total_bytes <= 760_000, "total embedded WAV bytes {total_bytes} exceeds 760000 budget");
+        // They are part of the program, so this is what the download grows by.
+        assert!(total <= 2_000_000, "{total} bytes");
     }
 
     #[test]
-    fn clips_peak_edges_and_loudness() {
-        const EDGE_SAMPLES: usize = SAMPLE_RATE * 2 / 1000; // 2 ms at 48 kHz
-        let mut min_rms_db = f64::INFINITY;
-        let mut max_rms_db = f64::NEG_INFINITY;
-
+    fn versions_never_repeat_and_vary_slightly() {
         for &sound in Sound::ALL {
-            let pcm = sound.decode().unwrap();
-            let peak_i16 = pcm.iter().map(|&s| (s as i32).unsigned_abs()).max().unwrap_or(0);
-            let peak = peak_i16 as f64 / 32768.0;
-            assert!(
-                (0.25..=0.90).contains(&peak),
-                "{sound:?} peak {peak:.4} outside safe non-clipping range [0.25, 0.90]"
-            );
-            assert!(peak_i16 < i16::MAX as u32, "{sound:?} must not clip at i16::MAX/MIN");
-
-            // Leading and trailing 2 ms must stay near zero to prevent start/stop clicks.
-            let head_max = pcm[..EDGE_SAMPLES].iter().map(|&s| (s as i32).unsigned_abs()).max().unwrap_or(0);
-            let tail_max =
-                pcm[pcm.len() - EDGE_SAMPLES..].iter().map(|&s| (s as i32).unsigned_abs()).max().unwrap_or(0);
-            assert!(
-                head_max <= 32 && tail_max <= 32,
-                "{sound:?} edges not silent: head_max={head_max}, tail_max={tail_max}"
-            );
-
-            let mean = pcm.iter().map(|&s| s as f64 / 32768.0).sum::<f64>() / pcm.len() as f64;
-            assert!(mean.abs() < 0.005, "{sound:?} DC offset too high: {mean:.5}");
-
-            let rms = (pcm
-                .iter()
-                .map(|&s| {
-                    let v = s as f64 / 32768.0;
-                    v * v
-                })
-                .sum::<f64>()
-                / pcm.len() as f64)
-                .sqrt();
-            let rms_db = 20.0 * rms.log10();
-            assert!((-21.0..=-12.0).contains(&rms_db), "{sound:?} overall RMS {rms_db:.2} dBFS outside [-21.0, -12.0]");
-            min_rms_db = min_rms_db.min(rms_db);
-            max_rms_db = max_rms_db.max(rms_db);
+            let mut picker = Picker::new(7);
+            let mut at = Instant::now();
+            let mut seen = vec![0; sound.takes().len()];
+            let mut last: Option<Take> = None;
+            for _ in 0..500 {
+                at += sound.gap();
+                let take = picker.pick(sound, at).unwrap();
+                assert!((0.95..=1.05).contains(&take.speed) && (0.8..=1.).contains(&take.gain), "{take:?}");
+                if let Some(last) = last {
+                    assert_ne!(take.index, last.index, "{sound:?}");
+                    assert_ne!((take.speed, take.gain), (last.speed, last.gain));
+                }
+                seen[take.index] += 1;
+                last = Some(take);
+            }
+            assert!(seen.iter().all(|&n| n > 30), "{sound:?} {seen:?}");
         }
-
-        let spread = max_rms_db - min_rms_db;
-        assert!(
-            spread <= 5.0,
-            "overall loudness spread across clips too wide: {spread:.2} dB ({min_rms_db:.2}..{max_rms_db:.2})"
-        );
     }
 
     #[test]
-    fn throttle() {
+    fn bursts_play_only_the_first() {
+        for &sound in Sound::ALL.iter().filter(|s| !s.is_click()) {
+            let mut picker = Picker::new(7);
+            let start = Instant::now();
+            assert!(picker.pick(sound, start).is_some());
+            // Dropped requests do not push the next one back.
+            for ms in (0..sound.gap().as_millis() as u64).step_by(100) {
+                assert_eq!(picker.pick(sound, start + Duration::from_millis(ms)), None, "{sound:?} {ms}");
+            }
+            assert!(picker.pick(sound, start + sound.gap()).is_some());
+        }
+        // Different sounds do not hold each other back.
+        let mut picker = Picker::new(7);
         let now = Instant::now();
-        for &s in Sound::ALL {
-            let last = HashMap::from([(s, now)]);
-            assert_eq!(allowed(&last, s, now), matches!(s, Sound::Click | Sound::RightClick));
-            assert!(allowed(&last, s, now + COOLDOWN));
-            assert!(allowed(&last, Sound::Fox, now) || s == Sound::Fox);
+        assert!(Sound::ALL.iter().all(|&s| picker.pick(s, now).is_some()));
+    }
+
+    #[test]
+    fn a_purr_ends_before_the_next() {
+        for wav in Sound::Purr.takes() {
+            let slowest = decode(wav).unwrap().len() as f64 / RATE as f64 / 0.95;
+            assert!(slowest < Sound::Purr.gap().as_secs_f64());
         }
     }
 

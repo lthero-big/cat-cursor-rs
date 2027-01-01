@@ -216,9 +216,11 @@ impl<'a> Scene<'a> {
             Act::Meow => match self.character.id.as_str() {
                 "fox" => Sound::Fox,
                 "bunny" => Sound::Rabbit,
+                "hamster" => Sound::Hamster,
                 "bear" => Sound::Bear,
-                "puppy" => Sound::Dog,
-                "frog" => Sound::Picture,
+                "puppy" => Sound::SmallDog,
+                "duck" => Sound::Duck,
+                "frog" => return None,
                 _ => Sound::Cat,
             },
             _ => return None,
@@ -267,9 +269,25 @@ impl<'a> Scene<'a> {
     }
 }
 
+/// 点击声要单独打开。
+pub fn audible(s: &cat_settings::Settings, sound: Sound) -> bool {
+    s.sounds && (s.click_sound || !sound.is_click())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clicks_are_silent_by_default() {
+        let mut s = cat_settings::Settings::default();
+        let heard = |s: &_| Sound::ALL.iter().filter(|v| audible(s, **v)).count();
+        assert!(!audible(&s, Sound::Click) && !audible(&s, Sound::RightClick));
+        assert_eq!(heard(&s), Sound::ALL.len() - 2);
+        s.click_sound = true;
+        assert_eq!(heard(&s), Sound::ALL.len());
+        s.sounds = false;
+        assert_eq!(heard(&s), 0);
+    }
     /// 追近后切回普通跟随时，用户设置的跟随倍率不能带来突然的一跳。
     #[test]
     fn chase_hands_over_without_a_jump() {
@@ -321,7 +339,9 @@ mod tests {
             ] {
                 let mut s = Scene::new(c, 1, &Default::default());
                 s.cat.jump(input.p);
-                assert!(s.step(0.016, &input, options).is_some());
+                // 青蛙没有叫声
+                let silent = c.id == "frog" && input.volume.is_some();
+                assert_eq!(s.step(0.016, &input, options).is_none(), silent, "{}", c.id);
                 for _ in 0..10 {
                     assert_eq!(s.step(0.016, &MouseSample::default(), options), None);
                 }

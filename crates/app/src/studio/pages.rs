@@ -26,7 +26,7 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
             (Chase, "醒后追光标速度"),
         ],
     ),
-    ("声音", &[(Audio, "音效"), (Volume, "音量")]),
+    ("声音", &[(Audio, "音效"), (Volume, "音量"), (ClickSound, "点击声")]),
     ("启动", &[(Startup, "启动时打开设置")]),
     ("更新", &[(AutoUpdate, "自动更新"), (Version, "当前版本")]),
 ];
@@ -229,7 +229,7 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
             let enabled = match f {
                 AutoUpdate => *status != crate::update::Status::Off,
                 Dot => s.hide_pointer,
-                Volume => s.sounds,
+                Volume | ClickSound => s.sounds,
                 OutlineWidth => dressable,
                 OutlineColor => dressable && s.outline_width > 0.,
                 _ => true,
@@ -367,6 +367,7 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
                         Keys => s.keyboard_interact,
                         Bat => s.bat_cursor,
                         IdleMoves => s.idle_moves,
+                        ClickSound => s.click_sound,
                         Startup => s.open_settings_on_start,
                         _ => s.sounds,
                     };

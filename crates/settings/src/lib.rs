@@ -100,6 +100,7 @@ pub struct Settings {
     pub toy: Plaything,
     pub sounds: bool,
     pub sound_volume: f64,
+    pub click_sound: bool,
     /// 描边粗细倍率，0 表示无描边，1 为默认，最大 2。
     pub outline_width: f64,
     /// 自定义描边颜色（六位十六进制，如 "FAFAF7"）；None 表示使用角色自带颜色。
@@ -139,6 +140,7 @@ impl Default for Settings {
             toy: Plaything::Yarn,
             sounds: true,
             sound_volume: 0.5,
+            click_sound: false,
             outline_width: 1.,
             outline_color: None,
             auto_update: true,
