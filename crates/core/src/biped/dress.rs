@@ -141,7 +141,7 @@ impl Rig<'_> {
                 let l_eye_json = eye_l / scale_factor;
                 let f_crown_center = 16.9;
                 let origin = pose.head
-                    + self.f * ((f_crown_center + 1.2 - 18.0 * scale_factor) * self.hs)
+                    + self.f * ((f_crown_center + 1.35 - 18.0 * scale_factor) * self.hs)
                     + self.u * ((eye_u + 0.15 - 0.6 * scale_factor) * self.hs);
                 let lens_l_shift = l_eye_json - 8.2;
                 let temple_l_back = (cheek + 15.8) / scale_factor;
@@ -150,7 +150,7 @@ impl Rig<'_> {
                     center: origin,
                     axes: [self.f, self.l, self.u],
                     scale: self.hs * scale_factor,
-                    thick: spec.head * 0.99,
+                    thick: spec.head * 1.02,
                     ring: self.hs * 0.70,
                     from_left: true,
                     lens_l_shift,
