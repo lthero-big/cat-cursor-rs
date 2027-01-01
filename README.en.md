@@ -11,7 +11,7 @@ A lightweight desktop pet that runs alongside your mouse cursor by default, or s
 ## Key Features
 
 - **Fluid Motion, Light on Resources**: Running, turning, rolling, stretching, and idle moves blend smoothly into one another with no hard cuts, and only the small area around your pet is redrawn to keep everyday resource usage low.
-- **20 Built-In Animals**: Includes 20 built-in cats, dogs, fox, bunny, bear, and hamster, with category filtering in Settings.
+- **21 Built-In Animals**: Includes 21 built-in cats, dogs, Call Duck, fox, bunny, bear, and hamster, with category filtering in Settings (Cats, Dogs, Ducks, Others).
 - **46 Mix-and-Match Garments + Custom Coat & Outline Colors**: 46 individual outfit pieces across 7 areas (head, eyes, ears, neck, body, back, feet) and 6 built-in theme sets (Maid, Wizard, Pirate, Musketeer, Knight, Merchant). Supports visual click-to-wear cards, named saved looks, random outfits, per-area fur recoloring, outline width/color customization, and direct numeric/hex input.
 - **Cursor-Follower & Desktop-Pet Modes**: Chases your cursor by default (paw taps on click, rolls on scroll, purrs when gently shaken, gets dizzy when shaken hard). Uncheck "Follow Cursor" to drag and park your pet anywhere on screen, with a custom-drawn right-click pet menu.
 - **Lightweight Play & Footprints**: Feed dried fish, toss and fling a yarn ball, choose from 4 idle toys (yarn ball, wind-up mouse, feather, plush fish), individually toggle 6 idle moves (sway, wiggle pounce, rhythm nod, happy hop, spot spin, cozy loaf), and leave species-matched snow, wet, or mud footprints with configurable duration.

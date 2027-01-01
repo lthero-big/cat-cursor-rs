@@ -202,3 +202,31 @@ jobs:
       - run: npm --prefix site run typecheck
       - name: Verify built assets
         run: test -s site/dist/index.html && test -s site/dist/main.js && test -s site/dist/style.css && test -s site/dist/pkg/deskpaw_web_bg.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-dist
+          path: site/dist
+          retention-days: 1
+
+  site-bench-windows:
+    needs: site
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: site-dist
+          path: site/dist
+      - name: Benchmark landing page on Windows D3D11 (3 cold runs)
+        run: node site/scripts/bench-site.mjs --runs 3 --dist site/dist --out site-bench-windows.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: site-bench-windows
+          path: site-bench-windows.json
+          if-no-files-found: ignore
+          retention-days: 7

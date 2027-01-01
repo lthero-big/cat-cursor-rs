@@ -67,6 +67,7 @@ def collect_site_chars() -> str:
         repo_root / "crates" / "core" / "src" / "outfit.rs",
         repo_root / "crates" / "core" / "src" / "idle.rs",
         repo_root / "crates" / "core" / "src" / "quadruped" / "spec.rs",
+        repo_root / "crates" / "core" / "src" / "biped" / "spec.rs",
     ]
     sources.extend(sorted((repo_root / "crates" / "core" / "characters").glob("*.json")))
     sources.extend(sorted((repo_root / "crates" / "core" / "outfits").glob("*.json")))

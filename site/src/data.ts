@@ -753,10 +753,26 @@ export const HEAD_GROUP_LABELS: Record<string, { zh: string; en: string }> = {
 export const COLOR_SLOT_EN: Record<string, string> = {
   fur: 'Main Fur',
   fur2: 'Markings',
+  bill: 'Bill',
   socks: 'Paws',
   muzzle: 'Muzzle',
   inner: 'Inner Ear',
   nose: 'Nose',
+};
+
+export const COLOR_SLOT_LABEL_EN: Record<string, string> = {
+  主毛色: 'Main Fur',
+  羽毛: 'Feathers',
+  花纹: 'Markings',
+  浅色毛: 'Light Fur',
+  肚子: 'Belly',
+  嘴: 'Bill',
+  脚爪: 'Paws',
+  脚: 'Feet',
+  口鼻: 'Muzzle',
+  耳内: 'Inner Ear',
+  耳朵: 'Ears',
+  鼻子: 'Nose',
 };
 
 /** Optional English names for known built-in garments; future items gracefully show their catalog name. */
@@ -1005,7 +1021,7 @@ export const COPY: Record<Lang, CopyBundle> = {
         {
           tag: `${c.characters} 只动物 · ${c.outfits} 件服饰`,
           title: '看图换装、改毛色与主题搭配',
-          body: `内置 ${c.characters} 只猫、狗、狐狸、兔子、小熊与仓鼠，${c.outfits} 件跨 7 个部位的服饰与 ${c.sets} 套主题搭配；点图片就能穿脱，还能保存命名搭配、自定义毛色与描边。`,
+          body: `内置 ${c.characters} 只猫、狗、鸭、狐狸、兔子、小熊与仓鼠，${c.outfits} 件跨 7 个部位的服饰与 ${c.sets} 套主题搭配；点图片就能穿脱，还能保存命名搭配、自定义毛色与描边。`,
         },
         {
           tag: '跟随 / 桌宠双模式',
@@ -1176,7 +1192,7 @@ export const COPY: Record<Lang, CopyBundle> = {
         {
           tag: `${c.characters} PETS · ${c.outfits} PIECES`,
           title: 'Visual Wardrobe, Coat Colors & Theme Sets',
-          body: `Includes ${c.characters} built-in cats, dogs, fox, bunny, bear, and hamster, ${c.outfits} mix-and-match pieces across 7 areas, and ${c.sets} theme sets—click thumbnails to dress up, save named looks, and recolor fur or outlines.`,
+          body: `Includes ${c.characters} built-in cats, dogs, duck, fox, bunny, bear, and hamster, ${c.outfits} mix-and-match pieces across 7 areas, and ${c.sets} theme sets—click thumbnails to dress up, save named looks, and recolor fur or outlines.`,
         },
         {
           tag: 'CURSOR / DESKTOP',

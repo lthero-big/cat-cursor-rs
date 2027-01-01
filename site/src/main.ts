@@ -3,6 +3,7 @@ import {
   CATEGORY_LABELS,
   COAT_SWATCHES,
   COLOR_SLOT_EN,
+  COLOR_SLOT_LABEL_EN,
   COPY,
   DEFAULT_COUNTS,
   DETAIL_SWATCHES,
@@ -1832,7 +1833,7 @@ class LandingApp {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'part-pill' + (i === activeIdx ? ' is-active' : '');
-      const label = this.lang === 'zh' ? slot.label : (COLOR_SLOT_EN[slot.key] ?? slot.label);
+      const label = this.lang === 'zh' ? slot.label : (COLOR_SLOT_LABEL_EN[slot.label] ?? COLOR_SLOT_EN[slot.key] ?? slot.label);
       b.innerHTML = `<span class="color-dot" style="background:${col}"></span>${label}`;
       b.addEventListener('click', () => {
         this.pgCoatSlotIdx = i;

@@ -35,6 +35,7 @@ fn zh_character_name(c: &Character) -> &str {
         "samoyed" => "萨摩耶",
         "frenchie" => "法斗",
         "poodle" => "泰迪",
+        "duck" => "柯尔鸭",
         _ => &c.name,
     }
 }
@@ -170,7 +171,12 @@ pub fn catalog_json() -> String {
                 .collect();
             let footprint = match &c.look {
                 Look::Quadruped(q) => footprint_key(q.footprint),
+                Look::Biped(b) => footprint_key(b.footprint),
                 Look::Picture(_) => "dot",
+            };
+            let dressable = match &c.look {
+                Look::Quadruped(_) | Look::Biped(_) => true,
+                Look::Picture(_) => false,
             };
             json!({
                 "id": c.id,
@@ -179,7 +185,7 @@ pub fn catalog_json() -> String {
                 "category": c.category.key(),
                 "category_name": c.category.name(),
                 "word": c.word,
-                "dressable": matches!(c.look, Look::Quadruped(_)),
+                "dressable": dressable,
                 "footprint": footprint,
                 "default_outfit": outfit_to_value(&c.outfit),
                 "color_slots": color_slots,
@@ -321,37 +327,63 @@ impl StepTracker {
             return;
         }
         let angle = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
-        if let Puppet::Quadruped(q) = puppet {
-            for (i, [cx, cy, h]) in q.contacts(state).into_iter().enumerate() {
-                if h > 2.0 {
-                    self.airborne[i] = true;
-                }
-                if h <= 0.65 && std::mem::take(&mut self.airborne[i]) {
-                    let shape = match q.footwear.as_deref() {
-                        Some("sneakers") => "sole0",
-                        Some("rain-boots") => "sole1",
-                        Some(_) => "sole2",
-                        None => match q.spec.footprint {
-                            Footprint::Rabbit => {
-                                if i >= 2 {
-                                    "bunny_rear"
-                                } else {
-                                    "bunny_front"
+        match puppet {
+            Puppet::Quadruped(q) => {
+                for (i, [cx, cy, h]) in q.contacts(state).into_iter().enumerate() {
+                    if h > 2.0 {
+                        self.airborne[i] = true;
+                    }
+                    if h <= 0.65 && std::mem::take(&mut self.airborne[i]) {
+                        let shape = match q.footwear.as_deref() {
+                            Some("sneakers") => "sole0",
+                            Some("rain-boots") => "sole1",
+                            Some(_) => "sole2",
+                            None => match q.spec.footprint {
+                                Footprint::Rabbit => {
+                                    if i >= 2 {
+                                        "bunny_rear"
+                                    } else {
+                                        "bunny_front"
+                                    }
                                 }
-                            }
-                            other => footprint_key(other),
-                        },
-                    };
-                    out.push(FootprintEvent {
-                        x: feet_css_x + cx * scale,
-                        y: feet_css_y - cy * scale,
-                        angle,
-                        shape,
-                        scale,
-                        source,
-                    });
+                                other => footprint_key(other),
+                            },
+                        };
+                        out.push(FootprintEvent {
+                            x: feet_css_x + cx * scale,
+                            y: feet_css_y - cy * scale,
+                            angle,
+                            shape,
+                            scale,
+                            source,
+                        });
+                    }
                 }
             }
+            Puppet::Biped(b) => {
+                for (i, [cx, cy, h]) in b.contacts(state).into_iter().enumerate() {
+                    if h > 2.0 {
+                        self.airborne[i] = true;
+                    }
+                    if h <= 0.65 && std::mem::take(&mut self.airborne[i]) {
+                        let shape = match b.footwear.as_deref() {
+                            Some("sneakers") => "sole0",
+                            Some("rain-boots") => "sole1",
+                            Some(_) => "sole2",
+                            None => footprint_key(b.spec.footprint),
+                        };
+                        out.push(FootprintEvent {
+                            x: feet_css_x + cx * scale,
+                            y: feet_css_y - cy * scale,
+                            angle,
+                            shape,
+                            scale,
+                            source,
+                        });
+                    }
+                }
+            }
+            Puppet::Picture(..) => {}
         }
     }
 }
@@ -726,6 +758,7 @@ pub struct DeskPawEngine {
     renderer: WebRigRenderer,
     backend_name: String,
     shader_compile_ms: f64,
+    extras_compile_ms: Option<f64>,
     characters: Vec<Character>,
     stage: StagePet,
     cursor: CursorPet,
@@ -842,6 +875,7 @@ impl DeskPawEngine {
             renderer,
             backend_name,
             shader_compile_ms,
+            extras_compile_ms: None,
             characters,
             stage,
             cursor,
@@ -1518,6 +1552,8 @@ impl DeskPawEngine {
 
         let target = output.texture.create_view(&Default::default());
         let mut drew_any = false;
+        let had_extras = self.renderer.extras_pipeline_created();
+        let draw_t0 = if had_extras { 0.0 } else { js_sys::Date::now() };
 
         if self.stage_visible {
             if let Drawing::Rig(rig) = self.stage.puppet.draw(&self.stage.state) {
@@ -1581,6 +1617,10 @@ impl DeskPawEngine {
 
         if !drew_any {
             self.renderer.clear(&target);
+        }
+
+        if !had_extras && self.renderer.extras_pipeline_created() && self.extras_compile_ms.is_none() {
+            self.extras_compile_ms = Some((js_sys::Date::now() - draw_t0).max(0.0));
         }
 
         self.queue.present(output);
@@ -1824,6 +1864,7 @@ impl DeskPawEngine {
         json!({
             "backend": self.backend_name,
             "shader_compile_ms": self.shader_compile_ms,
+            "extras_compile_ms": self.extras_compile_ms,
             "extras_pipeline_created": self.renderer.extras_pipeline_created(),
             "counts": {
                 "submits": counts.submits,
