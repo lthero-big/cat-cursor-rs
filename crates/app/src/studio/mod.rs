@@ -93,6 +93,8 @@ pub enum Field {
     Keys,
     Speed,
     Toy,
+    Tracks,
+    TrackTime,
     AutoUpdate,
     Version,
     Bat,
@@ -120,6 +122,7 @@ pub enum Action {
     CheckUpdate,
     InstallUpdate,
     ToyPick(usize),
+    TrackPick(cat_settings::Track),
     /// 换装页切换部位（0..7 为部位，7 为套装）。
     Tab(usize),
     /// 头饰分组筛选（0 全部、1 帽饰、2 头套、3 主题）。
@@ -161,6 +164,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Toggle(Nap) => s.naps = !s.naps,
         Toggle(Audio) => s.sounds = !s.sounds,
         Toggle(Keys) => s.keyboard_interact = !s.keyboard_interact,
+        Slide(TrackTime) => s.set_track_seconds((2. + 28. * value).round() as u8),
         Slide(Size) => s.size = (36. + 114. * value).round(),
         Slide(Opacity) => s.opacity = (30. + 70. * value).round() / 100.,
         Toggle(ClickSound) if s.sounds => s.click_sound = !s.click_sound,
@@ -174,6 +178,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Step(FallWait, d) => s.fall_wait = (s.fall_wait + d as f64 / 2.).clamp(0., 5.),
         Limit(i) => s.chase_limit = LIMITS[i],
         ToyPick(i) => s.toy = Plaything::ALL[i],
+        TrackPick(mode) => s.track = mode,
         _ if matches!(c.look, Look::Picture(_)) => (),
         Slide(OutlineWidth) => s.outline_width = (200. * value).round() / 100.,
         OutlineColorPick(color) if s.outline_width > 0. => {
@@ -494,6 +499,7 @@ mod tests {
             Toggle(Keys),
             Toggle(Nap),
             ToyPick(3),
+            TrackPick(cat_settings::Track::Mud),
             Toggle(Dot),
             Toggle(Hide),
             Step(Speed, 1),
@@ -515,6 +521,12 @@ mod tests {
         ] {
             apply(a, 0.)
         }
+        apply(Slide(TrackTime), 1.);
+        apply(TrackPick(cat_settings::Track::Snow), 0.);
+        apply(Slide(TrackTime), 0.);
+        apply(TrackPick(cat_settings::Track::Wet), 0.);
+        apply(Slide(TrackTime), 0.5);
+        apply(TrackPick(cat_settings::Track::Mud), 0.);
         apply(Slide(Size), 2.);
         apply(Slide(Opacity), -1.);
         apply(Slide(OutlineWidth), 0.75);
@@ -535,6 +547,8 @@ mod tests {
         );
         assert!(!s.open_settings_on_start && !s.auto_update);
         assert_eq!(s.toy, Plaything::Mouse);
+        assert_eq!(s.track, cat_settings::Track::Mud);
+        assert_eq!(s.track_seconds, [2, 16, 30]);
         assert_eq!(s.selected, "marmalade");
         assert_eq!(s.presets.len(), 1);
         let (name, look) = preset(&s.presets[0]).unwrap();
@@ -779,6 +793,15 @@ mod tests {
             press(&mut ui, ToyPick(i));
             assert_eq!((ui.settings.toy, ui.popup), (toy, None));
         }
+        ui.wheel(2);
+        ui.frame(0.6);
+        for mode in
+            [cat_settings::Track::Mud, cat_settings::Track::Wet, cat_settings::Track::Snow, cat_settings::Track::Off]
+        {
+            press(&mut ui, TrackPick(mode));
+            assert_eq!(ui.settings.track, mode);
+            assert_eq!(ui.canvas.hits.iter().any(|(_, a)| *a == Slide(TrackTime)), mode != cat_settings::Track::Off);
+        }
         ui.wheel(100);
         for (status, enabled) in [
             (Status::Off, false),
@@ -975,6 +998,10 @@ mod tests {
             ui.frame(0.6);
             press(&mut ui, ToyPick(3));
             shot(&mut ui, "13-toys");
+            ui.wheel(2);
+            ui.frame(0.6);
+            press(&mut ui, TrackPick(cat_settings::Track::Snow));
+            shot(&mut ui, "16-tracks");
             ui.update_status(crate::update::Status::UpToDate);
             ui.wheel(100);
             shot(&mut ui, "14-update");
@@ -989,7 +1016,7 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(14);
+            ui.wheel(17);
             shot(&mut ui, "11-sound");
             click(&mut ui, 890, 402);
             assert!(!ui.settings.sounds);

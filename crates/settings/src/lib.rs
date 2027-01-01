@@ -67,6 +67,28 @@ impl<'de> Deserialize<'de> for Plaything {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Track {
+    Snow,
+    Wet,
+    Mud,
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+impl Track {
+    fn index(self) -> Option<usize> {
+        match self {
+            Self::Snow => Some(0),
+            Self::Wet => Some(1),
+            Self::Mud => Some(2),
+            Self::Off => None,
+        }
+    }
+}
+
 /// “大小”最大能调到多少，100 是角色的标准大小。
 pub const MAX_SIZE: f64 = 150.;
 
@@ -98,6 +120,9 @@ pub struct Settings {
     pub idle_moves: bool,
     pub naps: bool,
     pub toy: Plaything,
+    pub track: Track,
+    /// 雪地、湿、泥各自的保留秒数。
+    pub track_seconds: [u8; 3],
     pub sounds: bool,
     pub sound_volume: f64,
     pub click_sound: bool,
@@ -138,6 +163,8 @@ impl Default for Settings {
             idle_moves: true,
             naps: true,
             toy: Plaything::Yarn,
+            track: Track::Off,
+            track_seconds: [8, 4, 10],
             sounds: true,
             sound_volume: 0.5,
             click_sound: false,
@@ -171,6 +198,14 @@ impl Settings {
             ((n >> 8) & 255) as f32 / 255.,
             (n & 255) as f32 / 255.,
         ])
+    }
+    pub fn track_seconds(&self) -> Option<u8> {
+        self.track.index().map(|i| self.track_seconds[i].clamp(2, 30))
+    }
+    pub fn set_track_seconds(&mut self, seconds: u8) {
+        if let Some(i) = self.track.index() {
+            self.track_seconds[i] = seconds.clamp(2, 30);
+        }
     }
     fn normalize(&mut self) {
         fn bounded(x: f64, min: f64, max: f64, default: f64) -> f64 {

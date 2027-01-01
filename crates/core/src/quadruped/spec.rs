@@ -1,9 +1,22 @@
 /// 颜色，红绿蓝各 0..1。
 pub type Rgb = [f32; 3];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Footprint {
+    Cat,
+    Dog,
+    Fox,
+    Rabbit,
+    Bear,
+    Hamster,
+    Web,
+    Dot,
+}
+
 /// 四足角色的外观。这里只有尺寸、形状和颜色，没有物种。
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuadrupedSpec {
+    pub footprint: Footprint,
     /// 身体胖瘦，1 为标准。
     pub chub: f32,
     /// 头的大小，1 为标准。

@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "kind": "quadruped",
+  "footprint": "cat",
   "id": "calico",
   "name": "Calico",
   "word": "MEOW!",
