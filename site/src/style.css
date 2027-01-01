@@ -162,7 +162,6 @@ body.pet-cursor-active [contenteditable='true'] {
   width: 24px;
   height: 24px;
   pointer-events: none;
-  will-change: transform, opacity;
 }
 
 .paw-print svg {
@@ -223,7 +222,6 @@ body.pet-cursor-active [contenteditable='true'] {
 .stage-pet {
   position: absolute;
   inset: 0;
-  will-change: transform, opacity;
 }
 
 /* Fixed bounded cursor pet (120×114 px only!) */
@@ -715,7 +713,6 @@ html[data-lang='en'] .hero-display {
   line-height: 0.88;
   letter-spacing: -0.02em;
   contain: layout style;
-  will-change: opacity, transform;
 }
 
 html[data-lang='en'] .showcase-display {
@@ -953,8 +950,7 @@ html[data-lang='en'] .showcase-display {
   border-radius: 24px;
   border: 2.5px solid #141923;
   box-shadow: 0 6px 0 #141923;
-  background-color: #FFFDF8;
-  background-image: linear-gradient(180deg, #EAF6FF 0%, #FFFDF8 62%, #F3EAD8 100%);
+  background-color: #F4FAFF;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -982,7 +978,6 @@ html[data-lang='en'] .showcase-display {
   height: 184px;
   z-index: 2;
   transform: translate3d(-400px, -400px, 0);
-  will-change: transform;
 }
 
 .arena-top-bar {
@@ -1263,7 +1258,6 @@ html[data-lang='en'] .showcase-display {
   z-index: 30;
   padding: clamp(56px, 7.5vh, 88px) clamp(16px, 3.5vw, 48px);
   border-top: 3px solid #141923;
-  contain: layout paint style;
 }
 
 .features-band {
@@ -1475,7 +1469,6 @@ html[data-lang='en'] .showcase-display {
   color: var(--footer-fg);
   padding: clamp(48px, 7vh, 84px) clamp(16px, 4vw, 48px) 36px;
   border-top: 3px solid rgba(255, 255, 255, 0.14);
-  contain: layout paint style;
 }
 
 .footer-inner {
