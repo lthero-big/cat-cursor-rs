@@ -94,6 +94,7 @@ pub enum Field {
     Speed,
     Toy,
     Tracks,
+    TrackTime,
     AutoUpdate,
     Version,
     Bat,
@@ -159,6 +160,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Toggle(Nap) => s.naps = !s.naps,
         Toggle(Audio) => s.sounds = !s.sounds,
         Toggle(Keys) => s.keyboard_interact = !s.keyboard_interact,
+        Slide(TrackTime) => s.set_track_seconds((2. + 28. * value).round() as u8),
         Slide(Size) => s.size = (36. + 114. * value).round(),
         Slide(Opacity) => s.opacity = (30. + 70. * value).round() / 100.,
         Toggle(ClickSound) if s.sounds => s.click_sound = !s.click_sound,
@@ -486,6 +488,12 @@ mod tests {
         ] {
             apply(a, 0.)
         }
+        apply(Slide(TrackTime), 1.);
+        apply(TrackPick(cat_settings::Track::Snow), 0.);
+        apply(Slide(TrackTime), 0.);
+        apply(TrackPick(cat_settings::Track::Wet), 0.);
+        apply(Slide(TrackTime), 0.5);
+        apply(TrackPick(cat_settings::Track::Mud), 0.);
         apply(Slide(Size), 2.);
         apply(Slide(Opacity), -1.);
         apply(Slide(OutlineWidth), 0.75);
@@ -507,6 +515,7 @@ mod tests {
         assert!(!s.open_settings_on_start && !s.auto_update);
         assert_eq!(s.toy, Plaything::Mouse);
         assert_eq!(s.track, cat_settings::Track::Mud);
+        assert_eq!(s.track_seconds, [2, 16, 30]);
         assert_eq!(s.selected, "marmalade");
         assert_eq!(s.presets.len(), 1);
         let (name, look) = preset(&s.presets[0]).unwrap();
@@ -739,6 +748,7 @@ mod tests {
         {
             press(&mut ui, TrackPick(mode));
             assert_eq!(ui.settings.track, mode);
+            assert_eq!(ui.canvas.hits.iter().any(|(_, a)| *a == Slide(TrackTime)), mode != cat_settings::Track::Off);
         }
         ui.wheel(100);
         for (status, enabled) in [
@@ -922,7 +932,7 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(16);
+            ui.wheel(17);
             shot(&mut ui, "11-sound");
             click(&mut ui, 890, 402);
             assert!(!ui.settings.sounds);

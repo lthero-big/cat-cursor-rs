@@ -78,7 +78,7 @@ pub fn feed(scene: &mut Scene, cursor: POINT) -> Result<()> {
 
 #[derive(Default)]
 pub struct Fish {
-    window: Option<Overlay>,
+    pub(super) window: Option<Overlay>,
     picture: Option<Picture>,
     cache: crate::scene::FoodCache,
 }

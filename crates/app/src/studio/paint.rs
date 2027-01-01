@@ -384,8 +384,17 @@ impl Canvas {
     pub fn track(&mut self, style: cat_settings::Track, x: i32, y: i32) {
         use crate::prints::*;
         let k = self.scale;
-        let image = Stamp { shape: Shape::Cat, style, scale: 2. * k, angle: 0., at: [0; 2], strength: 1., speck: true }
-            .bitmap(0);
+        let image = Stamp {
+            seconds: 1,
+            shape: Shape::Cat,
+            style,
+            scale: 2. * k,
+            angle: 0.,
+            at: [0; 2],
+            strength: 1.,
+            speck: true,
+        }
+        .bitmap(0);
         blit(&mut self.base, &image, [x as f32 * k, y as f32 * k], [52. * k, 52. * k]);
     }
     pub fn toy(&mut self, index: usize, x: i32, y: i32) {

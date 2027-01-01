@@ -19,6 +19,7 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
             (Nap, "离开时打盹"),
             (Toy, "闲置玩具"),
             (Tracks, "脚印"),
+            (TrackTime, "脚印保留时间"),
             (Keys, "键盘互动"),
             (Bat, "闲时扒拉光标"),
             (IdleMoves, "闲置小动作"),
@@ -240,6 +241,7 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
             let enabled = match f {
                 AutoUpdate => *status != crate::update::Status::Off,
                 Dot => s.hide_pointer,
+                TrackTime => s.track_seconds().is_some(),
                 Volume | ClickSound => s.sounds,
                 OutlineWidth => dressable,
                 OutlineColor => dressable && s.outline_width > 0.,
@@ -249,8 +251,12 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
             p.rect(344, y - 22, 592, if matches!(f, Toy | Tracks) { 90 } else { 44 }, 10, WHITE);
             p.text(365, if matches!(f, Toy | Tracks) { y + 23 } else { y }, label, 15, col, false);
             match f {
-                Size | Opacity | OutlineWidth | Volume => {
+                Size | Opacity | OutlineWidth | Volume | TrackTime => {
                     let (v, t) = match f {
+                        TrackTime => match s.track_seconds() {
+                            Some(seconds) => (f64::from(seconds - 2) / 28., format!("{seconds} 秒")),
+                            None => (0., "—".into()),
+                        },
                         Size => ((s.size - 36.) / 114., format!("{:.0}", s.size)),
                         Opacity => ((s.opacity - 0.3) / 0.7, format!("{:.0}%", 100. * s.opacity)),
                         OutlineWidth => (s.outline_width / 2., format!("{:.0}%", 100. * s.outline_width)),

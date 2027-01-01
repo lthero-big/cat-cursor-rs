@@ -738,7 +738,17 @@ fn follow_mouse(
         let mode = store.settings().track;
         if mode != cat_settings::Track::Off || tracks.is_some() {
             let trail = tracks.get_or_insert_with(Default::default);
-            trail.update(&overlay, &scene, mode, now, jump || news.display_changed)?;
+            trail.update(
+                [
+                    Some(&overlay),
+                    ball.yarn.is_present().then_some(&ball.window),
+                    fish.window.as_ref().filter(|_| scene.cat.food().is_some()),
+                ],
+                &scene,
+                store.settings(),
+                now,
+                jump || news.display_changed,
+            )?;
             if mode == cat_settings::Track::Off && trail.empty() {
                 tracks = None;
             }

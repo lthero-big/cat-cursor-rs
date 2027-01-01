@@ -1,5 +1,5 @@
 //! Desktop coordinates are physical pixels. A stamp never follows later DPI changes.
-use cat_settings::Track;
+use cat_settings::{Settings, Track};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,17 +15,17 @@ pub enum Shape {
     Sole(u8),
 }
 impl Shape {
-    pub fn animal(id: &str, rear: bool) -> Self {
-        match id {
-            "puppy" | "shiba" | "husky" | "poodle" | "golden" | "samoyed" | "border-collie" | "frenchie" | "corgi" => {
-                Self::Dog
-            }
-            "fox" => Self::Fox,
-            "bunny" => Self::Bunny(rear),
-            "bear" => Self::Bear,
-            "hamster" => Self::Hamster,
-            "duck" => Self::Web,
-            _ => Self::Cat,
+    pub fn animal(kind: cat_core::quadruped::Footprint, rear: bool) -> Self {
+        use cat_core::quadruped::Footprint::*;
+        match kind {
+            Cat => Self::Cat,
+            Dog => Self::Dog,
+            Fox => Self::Fox,
+            Rabbit => Self::Bunny(rear),
+            Bear => Self::Bear,
+            Hamster => Self::Hamster,
+            Web => Self::Web,
+            Dot => Self::Dot,
         }
     }
     fn size(self) -> f32 {
@@ -41,6 +41,7 @@ impl Shape {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Stamp {
+    pub seconds: u8,
     pub shape: Shape,
     pub style: Track,
     pub at: [i32; 2],
@@ -103,6 +104,18 @@ impl Stamp {
                 }
             }
         }
+        if matches!(self.shape, Shape::Dog | Shape::Fox) {
+            let fox = self.shape == Shape::Fox;
+            let w = if fox { 0.77 } else { 1.08 };
+            for side in [-w, w] {
+                for (x, y) in [(1.95 * side, -7.3), (5.2 * side, -4.2)] {
+                    path.move_to(x - 1., y);
+                    path.line_to(x + side * 0.36, y - if fox { 3.1 } else { 2.35 });
+                    path.line_to(x + 1., y);
+                    path.close();
+                }
+            }
+        }
         if self.style == Track::Mud && self.speck {
             path.push_circle(-7., 4., 1.);
             path.push_circle(5., 6., 0.74);
@@ -131,19 +144,24 @@ impl Stamp {
     }
 }
 
-pub const LIMIT: usize = 48;
+// Four paws × 2.6 walking cycles/s × 30 s plus rounding margin.
+pub const LIMIT: usize = 320;
+pub fn make_room<T>(items: &mut Vec<T>) -> Option<T> {
+    (items.len() == LIMIT).then(|| items.remove(0))
+}
 #[derive(Default)]
 pub struct Steps {
     last: Option<[f64; 2]>,
     airborne: [bool; 4],
     count: u32,
     distance: f64,
+    recent: [Option<[i32; 2]>; 6],
 }
 impl Steps {
     pub fn sample(
         &mut self,
-        style: Track,
-        id: &str,
+        settings: &Settings,
+
         body: &cat_core::Puppet,
         state: &cat_core::State,
         at: [f64; 2],
@@ -151,6 +169,7 @@ impl Steps {
         mut emit: impl FnMut(Stamp),
     ) {
         use cat_core::{Act, Puppet};
+        let style = settings.track;
         if style == Track::Off || !matches!(state.act, Act::Walk | Act::Run) {
             *self = Self::default();
             return;
@@ -164,15 +183,26 @@ impl Steps {
             return;
         }
         let angle = dy.atan2(dx) as f32 + std::f32::consts::FRAC_PI_2;
-        let mut place = |shape, x: f32, y: f32| {
+        let mut place = |shape: Shape, x: f32, y: f32| {
+            let point = [
+                (at[0].round() + f64::from(x) * scale).round() as i32,
+                (at[1].round() - f64::from(y) * scale).round() as i32,
+            ];
+            // A hind foot often lands on the previous front print. Keep the original contact.
+            if self.recent.iter().flatten().any(|p| {
+                (p[0] as f64 - point[0] as f64).hypot(p[1] as f64 - point[1] as f64)
+                    < 14. * scale * f64::from(shape.size())
+            }) {
+                return;
+            }
+            self.recent.rotate_right(1);
+            self.recent[0] = Some(point);
             self.count += 1;
             emit(Stamp {
+                seconds: settings.track_seconds().expect("active track"),
                 shape,
                 style,
-                at: [
-                    (at[0].round() + f64::from(x) * scale).round() as i32,
-                    (at[1].round() - f64::from(y) * scale).round() as i32,
-                ],
+                at: point,
                 angle,
                 scale: scale as f32,
                 strength: if style == Track::Mud { (1. - self.count as f32 * 0.012).max(0.42) } else { 1. },
@@ -190,7 +220,7 @@ impl Steps {
                             Some("sneakers") => Shape::Sole(0),
                             Some("rain-boots") => Shape::Sole(1),
                             Some(_) => Shape::Sole(2),
-                            None => Shape::animal(id, i >= 2),
+                            None => Shape::animal(q.spec.footprint, i >= 2),
                         };
                         place(shape, x, y);
                     }
@@ -209,18 +239,13 @@ impl Steps {
 impl Stamp {
     // Only alpha changes while filling in. Water also contracts in eight steps.
     pub fn appearance(self, age: f32, newer: usize) -> Option<(u8, u8)> {
-        let life = match self.style {
-            Track::Wet => 4.,
-            Track::Snow => 8.,
-            _ => 10.,
-        };
-        let t = age / life;
+        let t = age / f32::from(self.seconds);
         if t >= 1. || newer >= LIMIT {
             return None;
         }
         let opacity = (age / 0.1).min(1.) * ((1. - t) * 2.).min(1.) * ((LIMIT - newer) as f32 / 12.).min(1.);
         Some((
-            (255. * self.strength * opacity).round() as u8,
+            ((self.strength * opacity * 51.).round() as u8) * 5,
             if self.style == Track::Wet { (8. * t) as u8 } else { 0 },
         ))
     }
@@ -234,9 +259,18 @@ mod tests {
     fn old_settings_and_static_budget() {
         let saved: cat_settings::Settings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert_eq!(saved.track, Track::Off);
+        assert_eq!(saved.track_seconds, [8, 4, 10]);
         for (style, life) in [(Track::Snow, 8.), (Track::Wet, 4.), (Track::Mud, 10.)] {
-            let stamp =
-                Stamp { style, shape: Shape::Bear, at: [0; 2], scale: 20., angle: 0., strength: 1., speck: true };
+            let stamp = Stamp {
+                seconds: life as u8,
+                style,
+                shape: Shape::Bear,
+                at: [0; 2],
+                scale: 20.,
+                angle: 0.,
+                strength: 1.,
+                speck: true,
+            };
             assert_eq!(stamp.appearance(life, 0), None);
             assert_eq!(stamp.appearance(1., LIMIT), None);
             assert!(stamp.appearance(1., LIMIT - 1).unwrap().0 < 25);
@@ -260,6 +294,8 @@ mod tests {
         for c in builtins() {
             let mut puppet = Puppet::new(&c);
             for style in [Track::Snow, Track::Wet, Track::Mud] {
+                let mut settings = Settings::default();
+                settings.track = style;
                 for act in [Act::Walk, Act::Run] {
                     for dpi in [1., 1.5, 2.] {
                         let mut steps = Steps::default();
@@ -269,8 +305,9 @@ mod tests {
                             let mut state = State::still(act, 0., -0.65, 1.);
                             state.phase = f as f32 / 40.;
                             puppet.snap(&state);
-                            let at = [-800. + f as f64 * 2., -400. + f as f64];
-                            steps.sample(style, &c.id, &puppet, &state, at, scale, |s| {
+                            let stride = if act == Act::Run { 8. } else { 4. };
+                            let at = [-800. + f as f64 * stride, -400. + f as f64 * stride * 0.5];
+                            steps.sample(&settings, &puppet, &state, at, scale, |s| {
                                 hits += 1;
                                 assert_eq!(s.style, style);
                                 let Drawing::Rig(r) = puppet.draw(&state) else { panic!() };
@@ -292,11 +329,11 @@ mod tests {
                         }
                         assert!(hits >= 4, "{} {act:?} {hits}", c.id);
                         for mode in [Track::Off, style] {
+                            settings.track = mode;
                             for act in [Act::Idle, Act::Sleep, Act::Drag, Act::Walk, Act::Run] {
                                 for x in [0., 0., 5000., 5000.] {
                                     steps.sample(
-                                        mode,
-                                        &c.id,
+                                        &settings,
                                         &puppet,
                                         &State::still(act, 0., 0., 1.),
                                         [x, 0.],
@@ -322,12 +359,14 @@ fn animated_chase_and_style_switch() {
         let mut prints = Vec::new();
         for (i, mode) in [Track::Snow, Track::Wet, Track::Mud, Track::Off].into_iter().enumerate() {
             let before = prints.len();
+            let mut settings = Settings::default();
+            settings.track = mode;
             for frame in 0..120 {
                 let f = i * 120 + frame;
                 let mut s = State::still(Act::Run, 0., 0., 5.);
                 s.phase = (f % 12) as f32 / 12.;
                 puppet.tick(&s, 1. / 60.);
-                steps.sample(mode, &c.id, &puppet, &s, [f as f64 * 7., -50.], 1., |stamp| prints.push(stamp));
+                steps.sample(&settings, &puppet, &s, [f as f64 * 7., -50.], 1., |stamp| prints.push(stamp));
             }
             if mode == Track::Off {
                 assert_eq!(before, prints.len());
@@ -338,5 +377,85 @@ fn animated_chase_and_style_switch() {
             assert_eq!(prints[0].style, Track::Snow);
         }
         assert!(prints.iter().all(|s| s.appearance(10., 0).is_none()));
+    }
+}
+
+#[test]
+fn duration_is_captured_at_contact_and_walk_fits_budget() {
+    use cat_core::{Act, Body, Puppet, State};
+    let c = &cat_core::builtins()[0];
+    for mode in [Track::Snow, Track::Wet, Track::Mud] {
+        let mut settings = Settings::default();
+        settings.track = mode;
+        settings.set_track_seconds(30);
+        let mut steps = Steps::default();
+        let mut puppet = Puppet::new(c);
+        let mut marks = Vec::new();
+        for frame in 0..1860 {
+            let mut s = State::still(Act::Walk, 0., 0., 2.6);
+            s.phase = (frame as f32 * 2.6 / 60.).fract();
+            puppet.tick(&s, 1. / 60.);
+            if frame == 1800 {
+                settings.set_track_seconds(2);
+            }
+            steps.sample(&settings, &puppet, &s, [frame as f64 * 4., -300.], 1., |stamp| {
+                assert!(make_room(&mut marks).is_none());
+                marks.push(stamp);
+            });
+        }
+        assert!(marks.len() > 100 && marks.len() <= LIMIT);
+        let first = marks[0];
+        assert!(first.appearance(29., 0).unwrap().0 > 0);
+        assert_eq!(first.appearance(30., 0), None);
+        assert_eq!(marks.last().unwrap().appearance(2., 0), None);
+    }
+    let mut marks = Vec::new();
+    for i in 0usize..2000 {
+        assert_eq!(make_room(&mut marks), i.checked_sub(LIMIT));
+        marks.push(i);
+        assert!(marks.len() <= LIMIT);
+    }
+}
+
+#[test]
+fn claws_and_character_defaults_at_native_size() {
+    use cat_core::{quadruped::Footprint, Character, Look};
+    let mut doc = cat_core::builtins()[0].to_json();
+    doc["id"] = "new-pet".into();
+    for kind in [None, Some("dog"), Some("fox")] {
+        if let Some(name) = kind {
+            doc["footprint"] = name.into();
+        } else {
+            doc.as_object_mut().unwrap().remove("footprint");
+        }
+        let character = Character::parse("test", &serde_json::to_vec(&doc).unwrap(), |_| unreachable!()).unwrap();
+        let Look::Quadruped(spec) = character.look else { panic!() };
+        assert_eq!(
+            spec.footprint,
+            match kind {
+                None => Footprint::Cat,
+                Some("dog") => Footprint::Dog,
+                _ => Footprint::Fox,
+            }
+        );
+        for style in [Track::Snow, Track::Wet, Track::Mud] {
+            let stamp = Stamp {
+                shape: Shape::animal(spec.footprint, false),
+                style,
+                seconds: 8,
+                scale: 1.,
+                angle: 0.,
+                at: [0; 2],
+                strength: 1.,
+                speck: false,
+            };
+            let image = stamp.bitmap(0);
+            let tips = image.pixels()[..26 * 5].iter().filter(|pixel| pixel.alpha() > 80).count();
+            if kind.is_some() {
+                assert!(tips >= 2, "{kind:?} {style:?}: {tips}");
+            } else {
+                assert_eq!(tips, 0);
+            }
+        }
     }
 }
