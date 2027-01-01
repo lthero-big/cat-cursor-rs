@@ -696,7 +696,7 @@ fn settings_window(own: &[[u8; 4]]) {
         }
         wait_log(&mut child, "设置窗口：已显示", round);
         let mut before = studio_shown(&mut child, &format!("studio-{round}-0"));
-        for (page, x) in [(1, 480), (2, 592), (0, 368)] {
+        for (page, x) in [(1, 480), (2, 592), (3, 704), (0, 368)] {
             click_studio(x, 34);
             let name = format!("studio-{round}-{page}");
             wait_for("设置窗口换页", 60, || {
@@ -785,7 +785,7 @@ fn resizes_smoothly(display: &str, own: &[[u8; 4]]) {
     let settings = studio().unwrap();
     unsafe { SetWindowPos(settings, Some(HWND_TOPMOST), 0, 400, 0, 0, SWP_NOSIZE) }.unwrap();
     let page = studio_page(&format!("{display}-resize-studio"));
-    click_studio(592, 34);
+    click_studio(704, 34);
     wait_for("换到设置页", 60, || {
         assert_running(&mut child);
         differs(&studio_page(&format!("{display}-resize-studio")), &page) > 10
@@ -906,7 +906,7 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
 
     // 滚到底部，关闭“启动时打开设置”
     let page = studio_shown(&mut child, "open-restored");
-    click_studio(592, 34);
+    click_studio(704, 34);
     wait_for("换到设置页", 60, || differs(&studio_page("open-settings"), &page) > 10);
     let top = studio_page("open-settings");
     let down = WPARAM(((-120 * 20i32) << 16) as u32 as usize);

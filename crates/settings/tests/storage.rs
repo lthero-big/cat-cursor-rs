@@ -469,3 +469,59 @@ fn removed_frog_selected_falls_back_to_default_preserving_other_settings() -> io
     assert_eq!(reopened.settings().outline_color.as_deref(), Some("7AB8E8"));
     Ok(())
 }
+
+#[test]
+fn character_category_and_disabled_idle_moves_compatibility() -> io::Result<()> {
+    // 1. 旧设置文件缺少这两个字段时，自动取默认值且保留原有闲置设置
+    let dir = tempdir()?;
+    fs::write(
+        dir.path().join("settings.json"),
+        r#"{"selected":"fox","idleMoves":false,"batCursor":false,"toy":"fish"}"#,
+    )?;
+    {
+        let store = Store::open(&dir)?;
+        let s = store.settings();
+        assert_eq!(s.character_category, "all");
+        assert!(s.disabled_idle_moves.is_empty());
+        assert!(s.idle_move_enabled("sway"));
+        assert!(!s.idle_moves && !s.bat_cursor && s.toy == Plaything::Fish);
+    }
+
+    // 2. 非法值容错：回退默认值且不触发 .bak 备份重置
+    for raw in [
+        r#"{"size":88.0,"characterCategory":"unknown","disabledIdleMoves":"bad"}"#,
+        r#"{"size":88.0,"characterCategory":123,"disabledIdleMoves":[123,null,"","  SWAY  ","sway"]}"#,
+    ] {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("settings.json"), raw)?;
+        let store = Store::open(&dir)?;
+        assert_eq!(store.settings().character_category, "all");
+        assert_eq!(store.settings().size, 88.0);
+        let has_bak = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bak"));
+        assert!(!has_bak, "输入 {raw} 不应触发坏文件备份重置");
+    }
+
+    // 3. 写入、排序去重、重启保留
+    let dir = tempdir()?;
+    {
+        let mut store = Store::open(&dir)?;
+        store.update(|s| {
+            s.character_category = "dog".into();
+            s.set_idle_move_enabled("spin", false);
+            s.set_idle_move_enabled("hop", false);
+            s.set_idle_move_enabled("spin", false);
+        })?;
+        store.flush()?;
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
+    assert_eq!(saved["characterCategory"], json!("dog"));
+    assert_eq!(saved["disabledIdleMoves"], json!(["hop", "spin"]));
+    let reopened = Store::open(&dir)?;
+    assert_eq!(reopened.settings().character_category, "dog");
+    assert!(!reopened.settings().idle_move_enabled("hop"));
+    assert!(!reopened.settings().idle_move_enabled("spin"));
+    assert!(reopened.settings().idle_move_enabled("loaf"));
+    Ok(())
+}

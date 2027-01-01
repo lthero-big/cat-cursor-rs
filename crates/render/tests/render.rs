@@ -140,6 +140,7 @@ fn a_damaged_picture_is_an_error() {
     let bad = Character {
         id: "broken-picture".into(),
         name: "Broken".into(),
+        category: cat_core::Category::Custom,
         word: "POP!".into(),
         accent: [0.9, 0.7, 0.2],
         anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },

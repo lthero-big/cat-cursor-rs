@@ -22,8 +22,9 @@ use windows::{
             Input::{
                 Ime::{ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM},
                 KeyboardAndMouse::{
-                    GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_DELETE, VK_END,
-                    VK_HOME, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT, VK_TAB, VK_V, VK_X,
+                    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY,
+                    VK_A, VK_C, VK_CONTROL, VK_DELETE, VK_END, VK_HOME, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT, VK_TAB,
+                    VK_V, VK_X,
                 },
             },
             WindowsAndMessaging::*,
@@ -32,6 +33,7 @@ use windows::{
 };
 
 use crate::update::Status;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 enum Request {
     Status(Status),
     Focus,
@@ -296,8 +298,9 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
         let start = Instant::now();
         let mut next = start;
         let mut dirty = true;
-        let mut pixels = Vec::new();
+        let mut pixels: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
         let mut wheel = 0;
+        let mut tracking_leave = false;
         loop {
             let wait = next.saturating_duration_since(Instant::now()).as_millis() as u32 + 1;
             MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -412,13 +415,18 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                         }
                         dirty = true;
                     }
-                    WM_LBUTTONDOWN if y < 68 && (x < 316 || (650..896).contains(&x)) => {
+                    WM_LBUTTONDOWN if y < 68 && (x < 316 || (762..896).contains(&x)) => {
                         let e = ui.blur();
                         if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
                             return Ok(());
                         }
                         let at = LPARAM(((msg.pt.y as u16 as isize) << 16) | msg.pt.x as u16 as isize);
                         let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(at));
+                    }
+                    WM_MOUSELEAVE => {
+                        tracking_leave = false;
+                        ui.leave();
+                        dirty = true;
                     }
                     WM_LBUTTONUP => {
                         ui.release();
@@ -429,6 +437,16 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                         if down {
                             SetCapture(hwnd);
                             dirty = true
+                        } else if !tracking_leave {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            if TrackMouseEvent(&mut tme).is_ok() {
+                                tracking_leave = true;
+                            }
                         }
                         let e = ui.input(x, y, down);
                         if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
@@ -470,10 +488,17 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                 let _ = ImmSetCompositionWindow(ime, &form);
                 let _ = ImmReleaseContext(hwnd, ime);
             }
-            let (x, y, frame) = ui.window_frame(start.elapsed().as_secs_f32());
-            let (w, h) = (frame.width() as i32, frame.height() as i32);
-            pixels.clear();
-            pixels.extend_from_slice(frame.data());
+            let mut batch = [(0i32, 0i32, 0i32, 0i32); 2];
+            let mut count = 0usize;
+            {
+                let patches = ui.window_patches(start.elapsed().as_secs_f32());
+                for (x, y, frame) in patches.iter() {
+                    batch[count] = (x, y, frame.width() as i32, frame.height() as i32);
+                    pixels[count].clear();
+                    pixels[count].extend_from_slice(frame.data());
+                    count += 1;
+                }
+            }
             if let Some(e) = ui.gpu().fault() {
                 // 换过一次还出错，就没有别的办法了
                 if std::mem::replace(&mut replaced, true) {
@@ -483,43 +508,50 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                 dirty = true;
                 continue;
             }
-            for px in pixels.chunks_exact_mut(4) {
-                px.swap(0, 2)
+            for buf in &mut pixels[..count] {
+                for px in buf.chunks_exact_mut(4) {
+                    px.swap(0, 2)
+                }
             }
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
             let dc = GetDC(Some(hwnd));
-            let lines = if dc.is_invalid() {
-                0
-            } else {
-                let lines = StretchDIBits(
-                    dc,
-                    x,
-                    y,
-                    w,
-                    h,
-                    0,
-                    0,
-                    w,
-                    h,
-                    Some(pixels.as_ptr().cast()),
-                    &info,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
+            let mut ok = !dc.is_invalid();
+            if ok {
+                for i in 0..count {
+                    let (x, y, w, h) = batch[i];
+                    let info = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER {
+                            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                            biWidth: w,
+                            biHeight: -h,
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    let lines = StretchDIBits(
+                        dc,
+                        x,
+                        y,
+                        w,
+                        h,
+                        0,
+                        0,
+                        w,
+                        h,
+                        Some(pixels[i].as_ptr().cast()),
+                        &info,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                    if lines == 0 || lines == -1 {
+                        ok = false;
+                        break;
+                    }
+                }
                 ReleaseDC(Some(hwnd), dc);
-                lines
-            };
-            if lines == 0 || lines == -1 {
+            }
+            if !ok {
                 // 窗口完全被裁掉也可能返回 0，避免连续整帧重试。
                 next = Instant::now() + Duration::from_millis(250);
                 ui.expose();

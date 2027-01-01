@@ -71,6 +71,7 @@ impl Follower {
         self.run_x = 0.0;
         self.idle = 0.0;
         self.calm = 0.0;
+        self.manual_idle_move = None;
         self.reset_idle_move_timer();
         self.clear_typing();
         self.state.held = false;
@@ -147,6 +148,7 @@ impl Follower {
         }
         self.idle = 0.0;
         self.calm = 0.0;
+        self.manual_idle_move = None;
         self.reset_idle_move_timer();
         let (dx, dy) = (f.pos.x - self.pos.x, f.pos.y - self.pos.y);
         if hypot(dx, dy) > self.scale() {
@@ -197,6 +199,7 @@ impl Follower {
         if let Some((start, origin)) = self.grab {
             self.idle = 0.0;
             self.calm = 0.0;
+            self.manual_idle_move = None;
             self.clear_typing();
             let dx = m.p.x - start.x;
             let dy = m.p.y - start.y;

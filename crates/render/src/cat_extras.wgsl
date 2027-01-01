@@ -239,7 +239,14 @@ fn apply_hood(base: vec3f, p: vec2f, surf_z: f32, nrm: vec3f, aa: f32) -> vec3f 
     return mix(base, hcol, cover(-hood_d, ha));
 }
 
-fn apply_coat(c: CoatPaint, base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Prim, aa: f32) -> vec3f {
+fn coat_shade(col_in: vec3f, d: f32, ny: f32, aa: f32) -> vec3f {
+    let lum = dot(col_in, vec3f(0.3, 0.59, 0.11));
+    return col_in
+        * mix(select(0.86, 0.92, lum > 0.7), 1.0, clamp(ny + 0.7, 0.0, 1.0))
+        * mix(1.0, select(0.78, 0.80, lum > 0.7), cover(-d - 1.1, aa));
+}
+
+fn apply_coats(base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Prim, aa: f32) -> vec3f {
     let b0 = pr[0];
     let b_vec = b0.b.xyz - b0.a.xyz;
     let b_len = max(length(b_vec), 1e-3);
@@ -252,69 +259,66 @@ fn apply_coat(c: CoatPaint, base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Pr
     let s_up = dot(rel, b_up) / r_ref;
     let s_left = dot(rel, b_left) / r_ref;
     var out = base;
-    var d = 99.0;
-    var col = c.color.rgb;
-    if c.color.w < 1.5 {
-        let sleeved = c.range.y >= 1.4;
-        // 胸口下颈部：远离下巴，保证坐姿与无袖衬衫胸口不露毛且侧面下巴无碎块
+
+    // 0: 身体上衣（连衣裙/罩衣/板甲/背心，共用同一组脊柱坐标）
+    let c0 = u.coat[0];
+    if c0.color.w > 0.0 {
         let nb = w.b.xyz - w.a.xyz;
         let nl = max(length(nb), 1e-3);
         let d_neck = max(dot(sp - w.a.xyz, nb) / nl - 0.42 * nl, (u.head_c.w + 2.2) - length(sp - u.head_c.xyz));
-        if sleeved {
+        var d = 99.0;
+        if c0.range.y >= 1.4 {
             if part == FORELEG {
                 d = -99.0;
             } else if part == NECK {
                 d = d_neck;
             } else if part == BODY || part == HINDLEG {
-                // from <= -0.5 时完全覆盖后臀球面，防止打滚时躯干缩短导致背后露毛
-                let dx_lo = select((c.range.x - s_along) * b_len, -99.0, c.range.x <= -0.5);
-                let dx = max(dx_lo, (s_along - c.range.y) * b_len);
-                let du = max((c.range.z - s_up) * r_ref, (s_up - c.range.w) * r_ref);
-                d = max(dx, du);
+                let dx_lo = select((c0.range.x - s_along) * b_len, -99.0, c0.range.x <= -0.5);
+                d = max(max(dx_lo, (s_along - c0.range.y) * b_len), max((c0.range.z - s_up) * r_ref, (s_up - c0.range.w) * r_ref));
             }
         } else {
-            // 无袖马甲：先用辅色衬衫完整覆盖胸口、躯干与下颈，再叠加主色背心，接缝处不漏底毛
             var d_shirt = 99.0;
             if part == NECK {
                 d_shirt = d_neck;
             } else if part == BODY {
-                d_shirt = max((c.range.x - s_along) * b_len, (s_along - 1.85) * b_len);
+                d_shirt = max((c0.range.x - s_along) * b_len, (s_along - 1.85) * b_len);
             }
-            let scol = c.trim.rgb * mix(0.92, 1.0, clamp(nrm.y + 0.7, 0.0, 1.0))
-                * mix(1.0, 0.80, cover(-d_shirt - 1.1, aa));
-            out = mix(out, scol, cover(d_shirt, aa));
+            out = mix(out, coat_shade(c0.trim.rgb, d_shirt, nrm.y, aa), cover(d_shirt, aa));
             if part == BODY || part == HINDLEG {
                 d = max(
-                    max((c.range.x - s_along) * b_len, (s_along - c.range.y) * b_len),
-                    max((c.range.z - s_up) * r_ref, (s_up - c.range.w) * r_ref)
+                    max((c0.range.x - s_along) * b_len, (s_along - c0.range.y) * b_len),
+                    max((c0.range.z - s_up) * r_ref, (s_up - c0.range.w) * r_ref)
                 );
             }
         }
-    } else if part == BODY || part == NECK || part == FORELEG || part == HINDLEG {
-        let w0 = c.range.x; let w1 = c.range.y;
+        var col = c0.color.rgb;
+        if c0.trim.w > 0.0 {
+            col = mix(col, c0.trim.rgb, cover(-d - c0.trim.w, aa));
+        }
+        out = mix(out, coat_shade(col, d, nrm.y, aa), cover(d, aa));
+    }
+
+    // 1: 背部围裙腰带/胸片/肩带
+    let c1 = u.coat[1];
+    if c1.color.w > 0.0 && (part == BODY || part == NECK || part == FORELEG || part == HINDLEG) {
+        let w0 = c1.range.x; let w1 = c1.range.y;
         let d_waist = select(99.0, max((w0 - s_along) * b_len, (s_along - w1) * b_len), part != NECK);
         let d_bib = max(
             max((w1 - s_along) * b_len, (abs(s_left) - 0.62) * r_ref),
-            max((s_up - c.range.w) * r_ref, (c.range.z - s_up) * r_ref)
+            max((s_up - c1.range.w) * r_ref, (c1.range.z - s_up) * r_ref)
         );
         let u_t = clamp((s_along - w1) / max(1.05 - w1, 0.2), 0.0, 1.0);
         let strap_x = max((w0 - s_along) * b_len, (s_along - 1.38) * b_len);
         let strap_l = (abs(abs(s_left) - mix(0.38, 0.50, u_t)) - 0.16) * r_ref;
         let strap_u = max((-0.05 - s_up) * r_ref, select(-99.0, (s_up - 0.68) * r_ref, part == NECK));
-        d = min(min(d_waist, d_bib), max(max(strap_x, strap_l), strap_u));
+        let d = min(min(d_waist, d_bib), max(max(strap_x, strap_l), strap_u));
+        out = mix(out, coat_shade(c1.color.rgb, d, nrm.y, aa), cover(d, aa));
     }
-    if c.color.w < 1.5 && c.trim.w > 0.0 && all(col == c.color.rgb) {
-        col = mix(col, c.trim.rgb, cover(-d - c.trim.w, aa));
-    }
-    let lum = dot(col, vec3f(0.3, 0.59, 0.11));
-    col *= mix(select(0.86, 0.92, lum > 0.7), 1.0, clamp(nrm.y + 0.7, 0.0, 1.0));
-    col *= mix(1.0, select(0.78, 0.80, lum > 0.7), cover(-d - 1.1, aa));
-    return mix(out, col, cover(d, aa));
+    return out;
 }
 
 struct DrapeHit { dist: f32, z: f32, col: vec3f, sh: f32 }
 
-// 统一计算开口与花边上界，消除 disc >= 0 与 disc < 0 的重复代码和边界跳变。
 fn drape_bounds(v: f32, ang: f32, rh: f32, open: f32, collar_close: f32, pleats: f32, scallop: f32, apron_span: f32) -> vec2f {
     let abs_a = abs(ang);
     var v_max = select(
@@ -367,14 +371,14 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
     let scallop = d.style.x; let collar_close = d.style.y;
     let apron_span = clamp(mix(3.14159, 0.35, -open), 0.35, 3.14159);
 
-    // 统一中点 zm：在 disc == 0 处左右连续，并用 e_scale 还原世界单位，保证白边转角圆滑无台阶。
-    let zm = select(0.0, -c1 / (2.0 * c2), abs(c2) > 1e-4);
+    let has_quad = abs(c2) > 1e-4;
+    let zm = select(0.0, -c1 / (2.0 * c2), has_quad);
     let q_mid = vec2f(f0 + fz * zm, l0 + lz * zm);
     let q_len = max(length(q_mid), 1e-4);
     let e_dir = q_mid / q_len;
     let e_scale = length(vec2f(e_dir.x * aspect, e_dir.y));
     let d_raw = (q_len - (r0 + rz * zm)) * e_scale;
-    let d_sil = select(-2.0, select(-abs(d_raw), d_raw, c2 > 0.0), abs(c2) > 1e-4);
+    let d_sil = select(-2.0, select(-abs(d_raw), d_raw, c2 > 0.0), has_quad);
 
     var best_d = 1e3;
     var has_solid = false;
@@ -385,24 +389,26 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
     var win_v = 0.0; var win_ang = 0.0; var win_q = vec2f(0.0);
     var win_rh = r_top; var win_vmax = 1.0; var win_dopen = -99.0;
 
-    if disc >= 0.0 {
-        let sd = sqrt(disc);
-        let has_quad = abs(c2) > 1e-4;
-        let inv2 = select(0.0, 0.5 / c2, has_quad);
-        let za = select(select(-1e4, -c0 / c1, abs(c1) > 1e-4), (-c1 + sd) * inv2, has_quad);
-        let zb = select(-1e4, (-c1 - sd) * inv2, has_quad);
-        let roots = vec2f(max(za, zb), min(za, zb));
-        let n_roots = select(select(0, 1, abs(c1) > 1e-4), 2, has_quad);
-        for (var k = 0; k < n_roots; k++) {
-            let zh = select(roots.y, roots.x, k == 0);
-            let v = v0 + vz * zh;
-            let q = vec2f(f0 + fz * zh, l0 + lz * zh);
-            let ang = atan2(q.y, q.x);
-            let rh = max(r0 + rz * zh, 0.5);
-            let bd = drape_bounds(v, ang, rh, open, collar_close, pleats, scallop, apron_span);
-            let dv = max(-v, v - bd.x) * scale_v;
-            let d_surf = sd_inter(sd_inter(d_sil, dv), bd.y);
-            best_d = min(best_d, d_surf);
+    // 统一合并 disc >= 0 与 disc < 0 到同一个循环，只保留一份 drape_bounds，避免编译器展开两份。
+    let has_hit = disc >= 0.0;
+    let sd = sqrt(max(disc, 0.0));
+    let inv2 = select(0.0, 0.5 / c2, has_quad);
+    let za = select(select(-1e4, -c0 / c1, abs(c1) > 1e-4), (-c1 + sd) * inv2, has_quad);
+    let zb = select(-1e4, (-c1 - sd) * inv2, has_quad);
+    let r0_z = select(zm, max(za, zb), has_hit);
+    let r1_z = min(za, zb);
+    let n_eval = select(select(0, 1, c2 > 1e-4), select(select(0, 1, abs(c1) > 1e-4), 2, has_quad), has_hit);
+    for (var k = 0; k < n_eval; k++) {
+        let zh = select(r1_z, r0_z, k == 0);
+        let v = v0 + vz * zh;
+        let q = vec2f(f0 + fz * zh, l0 + lz * zh);
+        let ang = atan2(q.y, q.x);
+        let rh = max(r0 + rz * zh, 0.5);
+        let bd = drape_bounds(v, ang, rh, open, collar_close, pleats, scallop, apron_span);
+        let dv = max(-v, v - bd.x) * scale_v;
+        let d_surf = sd_inter(sd_inter(d_sil, dv), bd.y);
+        best_d = min(best_d, d_surf);
+        if has_hit {
             let solid = d_surf <= 0.0;
             if (solid && (!has_solid || zh > win_z)) || (!has_solid && d_surf < best_fringe_d) {
                 if solid { has_solid = true; } else { best_fringe_d = d_surf; }
@@ -410,13 +416,6 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
                 win_v = v; win_ang = ang; win_q = q; win_rh = rh; win_vmax = bd.x; win_dopen = bd.y;
             }
         }
-    } else if c2 > 1e-4 {
-        let vc = v0 + vz * zm;
-        let ang = atan2(q_mid.y, q_mid.x);
-        let rh = max(r0 + rz * zm, 0.5);
-        let bd = drape_bounds(vc, ang, rh, open, collar_close, pleats, scallop, apron_span);
-        let dv = max(-vc, vc - bd.x) * scale_v;
-        best_d = sd_inter(sd_inter(d_sil, dv), bd.y);
     }
 
     if collar_close > 0.0 && abs(vz) > 1e-4 && N.z > 0.0 {
@@ -495,7 +494,30 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
     return DrapeHit(best_d, win_z, col, ds);
 }
 
-fn shade(at: vec2f) -> vec4f {
+// 垂坠面自带解析抗锯齿，每像素只求值一次，避免在 4x 超采样中重复展开 eval_drape 拖慢编译与绘制。
+fn eval_drapes(pos: vec2f) -> DrapeHit {
+    let s = u.view.x; let aa = 1.3 / s;
+    let p = vec2f(pos.x, u.view.y - pos.y) / s;
+    var out = DrapeHit(1e3, -1e4, vec3f(0.0), 1e3);
+    for (var di = 0; di < i32(u.hood.extra.y); di++) {
+        let hit = eval_drape(u.drapes[di], p, aa);
+        out.sh = smin(out.sh, hit.sh, 6.0);
+        out.dist = min(out.dist, hit.dist);
+        if hit.dist < aa * 2.0 && hit.z > out.z {
+            let dk = cover(hit.dist, aa);
+            if out.z < -9e3 {
+                out.col = hit.col;
+                out.z = hit.z;
+            } else if dk > 0.0 {
+                out.col = mix(out.col, hit.col, dk);
+                if hit.dist <= 0.0 { out.z = hit.z; }
+            }
+        }
+    }
+    return out;
+}
+
+fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
     let s = u.view.x; let aa = 1.3 / s;
     let p = vec2f(at.x, u.view.y - at.y) / s;
     var D = 1e3; var S = 1e3; var contact = 1e3;
@@ -575,9 +597,7 @@ fn shade(at: vec2f) -> vec4f {
             col = wear(u.paint[part], col, along, len, nrm.y, aa);
             if u.coat[0].color.w > 0.0 || u.coat[1].color.w > 0.0 {
                 let surf_z = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3);
-                let sp = vec3f(p, surf_z);
-                if u.coat[0].color.w > 0.0 { col = apply_coat(u.coat[0], col, part, sp, nrm, w, aa); }
-                if u.coat[1].color.w > 0.0 { col = apply_coat(u.coat[1], col, part, sp, nrm, w, aa); }
+                col = apply_coats(col, part, vec3f(p, surf_z), nrm, w, aa);
             }
             col = wear(u.paint[part + 7], col, along, len, nrm.y, aa);
         }
@@ -602,19 +622,17 @@ fn shade(at: vec2f) -> vec4f {
         col = mix(col, u.nose.rgb, cover((length((p - c) / radius / size) - 1) * size.y, aa / radius));
     }
 
-    // 运行时 uniform 循环上限（0..2），避免编译器将 eval_drape 展开两份拖慢编译时间。
-    for (var di = 0; di < i32(u.hood.extra.y); di++) {
-        let hit = eval_drape(u.drapes[di], p, aa);
-        S = smin(S, hit.sh, 6.0);
-        D = min(D, hit.dist);
-        if hit.z > best {
-            let dk = cover(hit.dist, aa);
+    if u.hood.extra.y > 0.0 {
+        S = smin(S, drape.sh, 6.0);
+        D = min(D, drape.dist);
+        if drape.z > best {
+            let dk = cover(drape.dist, aa);
             if best < -9e3 {
-                col = hit.col * ground_tint;
-                if hit.dist <= 0.0 { best = hit.z; }
+                col = drape.col * ground_tint;
+                if drape.dist <= 0.0 { best = drape.z; }
             } else if dk > 0.0 {
-                col = mix(col, hit.col * ground_tint, dk);
-                if hit.dist <= 0.0 { best = hit.z; }
+                col = mix(col, drape.col * ground_tint, dk);
+                if drape.dist <= 0.0 { best = drape.z; }
             }
         }
     }
@@ -629,15 +647,16 @@ fn shade(at: vec2f) -> vec4f {
 }
 
 @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let c = shade(pos.xy); let e = fwidth(c.rgb);
+    let drape = eval_drapes(pos.xy);
+    let c = shade(pos.xy, drape); let e = fwidth(c.rgb);
     if max(e.x, max(e.y, e.z)) < 0.06 { return c; }
-    var offsets = array<vec2f, 4>(vec2f(-0.125, -0.375), vec2f(0.375, -0.125),
-                                  vec2f(-0.375, 0.125), vec2f(0.125, 0.375));
     var sum = vec4f(0);
-    // 运行时 uniform 次数（4），阻止 DXC/FXC 将整个 shade 展开 4 份，大幅缩短首次编译耗时。
+    // 运行时 uniform 次数 + 无数组 select，既阻止 FXC 展开 4 份 shade，也不生成栈上索引数组。
     let n = i32(u.hood.extra.z);
     for (var i = 0; i < n; i++) {
-        sum += shade(pos.xy + offsets[i]);
+        let ox = select(select(-0.125, 0.375, i == 1), select(-0.375, 0.125, i == 3), i >= 2);
+        let oy = select(select(-0.375, -0.125, i == 1), select(0.125, 0.375, i == 3), i >= 2);
+        sum += shade(pos.xy + vec2f(ox, oy), drape);
     }
     return sum * 0.25;
 }

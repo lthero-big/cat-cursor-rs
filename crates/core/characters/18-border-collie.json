@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "kind": "quadruped",
+  "category": "dog",
   "footprint": "dog",
   "id": "border-collie",
   "name": "Border Collie",

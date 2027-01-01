@@ -105,6 +105,9 @@ pub struct Settings {
     #[serde(default)]
     pub presets: Vec<Value>,
     pub selected: String,
+    /// 角色页上次选择的分类筛选；"all" 表示全部。
+    #[serde(default = "default_character_category", deserialize_with = "deserialize_character_category")]
+    pub character_category: String,
     pub enabled: bool,
     pub size: f64,
     pub opacity: f64,
@@ -118,6 +121,9 @@ pub struct Settings {
     pub chase_limit: f64,
     pub bat_cursor: bool,
     pub idle_moves: bool,
+    /// 单独关闭的闲置小动作 ID 列表；空列表表示全部开启，新增动作默认开启。
+    #[serde(default, deserialize_with = "deserialize_disabled_idle_moves")]
+    pub disabled_idle_moves: Vec<String>,
     pub naps: bool,
     pub toy: Plaything,
     pub track: Track,
@@ -148,6 +154,7 @@ impl Default for Settings {
             outfits: Map::new(),
             presets: Vec::new(),
             selected: "midnight".into(),
+            character_category: default_character_category(),
             enabled: true,
             size: 72.,
             opacity: 1.,
@@ -161,6 +168,7 @@ impl Default for Settings {
             chase_limit: 1600.,
             bat_cursor: true,
             idle_moves: true,
+            disabled_idle_moves: Vec::new(),
             naps: true,
             toy: Plaything::Yarn,
             track: Track::Off,
@@ -207,6 +215,22 @@ impl Settings {
             self.track_seconds[i] = seconds.clamp(2, 30);
         }
     }
+    pub fn idle_move_enabled(&self, id: &str) -> bool {
+        !self.disabled_idle_moves.iter().any(|x| x == id)
+    }
+    pub fn set_idle_move_enabled(&mut self, id: &str, enabled: bool) {
+        let key = id.trim().to_ascii_lowercase();
+        self.disabled_idle_moves.retain(|x| x != &key);
+        if !enabled && !key.is_empty() {
+            self.disabled_idle_moves.push(key);
+            self.disabled_idle_moves.sort();
+            self.disabled_idle_moves.dedup();
+        }
+    }
+    pub fn toggle_idle_move(&mut self, id: &str) {
+        let next = !self.idle_move_enabled(id);
+        self.set_idle_move_enabled(id, next);
+    }
     fn normalize(&mut self) {
         fn bounded(x: f64, min: f64, max: f64, default: f64) -> f64 {
             if x.is_nan() {
@@ -230,6 +254,8 @@ impl Settings {
         if self.selected == "frog" || self.selected.trim().is_empty() {
             self.selected = "midnight".into();
         }
+        self.character_category = normalize_character_category(&self.character_category);
+        self.disabled_idle_moves = normalize_disabled_idle_moves(&self.disabled_idle_moves);
         if self.follow_speed <= 0. || !self.drag_speed().is_finite() {
             self.follow_speed = 24.;
         } else {
@@ -244,6 +270,49 @@ fn deserialize_outline_color<'de, D: serde::Deserializer<'de>>(deserializer: D) 
         .as_str()
         .and_then(Settings::parse_outline_hex)
         .map(|n| format!("{n:06X}")))
+}
+
+fn default_character_category() -> String {
+    "all".into()
+}
+
+fn normalize_character_category(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cat" => "cat".into(),
+        "dog" => "dog".into(),
+        "other" => "other".into(),
+        "duck" => "duck".into(),
+        "custom" => "custom".into(),
+        _ => "all".into(),
+    }
+}
+
+fn deserialize_character_category<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(normalize_character_category)
+        .unwrap_or_else(default_character_category))
+}
+
+fn normalize_disabled_idle_moves(items: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = items
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn deserialize_disabled_idle_moves<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let Some(arr) = value.as_array() else {
+        return Ok(Vec::new());
+    };
+    let raw: Vec<String> = arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    Ok(normalize_disabled_idle_moves(&raw))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -79,6 +79,7 @@ fn picture_characters_skip_the_empty_part() {
     let sticker = Character {
         id: "custom-picture".into(),
         name: "Sticker".into(),
+        category: cat_core::Category::Custom,
         word: "POP!".into(),
         accent: [0.9, 0.7, 0.2],
         anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },

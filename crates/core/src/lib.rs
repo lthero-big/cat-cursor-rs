@@ -23,9 +23,9 @@ mod state;
 mod toy;
 
 pub use act::Act;
-pub use character::{builtins, load_dir, Anchor, Character, Look};
+pub use character::{builtins, load_dir, Anchor, Category, Character, Look};
 pub use follower::{Ball, Follower, Food, MouseSample, Screen};
-pub use idle::{IdleMove, IdleSpec};
+pub use idle::{IdleGroup, IdleMove, IdleMoveSet, IdleSpec};
 pub use outfit::{
     builtin_sets, CoatMode, DrapeAnchor, Facing, Garment, HeadGroup, Limb, Outfit, OutfitSet, Shape, Slot, Wardrobe,
     Worn,
