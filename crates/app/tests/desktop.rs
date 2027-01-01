@@ -10,11 +10,12 @@ mod server;
 
 use cat_update::{Check, Config, Updater, Version, WinHttp};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc, Mutex, MutexGuard,
+    mpsc, Arc, Mutex, MutexGuard, OnceLock,
 };
 use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING};
@@ -239,13 +240,24 @@ fn run_file(file: &Path, local_appdata: &Path, args: &[&str]) -> Child {
     run_file_env(file, local_appdata, args, &[])
 }
 
+fn log_starts() -> &'static Mutex<HashMap<u32, usize>> {
+    static STARTS: OnceLock<Mutex<HashMap<u32, usize>>> = OnceLock::new();
+    STARTS.get_or_init(Default::default)
+}
+
 fn run_file_env(file: &Path, local_appdata: &Path, args: &[&str], envs: &[(&str, &str)]) -> Child {
+    // 记录启动前日志文件长度，防止 Windows 复用旧 PID 时把更早进程的日志混入本次检查。
+    let offset = std::fs::metadata(std::env::temp_dir().join("deskpaw.log"))
+        .map(|m| m.len() as usize)
+        .unwrap_or(0);
     let mut cmd = Command::new(file);
     cmd.env("LOCALAPPDATA", local_appdata).args(args).env("DESKPAW_QUIET", "1");
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    cmd.spawn().unwrap()
+    let child = cmd.spawn().unwrap();
+    log_starts().lock().unwrap().insert(child.id(), offset);
+    child
 }
 
 /// 隔离的开机自动启动测试键名，测试结束或失败时自动从 HKCU 清理干净，绝不改动真实的 `DeskPaw`。
@@ -616,8 +628,13 @@ fn plays_back_and_logs(own: &[[u8; 4]]) {
 /// 程序到目前为止写的日志，只含 `child` 这一个进程的。
 fn log_of(child: &Child) -> String {
     let text = std::fs::read(std::env::temp_dir().join("deskpaw.log")).unwrap_or_default();
+    let start = log_starts().lock().unwrap().get(&child.id()).copied().unwrap_or(0).min(text.len());
     let mine = format!("[{}] ", child.id());
-    String::from_utf8_lossy(&text).lines().filter(|l| l.starts_with(&mine)).map(|l| format!("{l}\n")).collect()
+    String::from_utf8_lossy(&text[start..])
+        .lines()
+        .filter(|l| l.starts_with(&mine))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 /// 等日志里第 `times` 次出现 `text`，期间小猫一直在运行。
