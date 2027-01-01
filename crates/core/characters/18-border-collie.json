@@ -6,6 +6,8 @@
   "id": "border-collie",
   "name": "Border Collie",
   "word": "WOOF!",
+  "voice": "dog-large",
+  "purr": "purr",
   "accent": "62B388",
   "anchor": { "reach": 33, "scale": 1 },
   "body": { "chub": 0.96, "head": 0.98, "body_length": 1.04, "leg_length": 1.04, "fluff": 0.25 },

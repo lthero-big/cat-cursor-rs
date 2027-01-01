@@ -69,6 +69,14 @@ pub(crate) fn json_files(dir: &Path) -> std::io::Result<Vec<JsonFile>> {
     Ok(paths.into_iter().map(read).collect())
 }
 
+pub(crate) fn valid_id(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
 pub(crate) fn rgb(n: u32) -> Rgb {
     [n >> 16 & 255, n >> 8 & 255, n & 255].map(|c| c as f32 / 255.0)
 }
@@ -132,6 +140,46 @@ impl<'a> Obj<'a> {
             }
             None => String::new(),
         }
+    }
+    pub fn id_text(&self, key: &str) -> String {
+        let s = self.text(key);
+        if !s.is_empty() && !valid_id(&s) {
+            self.problem(key, "只能使用小写 ASCII 字母、数字、- 和 _，以字母或数字开头，长度 1..=64");
+        }
+        s
+    }
+    pub fn maybe_id(&self, key: &str) -> Option<String> {
+        let s = self.maybe_text(key)?;
+        if !valid_id(&s) {
+            self.problem(key, "只能使用小写 ASCII 字母、数字、- 和 _，以字母或数字开头，长度 1..=64");
+            return None;
+        }
+        Some(s)
+    }
+    pub fn req_value(&self, key: &str) -> Option<&'a Value> {
+        self.required(key)
+    }
+    pub fn opt_value(&self, key: &str) -> Option<&'a Value> {
+        self.optional(key)
+    }
+    pub fn parse_rgb_u8(&self, key: &str) -> [u8; 3] {
+        match self.required(key) {
+            Some(v) => self.parse_rgb_u8_val(key, v),
+            None => [0; 3],
+        }
+    }
+    pub fn parse_rgb_u8_val(&self, key: &str, v: &Value) -> [u8; 3] {
+        let hex = v.as_str().filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        match hex.and_then(|s| u32::from_str_radix(s, 16).ok()) {
+            Some(n) => [((n >> 16) & 255) as u8, ((n >> 8) & 255) as u8, (n & 255) as u8],
+            None => {
+                self.wrong(key, "六位颜色，例如 \"F08C2E\"", v);
+                [0; 3]
+            }
+        }
+    }
+    pub fn sub_obj(&self, key: &str, v: &'a Value) -> Obj<'a> {
+        self.nested(key, Some(v))
     }
     pub fn maybe_text(&self, key: &str) -> Option<String> {
         match self.optional(key)? {

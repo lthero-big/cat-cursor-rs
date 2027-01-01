@@ -6,6 +6,8 @@
   "id": "corgi",
   "name": "Corgi",
   "word": "WOOF!",
+  "voice": "dog-small",
+  "purr": "purr",
   "accent": "E8A14A",
   "anchor": { "reach": 33, "scale": 1 },
   "body": { "chub": 1.12, "head": 1.02, "body_length": 1.24, "leg_length": 0.52, "fluff": 0.2, "head_width": 1.04 },

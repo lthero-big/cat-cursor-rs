@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "merchant",
+  "name": "行商",
+  "outfit": {
+    "head": { "item": "merchant-cap" },
+    "body": { "item": "merchant-vest" },
+    "back": { "item": "merchant-pack" }
+  }
+}

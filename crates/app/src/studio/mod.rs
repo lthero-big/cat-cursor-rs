@@ -174,7 +174,7 @@ pub enum Action {
     CheckUpdate,
     InstallUpdate,
     ToyPick(usize),
-    TrackPick(cat_settings::Track),
+    TrackPick(usize),
     /// 换装页切换部位（0..7 为部位，7 为套装）。
     Tab(usize),
     /// 头饰分组筛选（0 全部、1 帽饰、2 头套、3 主题）。
@@ -221,15 +221,46 @@ impl Action {
 
 /// 一次修改：操作、滑块位置和随机种子。
 pub type Edit = (Action, f64, u64);
-pub fn edit(
-    s: &mut Settings,
-    all: &[Character],
-    w: &Wardrobe,
-    moves: &cat_core::MoveLibrary,
-    a: Action,
-    value: f64,
-    seed: u64,
-) {
+
+/// 设置窗口编辑时需要的只读目录视图（内置或内容包合并后的目录）。
+#[derive(Clone, Copy)]
+pub struct CatalogView<'a> {
+    pub characters: &'a [Character],
+    pub wardrobe: &'a Wardrobe,
+    pub sets: &'a cat_core::SetLibrary,
+    pub moves: &'a cat_core::MoveLibrary,
+    pub toys: &'a cat_core::ToyLibrary,
+    pub footprints: &'a cat_core::FootprintLibrary,
+}
+
+impl<'a> CatalogView<'a> {
+    pub fn builtin(characters: &'a [Character]) -> Self {
+        Self {
+            characters,
+            wardrobe: Wardrobe::builtin(),
+            sets: cat_core::SetLibrary::builtin(),
+            moves: cat_core::MoveLibrary::builtin(),
+            toys: cat_core::ToyLibrary::builtin(),
+            footprints: cat_core::FootprintLibrary::builtin(),
+        }
+    }
+
+    pub fn from_catalog(catalog: &'a cat_update::content::Catalog) -> Self {
+        Self {
+            characters: &catalog.characters,
+            wardrobe: &catalog.wardrobe,
+            sets: &catalog.sets,
+            moves: &catalog.moves,
+            toys: &catalog.toys,
+            footprints: &catalog.footprints,
+        }
+    }
+}
+
+pub fn edit(s: &mut Settings, cat: CatalogView<'_>, a: Action, value: f64, seed: u64) {
+    let all = cat.characters;
+    let w = cat.wardrobe;
+    let moves = cat.moves;
     let c = &all[selected(s, all)];
 
     match a {
@@ -238,7 +269,7 @@ pub fn edit(
                 s.selected = ch.id.clone();
             }
         }
-        CategoryFilter(cat) => s.character_category = cat.map_or("all", cat_core::Category::key).into(),
+        CategoryFilter(cat_filter) => s.character_category = cat_filter.map_or("all", cat_core::Category::key).into(),
         ToggleIdleMove(i) => {
             if let Some(mv) = moves.items().get(i) {
                 s.toggle_idle_move(mv.id());
@@ -254,7 +285,7 @@ pub fn edit(
         Slide(f) if input::numeric_spec(f).is_some() => {
             let allowed = match f {
                 Volume => s.sounds,
-                TrackTime => s.track_seconds().is_some(),
+                TrackTime => s.track != cat_settings::Track::Off && cat.footprints.has_surface(s.track.as_str()),
                 OutlineWidth => !matches!(c.look, Look::Picture(_)),
                 _ => true,
             };
@@ -266,7 +297,7 @@ pub fn edit(
         SetNumber(f) if input::numeric_spec(f).is_some() => {
             let allowed = match f {
                 Volume => s.sounds,
-                TrackTime => s.track_seconds().is_some(),
+                TrackTime => s.track != cat_settings::Track::Off && cat.footprints.has_surface(s.track.as_str()),
                 OutlineWidth => !matches!(c.look, Look::Picture(_)),
                 _ => true,
             };
@@ -284,8 +315,26 @@ pub fn edit(
         Step(SleepWait, d) => s.sleep_wait = (s.sleep_wait + d as f64 / 2.).clamp(0., 5.),
         Step(FallWait, d) => s.fall_wait = (s.fall_wait + d as f64 / 2.).clamp(0., 5.),
         Limit(i) => s.chase_limit = LIMITS[i],
-        ToyPick(i) => s.toy = Plaything::ALL[i],
-        TrackPick(mode) => s.track = mode,
+        ToyPick(i) => {
+            s.toy = match i {
+                0 => Plaything::None,
+                1 => Plaything::Any,
+                _ => match cat.toys.items().get(i - 2) {
+                    Some(spec) => Plaything::parse(spec.id()),
+                    None => return,
+                },
+            };
+        }
+        TrackPick(i) => {
+            s.track = if i == 0 {
+                cat_settings::Track::Off
+            } else {
+                match cat.footprints.surfaces().get(i - 1) {
+                    Some(surf) => cat_settings::Track::parse(&surf.id),
+                    None => return,
+                }
+            };
+        }
         _ if matches!(c.look, Look::Picture(_)) => (),
         CoatColor(k, rgb) => {
             let slots = c.color_slots();
@@ -317,7 +366,8 @@ pub fn edit(
             }
         }
         LoadSet(i) => {
-            if let Some(set) = cat_core::builtin_sets().get(i) {
+            let available = cat.sets.available(w);
+            if let Some(set) = available.get(i) {
                 s.outfits.insert(c.id.clone(), set.outfit.to_json());
             }
         }
@@ -382,7 +432,10 @@ pub struct Studio {
     autostart: crate::autostart::AutostartState,
     all: Vec<Character>,
     wardrobe: Wardrobe,
+    sets: cat_core::SetLibrary,
     moves: cat_core::MoveLibrary,
+    toys: cat_core::ToyLibrary,
+    footprints: cat_core::FootprintLibrary,
     page: usize,
     scroll: i32,
     /// 换装页正在看的标签，`0..Slot::ALL.len()` 为部位，`Slot::ALL.len()` 为套装。
@@ -431,7 +484,10 @@ impl Studio {
             autostart: crate::autostart::AutostartState::off(),
             all: cat_core::builtins(),
             wardrobe: Wardrobe::builtin().clone(),
+            sets: cat_core::SetLibrary::builtin().clone(),
             moves: cat_core::MoveLibrary::builtin().clone(),
+            toys: cat_core::ToyLibrary::builtin().clone(),
+            footprints: cat_core::FootprintLibrary::builtin().clone(),
             page: PAGE_CHARACTERS,
             scroll: 0,
             slot: 0,
@@ -489,11 +545,14 @@ impl Studio {
             self.dirty = true;
         }
     }
-    /// 运行中收到新的内容包目录：立即刷新角色页、换装页、动作页和缓存缩略图。
+    /// 运行中收到新的内容包目录：立即刷新角色页、换装页、套装、动作页、玩具与脚印设置。
     pub fn set_catalog(&mut self, catalog: &cat_update::content::Catalog) {
         self.all = catalog.characters.clone();
         self.wardrobe = catalog.wardrobe.clone();
+        self.sets = catalog.sets.clone();
         self.moves = catalog.moves.clone();
+        self.toys = catalog.toys.clone();
+        self.footprints = catalog.footprints.clone();
         self.canvas.clear_catalog_cache();
         if self.hovered_move.as_deref().is_some_and(|id| self.moves.get(id).is_none()) {
             self.hovered_move = None;
@@ -599,7 +658,7 @@ impl Studio {
         // 角色、换装、动作页按点滚动，画的时候再限制范围；设置页按行滚动
         self.scroll = match self.page {
             PAGE_CHARACTERS | PAGE_WARDROBE | PAGE_ACTIONS => (self.scroll + delta * 48).max(0),
-            PAGE_SETTINGS => (self.scroll + delta).clamp(0, pages::overflow()),
+            PAGE_SETTINGS => (self.scroll + delta).clamp(0, pages::overflow(&self.footprints)),
             _ => 0,
         };
         self.dirty = true;
@@ -646,18 +705,18 @@ impl Studio {
         self.dirty = true;
         let spec = input::numeric_spec(edit.field)?;
         let parsed = spec.parse(&edit.input.text)?;
-        if (parsed - spec.read(&self.settings)).abs() < 1e-6 {
+        if (parsed - spec.read_with(&self.settings, &self.footprints)).abs() < 1e-6 {
             return None;
         }
         self.apply(SetNumber(edit.field), parsed)
     }
     fn open_numeric(&mut self, field: Field) {
         let c = &self.all[selected(&self.settings, &self.all)];
-        if !pages::field_enabled(field, c, &self.settings, &self.update) {
+        if !pages::field_enabled(field, c, &self.settings, &self.update, &self.footprints) {
             return;
         }
         let Some(spec) = input::numeric_spec(field) else { return };
-        self.numeric_edit = Some(input::NumericEdit::open(spec, &self.settings));
+        self.numeric_edit = Some(input::NumericEdit::open(spec, &self.settings, &self.footprints));
         self.ensure_field_visible(field);
         self.dirty = true;
     }
@@ -665,8 +724,8 @@ impl Studio {
         if self.page != PAGE_SETTINGS {
             return;
         }
-        let Some(row) = pages::field_row(field) else { return };
-        let max = pages::overflow();
+        let Some(row) = pages::field_row(field, &self.footprints) else { return };
+        let max = pages::overflow(&self.footprints);
         if row < self.scroll {
             self.scroll = row.clamp(0, max);
         } else if row >= self.scroll + 10 {
@@ -998,7 +1057,7 @@ impl Studio {
                     let current = edit.field;
                     let committed = self.commit_numeric();
                     let c = &self.all[selected(&self.settings, &self.all)];
-                    let fields = pages::numeric_fields(c, &self.settings, &self.update);
+                    let fields = pages::numeric_fields(c, &self.settings, &self.update, &self.footprints);
                     if let Some(pos) = fields.iter().position(|&f| f == current) {
                         let len = fields.len();
                         let next = if shift { (pos + len - 1) % len } else { (pos + 1) % len };
@@ -1239,7 +1298,15 @@ impl Studio {
     }
     fn apply(&mut self, a: Action, v: f64) -> Option<Edit> {
         self.seed = self.seed.wrapping_add(1);
-        edit(&mut self.settings, &self.all, &self.wardrobe, &self.moves, a, v, self.seed);
+        let view = CatalogView {
+            characters: &self.all,
+            wardrobe: &self.wardrobe,
+            sets: &self.sets,
+            moves: &self.moves,
+            toys: &self.toys,
+            footprints: &self.footprints,
+        };
+        edit(&mut self.settings, view, a, v, self.seed);
         if matches!(a, ConfirmSave(_)) {
             self.scroll = i32::MAX / 2 // 滚到底，让新的搭配露出来
         }
@@ -1320,12 +1387,11 @@ mod tests {
     #[test]
     fn persist_every_control() {
         let all = cat_core::builtins();
-        let w = Wardrobe::builtin();
         let moves = cat_core::MoveLibrary::builtin();
         let dir = std::env::temp_dir().join(format!("studio-test-{}", std::process::id()));
         let mut store = Store::open(&dir).unwrap();
         let mut live = crate::scene::Scene::new(&all[1], 1, store.settings());
-        let mut apply = |a, v| store.update(|s| edit(s, &all, w, moves, a, v, 7)).unwrap();
+        let mut apply = |a, v| store.update(|s| edit(s, CatalogView::builtin(&all), a, v, 7)).unwrap();
         let spin_idx = moves.items().iter().position(|m| m.id() == "spin").unwrap();
         for a in [
             Pick(1),
@@ -1335,7 +1401,7 @@ mod tests {
             Toggle(Keys),
             Toggle(Nap),
             ToyPick(3),
-            TrackPick(cat_settings::Track::Mud),
+            TrackPick(3),
             Toggle(Dot),
             Toggle(Hide),
             Step(Speed, 1),
@@ -1358,11 +1424,11 @@ mod tests {
             apply(a, 0.)
         }
         apply(Slide(TrackTime), 1.);
-        apply(TrackPick(cat_settings::Track::Snow), 0.);
+        apply(TrackPick(1), 0.);
         apply(Slide(TrackTime), 0.);
-        apply(TrackPick(cat_settings::Track::Wet), 0.);
+        apply(TrackPick(2), 0.);
         apply(Slide(TrackTime), 0.5);
-        apply(TrackPick(cat_settings::Track::Mud), 0.);
+        apply(TrackPick(3), 0.);
         apply(Slide(Size), 2.);
         apply(Slide(Opacity), -1.);
         apply(Slide(OutlineWidth), 0.75);
@@ -1417,8 +1483,8 @@ mod tests {
         assert_eq!(motion(&scene.cat), motion(&live.cat));
         // 等待时间到头后不再变化
         for _ in 0..12 {
-            store.update(|s| edit(s, &all, w, moves, Step(SleepWait, 1), 0., 7)).unwrap();
-            store.update(|s| edit(s, &all, w, moves, Step(FallWait, -1), 0., 7)).unwrap();
+            store.update(|s| edit(s, CatalogView::builtin(&all), Step(SleepWait, 1), 0., 7)).unwrap();
+            store.update(|s| edit(s, CatalogView::builtin(&all), Step(FallWait, -1), 0., 7)).unwrap();
         }
         let s = store.settings().clone();
         assert_eq!((s.sleep_wait, s.fall_wait), (5., 0.));
@@ -1436,16 +1502,14 @@ mod tests {
     #[test]
     fn preset_names() {
         let all = cat_core::builtins();
-        let w = Wardrobe::builtin();
-        let moves = cat_core::MoveLibrary::builtin();
         let mut s = Settings::default();
         for name in ["", "雨天散步", "", "这个名字实在是太长了"] {
-            edit(&mut s, &all, w, moves, ConfirmSave(label(name)), 0., 0)
+            edit(&mut s, CatalogView::builtin(&all), ConfirmSave(label(name)), 0., 0)
         }
         let names = |s: &Settings| s.presets.iter().map(|v| preset(v).unwrap().0).collect::<Vec<_>>();
         assert_eq!(names(&s), ["搭配 1", "雨天散步", "搭配 2", "这个名字实在是太"]);
-        edit(&mut s, &all, w, moves, ConfirmDelete(0), 0., 0);
-        edit(&mut s, &all, w, moves, ConfirmSave(label("")), 0., 0);
+        edit(&mut s, CatalogView::builtin(&all), ConfirmDelete(0), 0., 0);
+        edit(&mut s, CatalogView::builtin(&all), ConfirmSave(label("")), 0., 0);
         assert_eq!(names(&s), ["雨天散步", "搭配 2", "这个名字实在是太", "搭配 1"]);
     }
     /// 没有中文字体的电脑（例如 CI）画不了界面，跳过。
@@ -1492,6 +1556,8 @@ mod tests {
             name: "自定义图片".into(),
             category: cat_core::Category::Custom,
             word: "POP!".into(),
+            voice: None,
+            purr: None,
             accent: [0.9, 0.7, 0.2],
             anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
             look: Look::Picture(cat_core::PictureSpec {
@@ -1960,12 +2026,12 @@ mod tests {
         ui.frame(0.6);
         for (i, toy) in Plaything::ALL.into_iter().enumerate() {
             press(&mut ui, ToyPick(i));
-            assert_eq!((ui.settings.toy, ui.popup), (toy, None));
+            assert_eq!((&ui.settings.toy, ui.popup), (&toy, None));
         }
 
         // 设置页确认不重复保留闲置小动作、闲时扒拉光标和闲置玩具
         press(&mut ui, Page(PAGE_SETTINGS));
-        for step in 0..=pages::overflow() {
+        for step in 0..=pages::overflow(&ui.footprints) {
             ui.scroll = step;
             ui.dirty = true;
             ui.frame(0.6);
@@ -1985,10 +2051,13 @@ mod tests {
         use crate::update::Status;
         ui.wheel(3);
         ui.frame(0.6);
-        for mode in
-            [cat_settings::Track::Mud, cat_settings::Track::Wet, cat_settings::Track::Snow, cat_settings::Track::Off]
-        {
-            press(&mut ui, TrackPick(mode));
+        for (idx, mode) in [
+            (3, cat_settings::Track::Mud),
+            (2, cat_settings::Track::Wet),
+            (1, cat_settings::Track::Snow),
+            (0, cat_settings::Track::Off),
+        ] {
+            press(&mut ui, TrackPick(idx));
             assert_eq!(ui.settings.track, mode);
             assert_eq!(ui.canvas.hits.iter().any(|(_, a)| *a == Slide(TrackTime)), mode != cat_settings::Track::Off);
         }
@@ -2058,7 +2127,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: extra_chars,
             wardrobe: extra_wardrobe,
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..cat_update::content::Catalog::builtin()
         };
         ui.set_catalog(&catalog);
         press(&mut ui, Page(PAGE_CHARACTERS));
@@ -2073,9 +2142,7 @@ mod tests {
         // 内容包去掉扩展项后刷新页面不崩溃，且保留原存档选择；空分类自动回退到全部。
         let builtin_catalog = cat_update::content::Catalog {
             version: v_builtin,
-            characters: cat_core::builtins(),
-            wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..cat_update::content::Catalog::builtin()
         };
         ui.set_catalog(&builtin_catalog);
         press(&mut ui, Page(PAGE_CHARACTERS));
@@ -2088,7 +2155,7 @@ mod tests {
         let auto = ui.settings.auto_update;
         press(&mut ui, Toggle(AutoUpdate));
         assert_ne!(auto, ui.settings.auto_update);
-        ui.wheel(pages::field_row(SleepWait).unwrap() - ui.scroll);
+        ui.wheel(pages::field_row(SleepWait, &ui.footprints).unwrap() - ui.scroll);
         ui.frame(0.6);
         press(&mut ui, Step(SleepWait, 1));
         press(&mut ui, Step(FallWait, 1));
@@ -2102,7 +2169,7 @@ mod tests {
         press(&mut ui, Step(SleepWait, -1));
         assert_eq!(ui.settings.sleep_wait, 4.5);
         // 描边粗细与颜色：滚回顶部可调，归零时描边颜色置灰不可点，自定义取色可实时改预览；图片角色两项均置灰。
-        ui.wheel(-pages::overflow());
+        ui.wheel(-pages::overflow(&ui.footprints));
         ui.frame(0.6);
         let preview_default = ui.frame(0.6).2.data().to_vec();
         press(&mut ui, OutlineColorPick(Some(0x7ab8e8)));
@@ -2297,7 +2364,7 @@ mod tests {
         ui.wheel(3);
         ui.frame(0.6);
         assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == EditNumber(TrackTime)));
-        press(&mut ui, TrackPick(cat_settings::Track::Snow));
+        press(&mut ui, TrackPick(1));
         press(&mut ui, EditNumber(TrackTime));
         type_str(&mut ui, "15 秒");
         assert!(matches!(ui.key(Key::Enter), Some((SetNumber(TrackTime), v, _)) if (v - 15.).abs() < 1e-6));
@@ -2420,7 +2487,7 @@ mod tests {
             };
             ui.frame(0.6);
             press(&mut ui, Page(PAGE_SETTINGS));
-            ui.wheel(pages::field_row(Shortcut(0)).unwrap() - 1);
+            ui.wheel(pages::field_row(Shortcut(0), &ui.footprints).unwrap() - 1);
             ui.frame(0.6);
             // 逐行检查实际点击区。后五行原来的两个按钮都发出 Bind(i, None)，须区分位置。
             let check_rows = |ui: &mut Studio, keys: cat_settings::Hotkeys| {
@@ -2622,7 +2689,7 @@ mod tests {
             press(&mut ui, Cancel);
             ui.wheel(3);
             ui.frame(0.6);
-            press(&mut ui, TrackPick(cat_settings::Track::Snow));
+            press(&mut ui, TrackPick(1));
             shot(&mut ui, "16-tracks");
             ui.update_info(crate::update::UpdateInfo {
                 software: crate::update::Status::UpToDate,
@@ -2685,7 +2752,7 @@ mod tests {
             assert_eq!(ui.settings.sound_volume, 1.);
             click(&mut ui, 890, 494);
             assert!(ui.settings.click_sound);
-            ui.wheel(pages::field_row(Startup).unwrap() - 9 - ui.scroll);
+            ui.wheel(pages::field_row(Startup, &ui.footprints).unwrap() - 9 - ui.scroll);
             ui.frame(0.6);
             click(&mut ui, 890, 586);
             assert!(!ui.settings.open_settings_on_start);
@@ -2800,7 +2867,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: builtins.clone(),
             wardrobe: w_v1,
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         };
         ui.set_catalog(&v1);
         ui.frame(0.6);
@@ -2833,7 +2900,7 @@ mod tests {
             version: cat_update::Version(2, 0, 0),
             characters: builtins.clone(),
             wardrobe: w_v2,
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         };
         ui.set_catalog(&v2);
         ui.frame(0.6);
@@ -2844,7 +2911,7 @@ mod tests {
             version: cat_update::Version(3, 0, 0),
             characters: builtins,
             wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         };
         ui.set_catalog(&v3);
         ui.frame(0.6);
@@ -2938,9 +3005,8 @@ mod tests {
 
         let catalog_v1 = Catalog {
             version: cat_update::Version(1, 0, 0),
-            characters: cat_core::builtins(),
-            wardrobe: Wardrobe::builtin().clone(),
             moves: moves_v1,
+            ..Catalog::builtin()
         };
 
         press(&mut ui, Page(PAGE_ACTIONS));
@@ -2971,14 +3037,122 @@ mod tests {
         assert!(!ui.settings.idle_move_enabled("pack-look"));
         let catalog_v2 = Catalog {
             version: cat_update::Version(2, 0, 0),
-            characters: cat_core::builtins(),
-            wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         };
         ui.set_catalog(&catalog_v2);
         let after = ui.frame_patches(1.3);
         assert!(after.extra.is_none());
         assert_eq!(ui.move_play, None);
         assert!(!ui.settings.idle_move_enabled("pack-look"), "已保存的开关 id 应保留");
+    }
+
+    #[test]
+    fn content_pack_sets_toys_and_footprints_hot_reload_and_verify_desktop_coords() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        use cat_update::content::Catalog;
+
+        let mut pack_hat = Wardrobe::builtin().get("santa-hat").unwrap().clone();
+        pack_hat.id = "pack-hat".into();
+        let mut wardrobe_v1 = Wardrobe::builtin().clone();
+        wardrobe_v1.overlay(pack_hat, true);
+
+        let pack_set = cat_core::OutfitSet::parse(
+            "pack-set.json",
+            r#"{"schema_version":1,"id":"pack-set","name":"星光装","outfit":{"head":{"item":"pack-hat"},"back":{"item":"cape","colors":["3E8EDE"]}}}"#.as_bytes(),
+        )
+        .unwrap();
+        let missing_set = cat_core::OutfitSet::parse(
+            "missing-set.json",
+            r#"{"schema_version":1,"id":"missing-set","name":"缺件套装","outfit":{"head":{"item":"no-such-hat"}}}"#.as_bytes(),
+        )
+        .unwrap();
+        let mut sets_v1 = cat_core::SetLibrary::builtin().clone();
+        sets_v1.overlay(pack_set, true);
+        sets_v1.overlay(missing_set, true);
+
+        let pack_look = cat_core::IdleMove::parse(
+            "pack-look.json",
+            include_str!("../../../core/moves/01-sway.json").replace("\"sway\"", "\"pack-look\"").as_bytes(),
+        )
+        .unwrap();
+        let mut moves_v1 = cat_core::MoveLibrary::builtin().clone();
+        moves_v1.overlay(pack_look, true);
+
+        let pack_bell = cat_core::ToySpec::parse(
+            "pack-bell.json",
+            r#"{"schema_version":1,"id":"pack-bell","name":"小铃铛","behavior":"bat","parts":[{"type":"oval","center":[0,0],"radii":[8,8],"halo":true,"fill":"F2C53D","outline":true}]}"#.as_bytes(),
+        )
+        .unwrap();
+        let mut toys_v1 = cat_core::ToyLibrary::builtin().clone();
+        toys_v1.overlay(pack_bell, true);
+
+        let pack_sand = cat_core::FootprintItem::parse(
+            "surface-pack-sand.json",
+            r#"{"schema_version":1,"kind":"surface","id":"pack-sand","name":"沙地","default_seconds":9,"dry_steps":1,"layers":[{"scale":1.12,"dy":0.0,"color":"B8925A","alpha":210},{"scale":0.92,"dy":-0.25,"color":"DEC08A","alpha":235}]}"#.as_bytes(),
+        )
+        .unwrap();
+        let mut fp_v1 = cat_core::FootprintLibrary::builtin().clone();
+        fp_v1.overlay(pack_sand, true);
+
+        let v1 = Catalog {
+            version: cat_update::Version(1, 0, 0),
+            wardrobe: wardrobe_v1,
+            sets: sets_v1,
+            moves: moves_v1,
+            toys: toys_v1,
+            footprints: fp_v1,
+            ..Catalog::builtin()
+        };
+        ui.set_catalog(&v1);
+
+        // 1. 套装页：缺少衣服的 missing-set 不显示，完整 pack-set 在 (439, 545) 可一键穿齐
+        assert_eq!(ui.sets.available(&ui.wardrobe).len(), 7);
+        press(&mut ui, Page(PAGE_WARDROBE));
+        ui.input(856, 218, true);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.slot, wardrobe::SETS_TAB);
+        ui.input(439, 545, true);
+        ui.release();
+        ui.frame(0.6);
+        let worn = current(&ui);
+        assert_eq!(worn.get(Slot::Head).map(|w| w.item.as_str()), Some("pack-hat"));
+        assert_eq!(worn.get(Slot::Back).map(|w| w.item.as_str()), Some("cape"));
+
+        // 2. 动作页底部：滚到底后 (400, 578) 命中新玩具 pack-bell
+        press(&mut ui, Page(PAGE_ACTIONS));
+        ui.wheel(20);
+        ui.frame(0.6);
+        ui.input(400, 578, true);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.settings.toy, Plaything::Custom("pack-bell".into()));
+
+        // 3. 设置页脚印一行：滚 3 行后 (802, 517) 命中新地面 pack-sand，且保留时间默认 9 秒
+        press(&mut ui, Page(PAGE_SETTINGS));
+        ui.wheel(3);
+        ui.frame(0.6);
+        ui.input(802, 517, true);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.settings.track, cat_settings::Track::Custom("pack-sand".into()));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Slide(TrackTime)));
+        assert_eq!(
+            input::numeric_spec(TrackTime).unwrap().read_with(&ui.settings, &ui.footprints),
+            9.0
+        );
+
+        // 4. 内容包移除上述全部扩展项后热更新：界面不崩溃、保留存档、缺失地面自动禁用保留时间滑动条
+        let v2 = Catalog { version: cat_update::Version(2, 0, 0), ..Catalog::builtin() };
+        ui.set_catalog(&v2);
+        ui.frame(0.6);
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Slide(TrackTime)));
+        assert_eq!(ui.settings.toy, Plaything::Custom("pack-bell".into()));
+        assert_eq!(ui.settings.track, cat_settings::Track::Custom("pack-sand".into()));
+        press(&mut ui, Page(PAGE_WARDROBE));
+        ui.frame(0.6);
+        press(&mut ui, Page(PAGE_ACTIONS));
+        ui.frame(0.6);
     }
 }

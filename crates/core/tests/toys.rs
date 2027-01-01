@@ -215,7 +215,7 @@ fn sleep_thresholds_differ_between_none_and_enabled_toys() {
 
     // 开启玩具：40 秒和 76 秒均不睡，80 秒后睡觉
     for choice in [Plaything::Yarn, Plaything::Mouse, Plaything::Feather, Plaything::Fish, Plaything::Any] {
-        let mut on = Live::new(choice, 5);
+        let mut on = Live::new(choice.clone(), 5);
         let up_to_77 = on.go(75.0, |_, _| still());
         assert!(up_to_77.contains(&Act::Play), "{choice:?} 在 76.5 秒内应玩过");
         assert!(!up_to_77.contains(&Act::Sleep), "{choice:?} 在 76.5 秒时不应睡觉");
@@ -301,6 +301,8 @@ fn all_characters_including_picture_play_within_prim_limit() {
         name: "Sticker".into(),
         category: Category::Custom,
         word: "POP!".into(),
+        voice: None,
+        purr: None,
         accent: [0.9, 0.7, 0.2],
         anchor: Anchor { reach: 33.0, scale: 1.0 },
         look: Look::Picture(PictureSpec {

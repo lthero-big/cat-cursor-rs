@@ -395,7 +395,7 @@ fn eyes(s: &State) -> Eyes {
         Act::Sleep if s.t > 0.65 => Eyes::Closed,
         Act::Purr | Act::Meow | Act::Eat => Eyes::Happy,
         Act::Fall => Eyes::Dizzy,
-        Act::Play if s.toy.happy(s.t) => Eyes::Happy,
+        Act::Play if s.toy_spec.happy(s.t) => Eyes::Happy,
         Act::Wake if s.t < 0.55 => Eyes::Closed,
         Act::Stretch if s.t > 0.35 && s.t < 0.95 => Eyes::Closed,
         _ => Eyes::Open,
@@ -459,7 +459,7 @@ fn target(s: &State) -> BipedPose {
             p.wing_r_mid = v3(-4.0, -25.0 - 2.5 * lean, 31.0);
             p.wing_r_tip = v3(-14.0, -22.0 - 3.0 * lean, 28.0);
         }
-        Act::Play => super::play::pose(&mut p, s.toy, t),
+        Act::Play => super::play::pose(&mut p, s.toy, t * s.toy_spec.speed),
         Act::Type => typing(&mut p, s),
         Act::Pounce => super::play::pounce(&mut p, t),
         Act::Swat => super::play::swat(&mut p, t),
