@@ -904,6 +904,10 @@ mod tests {
             ui.frame(0.6);
             press(&mut ui, ToyPick(3));
             shot(&mut ui, "13-toys");
+            ui.wheel(2);
+            ui.frame(0.6);
+            press(&mut ui, TrackPick(cat_settings::Track::Snow));
+            shot(&mut ui, "16-tracks");
             ui.update_status(crate::update::Status::UpToDate);
             ui.wheel(100);
             shot(&mut ui, "14-update");
@@ -918,7 +922,7 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(14);
+            ui.wheel(16);
             shot(&mut ui, "11-sound");
             click(&mut ui, 890, 402);
             assert!(!ui.settings.sounds);
