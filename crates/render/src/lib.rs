@@ -9,6 +9,7 @@ mod offscreen;
 mod sticker;
 mod timer;
 
+pub use clip::bounds;
 pub use layer::{Layer, Layers};
 pub use offscreen::Offscreen;
 

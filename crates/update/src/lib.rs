@@ -3,6 +3,7 @@
 //! 所有工作文件都在程序旁边的 `<程序名>.update` 目录里，与程序同一个磁盘，替换只需改名。
 //! 所有函数都会阻塞，请在后台线程调用。
 
+pub mod content;
 mod error;
 mod files;
 mod manifest;
@@ -127,14 +128,9 @@ impl Updater {
         Ok(Self { config, key, dir })
     }
 
-    /// 查询是否有新版本。只发一个请求，不写磁盘。
-    pub fn check(&self, http: &dyn Http) -> Result<Check> {
-        let state = self.load()?;
-        if let Some(pending) = state.pending {
-            return Ok(Check::AwaitingConfirm(pending.to));
-        }
+    fn fetch_manifest(&self, http: &dyn Http, name: &str) -> Result<(Vec<u8>, Manifest)> {
         let mut signed = Vec::new();
-        self.fetch(http, MANIFEST, MANIFEST_TIMEOUT, &mut |chunk| {
+        self.fetch(http, name, MANIFEST_TIMEOUT, &mut |chunk| {
             signed.extend_from_slice(chunk);
             if signed.len() > MANIFEST_LIMIT {
                 return Err(Error::BadManifest("内容过长".into()));
@@ -142,6 +138,16 @@ impl Updater {
             Ok(())
         })?;
         let manifest = Manifest::verify(&signed, &self.key, &self.config.app)?;
+        Ok((signed, manifest))
+    }
+
+    /// 查询是否有新版本。只发一个请求，不写磁盘。
+    pub fn check(&self, http: &dyn Http) -> Result<Check> {
+        let state = self.load()?;
+        if let Some(pending) = state.pending {
+            return Ok(Check::AwaitingConfirm(pending.to));
+        }
+        let (signed, manifest) = self.fetch_manifest(http, MANIFEST)?;
         Ok(if manifest.version <= self.config.current {
             Check::UpToDate
         } else if state.skipped.contains(&manifest.version) {

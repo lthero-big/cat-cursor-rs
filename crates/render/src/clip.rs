@@ -9,7 +9,7 @@ use cat_core::{
 const SHADOW: f32 = 15.0;
 
 /// 左、上、宽、高，像素。包括描边、外圈光晕、影子和服装。
-pub(crate) fn bounds(f: &RigFrame, v: View, target: wgpu::Extent3d) -> [u32; 4] {
+pub fn bounds(f: &RigFrame, v: View, target: wgpu::Extent3d) -> [u32; 4] {
     // 描边外面有 3.5 宽的光晕；两段骨头融合时，外形最多向外鼓出融合半径那么多。
     let blend = f.prims.iter().fold(0.0, |k: f32, p| k.max(p.up[3]));
     let edge = f.uniforms.p1[1] + 3.5f32.max(0.65 / v.scale) + blend;

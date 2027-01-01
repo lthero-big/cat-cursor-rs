@@ -909,10 +909,10 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
     click_studio(704, 34);
     wait_for("换到设置页", 60, || differs(&studio_page("open-settings"), &page) > 10);
     let top = studio_page("open-settings");
-    let down = WPARAM(((-120 * 20i32) << 16) as u32 as usize);
+    let down = WPARAM(((-120 * 25i32) << 16) as u32 as usize);
     unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
     wait_for("滚到底部", 60, || differs(&studio_page("open-settings"), &top) > 2);
-    click_studio(890, 448);
+    click_studio(890, 402);
     pump(Duration::from_millis(500));
     Shot::take(studio().unwrap(), "open-switched-off");
     close(&mut child);
@@ -1292,10 +1292,12 @@ fn returns_to_the_old_version(trial: &Path, site: &Path, base_url: &str, kind: &
     run.quit(own);
 }
 
-/// 关闭自动更新后，过了检查时间也没有任何请求。
+/// 关闭自动更新后，过了检查时间也没有任何请求（软件与内容包都不联网）。
 fn stays_offline_when_turned_off(trial: &Path, server: &server::Server, site: &Path, own: &[[u8; 4]]) {
     let run = Upgrade::new(trial, site, "off");
+    clear_site(site);
     run.publish("good");
+    run.publish("content");
     let mut store = cat_settings::Store::open(run.root.join("DeskPaw")).unwrap();
     store.update(|s| s.auto_update = false).unwrap();
     store.flush().unwrap();
@@ -1307,6 +1309,188 @@ fn stays_offline_when_turned_off(trial: &Path, server: &server::Server, site: &P
     assert_eq!(server.requests.lock().unwrap().len(), before, "关闭后仍然联网");
     assert!(child.try_wait().unwrap().is_none());
     run.quit(own);
+}
+
+fn clear_site(site: &Path) {
+    for entry in std::fs::read_dir(site).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
+/// 读取进程工作集内存（KiB），供 Windows 启动对比日志使用。
+fn working_set_kib(pid: u32) -> Option<u64> {
+    let out = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    let line = String::from_utf8_lossy(&out.stdout);
+    // CSV 列用 `","` 分隔，避免把内存数字里的千位逗号（如 `"45,400 K"`）误当成列分隔符。
+    let mem = line.trim().rsplit("\",\"").next()?.trim_matches('"');
+    let digits: String = mem.chars().filter(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// 测量真实 Windows 桌面上从启动到首帧可见的耗时与常驻内存（取 3 次中位数）。
+/// `expect_teal` 为真时断言首帧已直接显示青色扩展角色 `pack-cat`，未先闪出内置黑猫。
+fn measure_windows_startup(
+    exe_path: &Path,
+    root: &Path,
+    label: &str,
+    selected: &str,
+    expect_content: bool,
+    expect_teal: bool,
+    own: &[[u8; 4]],
+) -> (Duration, u64) {
+    let mut store = cat_settings::Store::open(root.join("DeskPaw")).unwrap();
+    store
+        .update(|s| {
+            s.auto_update = false;
+            s.open_settings_on_start = false;
+            s.selected = selected.into();
+        })
+        .unwrap();
+    store.flush().unwrap();
+    drop(store);
+    let mut times = Vec::new();
+    let mut mems = Vec::new();
+    for round in 0..3 {
+        let launched = Instant::now();
+        let mut child = run_file(exe_path, root, &["--display", "layered"]);
+        let mut first_shot = None;
+        wait_for("首帧可见", 30, || {
+            assert_eq!(child.try_wait().unwrap(), None, "启动退出：{}", log_of(&child));
+            let Some(cat) = overlay() else { return false };
+            let shot = Shot::take(cat, &format!("startup-{label}-{round}"));
+            let visible = shot.count(|p| p[0] < 240 || p[1] < 240 || p[2] < 240) > 500;
+            if visible {
+                first_shot = Some(shot);
+            }
+            visible
+        });
+        let first_frame = launched.elapsed();
+        if expect_teal {
+            // BGRA：青色 #4FA3A5 => B≈165, G≈163, R≈79；首帧即应可见，绝不先闪出黑猫。
+            let shot = first_shot.as_ref().unwrap();
+            let teal = shot.count(|p| p[0] > 120 && p[1] > 120 && p[2] < 120);
+            assert!(teal > 300, "{label} 首帧未直接显示扩展角色（青色像素 {teal}）");
+        }
+        if expect_content {
+            wait_log(&mut child, "已加载内容包 1.0.0", 1);
+        } else {
+            pump(Duration::from_millis(500));
+        }
+        let kib = working_set_kib(child.id()).unwrap_or(0);
+        times.push(first_frame);
+        mems.push(kib);
+        assert!(run_file(exe_path, root, &["--quit"]).wait().unwrap().success());
+        assert!(child.wait().unwrap().success());
+        assert_all_gone(own, label);
+    }
+    times.sort();
+    mems.sort();
+    println!(
+        "[Windows 启动测量] {label}: 首帧 {:?} (三次 {:?})，工作集 {} KiB (三次 {:?})",
+        times[1], times, mems[1], mems
+    );
+    (times[1], mems[1])
+}
+
+/// Windows 完整内容包流程：手动点击检查更新安装新角色与新衣服，不重启直接选用并截屏，并对比有无包及选中扩展角色的启动表现。
+fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 4]]) {
+    let run = Upgrade::new(trial, site, "content");
+    clear_site(site);
+    let (base_ms, base_kib) = measure_windows_startup(&run.exe(), &run.root, "no-content", "midnight", false, false, own);
+
+    // 仅发布内容包，不发布软件 update.manifest，同时验证软件 404 不算失败、内容包直接生效。
+    run.publish("content");
+    let settings_dir = run.root.join("DeskPaw");
+    let mut store = cat_settings::Store::open(&settings_dir).unwrap();
+    store
+        .update(|s| {
+            s.auto_update = false;
+            s.open_settings_on_start = false;
+            s.selected = "midnight".into();
+        })
+        .unwrap();
+    store.flush().unwrap();
+    drop(store);
+
+    let mut child = run.start();
+    let pid = child.id();
+    wait_for("内容包测试启动", 30, || overlay().is_some() && arrow() != own);
+    open_studio();
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    let initial = studio_shown(&mut child, "content-open");
+    // 切到设置页并滚到底部「更新」一栏（角色/换装/动作/设置 四个顶栏标签，设置在 x=704）
+    click_studio(704, 34);
+    wait_for("切到设置页", 60, || differs(&studio_page("content-settings-top"), &initial) > 10);
+    let top = studio_page("content-settings-top");
+    let down = WPARAM(((-120 * 25i32) << 16) as u32 as usize);
+    unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
+    wait_for("滚到更新一栏", 60, || differs(&studio_page("content-before-check"), &top) > 2);
+    Shot::take(studio().unwrap(), "content-before-check");
+
+    // 点击共用「检查更新」按钮（y=540 卡片右部按钮中心 (838, 563)）
+    click_studio(838, 563);
+    wait_for("内容包下载并安装", 60, || {
+        assert_running(&mut child);
+        run.root.join("app").join("deskpaw.content").join("a.pack").is_file()
+            && log_of(&child).contains("已加载内容包 1.0.0")
+    });
+    assert_eq!(child.id(), pid, "安装内容包不应重启进程");
+    pump(Duration::from_millis(600));
+    Shot::take(studio().unwrap(), "content-after-check");
+
+    // 不重启，切到角色页底部直接选中新角色 `pack-cat`
+    let before_chars = studio_page("content-after-check");
+    click_studio(368, 34);
+    wait_for("切到角色页", 60, || differs(&studio_page("content-chars-top"), &before_chars) > 10);
+    let chars_top = studio_page("content-chars-top");
+    let scroll_chars = WPARAM(((-120 * 10i32) << 16) as u32 as usize);
+    unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, scroll_chars, LPARAM(0)) }.unwrap();
+    wait_for("滚到角色页底部", 60, || differs(&studio_page("content-chars-bottom"), &chars_top) > 2);
+    pump(Duration::from_millis(400));
+    Shot::take(studio().unwrap(), "content-new-character");
+    // 第 21 个角色（索引 20）在滚到底后的第 5 行第 1 列：中心 (398, 560)
+    click_studio(398, 560);
+    wait_for("不重启选中新角色", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-cat\""))
+    });
+
+    // 不重启，切到换装页头饰标签，点「帽饰」分组后直接穿上新衣服 `pack-hat`（第 2 行第 4 列，中心 (761, 514)）
+    let before_wardrobe = studio_page("content-chars-bottom");
+    click_studio(480, 34);
+    wait_for("切到换装页", 60, || differs(&studio_page("content-wardrobe-top"), &before_wardrobe) > 10);
+    pump(Duration::from_millis(400));
+    click_studio(514, 272);
+    pump(Duration::from_millis(300));
+    click_studio(761, 514);
+    wait_for("不重启穿上新衣服", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-hat\""))
+    });
+    pump(Duration::from_millis(500));
+    Shot::take(studio().unwrap(), "content-new-garment");
+
+    assert_eq!(child.try_wait().unwrap(), None, "全流程中程序不应重启或退出");
+    assert_follows(&mut child);
+    click_studio(922, 34);
+    wait_for("关闭设置窗口", 10, || studio().is_none());
+    assert!(run_file(&run.exe(), &run.root, &["--quit"]).wait().unwrap().success());
+    assert!(child.wait().unwrap().success());
+    assert_all_gone(own, "内容包流程后退出");
+
+    // 已安装内容包状态下复测：1) 仍用内置角色启动；2) 选中扩展角色 `pack-cat` 启动（首帧直接是青色扩展角色）。
+    let (pack_ms, pack_kib) =
+        measure_windows_startup(&run.exe(), &run.root, "with-content", "midnight", true, false, own);
+    let (ext_ms, ext_kib) =
+        measure_windows_startup(&run.exe(), &run.root, "with-content-pack-char", "pack-cat", true, true, own);
+    println!(
+        "[Windows 启动对比汇总] 无内容包(内置): {:?} / {} KiB | 有内容包(内置): {:?} / {} KiB | 有内容包(选中扩展角色): {:?} / {} KiB",
+        base_ms, base_kib, pack_ms, pack_kib, ext_ms, ext_kib
+    );
+    let _ = std::fs::remove_dir_all(&run.root);
 }
 
 /// 需要先编译几个版本，步骤见 CI 的 `update` 作业。
@@ -1322,9 +1506,13 @@ fn updates_on_a_real_desktop() {
     std::fs::create_dir_all(&site).unwrap();
     let server = server::Server::start(&site, 8765, server::Fault::None).unwrap();
 
+    clear_site(&site);
     upgrades_when_the_balloon_is_clicked(&trial, &site, &own);
+    clear_site(&site);
     returns_to_the_old_version(&trial, &site, &server.base_url, "crash", &own);
+    clear_site(&site);
     returns_to_the_old_version(&trial, &site, &server.base_url, "wrong", &own);
+    installs_content_pack_without_restart(&trial, &site, &own);
     stays_offline_when_turned_off(&trial, &server, &site, &own);
     // 程序发出的请求不含版本号和设备信息
     for request in server.requests.lock().unwrap().iter() {

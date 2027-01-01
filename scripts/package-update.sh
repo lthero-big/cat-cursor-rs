@@ -10,11 +10,11 @@ set -euo pipefail
 
 die() { echo "错误：$*" >&2; exit 1; }
 
-key= app= version= exe= out= show_public=
+key= app= version= exe= out= minimum= show_public=
 while (($#)); do
   case $1 in
     --public-key) show_public=1; shift ;;
-    --key|--app|--version|--exe|--out) (($# >= 2)) || die "$1 缺少参数"; declare "${1#--}=$2"; shift 2 ;;
+    --key|--app|--version|--exe|--out|--minimum) (($# >= 2)) || die "$1 缺少参数"; declare "${1#--}=$2"; shift 2 ;;
     *) die "未知参数 $1" ;;
   esac
 done
@@ -43,13 +43,21 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 file=$app-$version.exe
+manifest=update.manifest
+extra=
+if [[ $minimum ]]; then
+  [[ $app == deskpaw-content && $minimum =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "内容包需要有效的最低程序版本"
+  file=$app-$version.paw
+  manifest=content.manifest
+  extra=',"minimum":"'$minimum'"'
+fi
 cp -- "$exe" "$out/$file"
 size=$(stat -c %s -- "$out/$file")
 sha256=$(sha256sum <"$out/$file" | cut -d' ' -f1)
-printf '{"app":"%s","version":"%s","file":"%s","size":%s,"sha256":"%s"}\n' \
-  "$app" "$version" "$file" "$size" "$sha256" >"$work/payload"
+printf '{"app":"%s","version":"%s","file":"%s","size":%s,"sha256":"%s"%s}\n' \
+  "$app" "$version" "$file" "$size" "$sha256" "$extra" >"$work/payload"
 openssl pkeyutl -sign -rawin -inkey "$key" -in "$work/payload" -out "$work/signature"
-{ hex <"$work/signature"; echo; cat "$work/payload"; } >"$out/update.manifest"
+{ hex <"$work/signature"; echo; cat "$work/payload"; } >"$out/$manifest"
 
-echo "已生成 $out/$file 和 $out/update.manifest"
+echo "已生成 $out/$file 和 $out/$manifest"
 echo "公钥 $public"

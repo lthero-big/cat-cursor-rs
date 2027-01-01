@@ -14,6 +14,7 @@ const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽�
 pub fn paint(
     p: &mut Canvas,
     c: &Character,
+    w: &Wardrobe,
     s: &Settings,
     o: &Outfit,
     coat: &[(&str, [f32; 3])],
@@ -118,7 +119,7 @@ pub fn paint(
                 p.move_stage_bg(stage, top_r);
                 active_stage = Some((spec.kind, stage, top_r));
             } else {
-                p.move_thumb(c, o, coat, outline, spec.kind, stage, top_r);
+                p.move_thumb(c, o, w, coat, outline, spec.kind, stage, top_r);
             }
 
             // 中行：动作名称 + 独立开关

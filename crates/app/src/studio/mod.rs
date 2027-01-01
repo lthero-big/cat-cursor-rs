@@ -63,14 +63,22 @@ pub fn name(c: &Character) -> &str {
 fn selected(s: &Settings, all: &[Character]) -> usize {
     all.iter().position(|c| c.id == s.selected).unwrap_or(0)
 }
-pub fn outfit(s: &Settings, c: &Character) -> Outfit {
-    let mut o = s
-        .outfits
+/// 读取存档里的原始搭配（不做内置衣橱裁剪，用于判断是否依赖内容包服装）。
+pub fn outfit_raw(s: &Settings, c: &Character) -> Outfit {
+    s.outfits
         .get(&c.id)
         .and_then(|v| Outfit::parse("outfit", v.to_string().as_bytes()).ok())
-        .unwrap_or_else(|| c.outfit.clone());
-    o.sanitize(Wardrobe::builtin());
+        .unwrap_or_else(|| c.outfit.clone())
+}
+/// 按当前有效衣橱读取搭配并清理不满足 `requires` 的服装。
+pub fn outfit_with(s: &Settings, c: &Character, w: &Wardrobe) -> Outfit {
+    let mut o = outfit_raw(s, c);
+    o.sanitize(w);
     o
+}
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn outfit(s: &Settings, c: &Character) -> Outfit {
+    outfit_with(s, c, Wardrobe::builtin())
 }
 /// 搭配的名称，最多八个字，空位为 `\0`。
 pub type Label = [char; 8];
@@ -79,17 +87,21 @@ fn label(s: &str) -> Label {
     v.iter_mut().zip(s.trim().chars()).for_each(|(to, c)| *to = c);
     v
 }
-/// 保存的搭配：在搭配的内容之外多一个 `name`。
-fn preset(v: &serde_json::Value) -> Option<(String, Outfit)> {
+/// 保存的搭配：在搭配的内容之外多一个 `name`，按当前衣橱清理失效依赖。
+fn preset_with(v: &serde_json::Value, w: &Wardrobe) -> Option<(String, Outfit)> {
     let mut v = v.as_object()?.clone();
     let name = v.remove("name").and_then(|n| n.as_str().map(str::to_owned)).unwrap_or_else(|| "搭配".into());
     let mut o = Outfit::parse("preset", serde_json::Value::Object(v).to_string().as_bytes()).ok()?;
-    o.sanitize(Wardrobe::builtin());
+    o.sanitize(w);
     Some((name, o))
+}
+#[cfg(test)]
+fn preset(v: &serde_json::Value) -> Option<(String, Outfit)> {
+    preset_with(v, Wardrobe::builtin())
 }
 /// 还没用过的默认名称。
 fn unused(s: &Settings) -> String {
-    let taken: Vec<_> = s.presets.iter().filter_map(preset).map(|v| v.0).collect();
+    let taken: Vec<_> = s.presets.iter().filter_map(|v| preset_with(v, Wardrobe::builtin())).map(|v| v.0).collect();
     (1..).map(|n| format!("搭配 {n}")).find(|n| !taken.contains(n)).unwrap()
 }
 
@@ -204,12 +216,15 @@ impl Action {
 
 /// 一次修改：操作、滑块位置和随机种子。
 pub type Edit = (Action, f64, u64);
-pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u64) {
+pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value: f64, seed: u64) {
     let c = &all[selected(s, all)];
-    let w = Wardrobe::builtin();
 
     match a {
-        Pick(i) => s.selected = all[i].id.clone(),
+        Pick(i) => {
+            if let Some(ch) = all.get(i) {
+                s.selected = ch.id.clone();
+            }
+        }
         CategoryFilter(cat) => s.character_category = cat.map_or("all", cat_core::Category::key).into(),
         ToggleIdleMove(m) => s.toggle_idle_move(m.id()),
         SelectIdleMove(_) | TryIdleMove(_) => (),
@@ -272,7 +287,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         }
         ConfirmSave(label) => {
             let name: String = label.iter().take_while(|c| **c != '\0').collect();
-            let mut v = outfit(s, c).to_json();
+            let mut v = outfit_with(s, c, w).to_json();
             v["name"] = if name.is_empty() { unused(s) } else { name }.into();
             s.presets.push(v)
         }
@@ -280,7 +295,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
             s.presets.remove(i);
         }
         Load(i) if i < s.presets.len() => {
-            if let Some((_, o)) = preset(&s.presets[i]) {
+            if let Some((_, o)) = preset_with(&s.presets[i], w) {
                 s.outfits.insert(c.id.clone(), o.to_json());
             }
         }
@@ -290,9 +305,17 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
             }
         }
         Wear(..) | Color(..) | Random | Clear => {
-            let mut o = outfit(s, c);
+            let mut o = outfit_with(s, c, w);
             match a {
-                Wear(slot, i) => o.wear_slot(slot, i.map(|j| Worn::new(&w.items()[j].id)), w),
+                Wear(slot, i) => {
+                    let worn = i
+                        .and_then(|j| w.items().get(j))
+                        .filter(|g| g.slot == slot)
+                        .map(|g| Worn::new(&g.id));
+                    if i.is_none() || worn.is_some() {
+                        o.wear_slot(slot, worn, w);
+                    }
+                }
                 Color(slot, k, rgb) => {
                     if let Some(mut item) = o.get(slot).cloned() {
                         if let Some(g) = w.get(&item.item) {
@@ -331,8 +354,9 @@ impl MovePlay {
 
 pub struct Studio {
     pub settings: Settings,
-    status: crate::update::Status,
+    update: crate::update::UpdateInfo,
     all: Vec<Character>,
+    wardrobe: Wardrobe,
     page: usize,
     scroll: i32,
     /// 换装页正在看的标签，`0..Slot::ALL.len()` 为部位，`Slot::ALL.len()` 为套装。
@@ -376,8 +400,9 @@ impl Studio {
     pub fn new(settings: Settings, scale: f32, gpu: cat_render::Offscreen) -> Result<Self, String> {
         Ok(Self {
             settings,
-            status: crate::update::Status::Off,
+            update: crate::update::UpdateInfo::off(),
             all: cat_core::builtins(),
+            wardrobe: Wardrobe::builtin().clone(),
             page: PAGE_CHARACTERS,
             scroll: 0,
             slot: 0,
@@ -419,7 +444,33 @@ impl Studio {
         self.dirty |= self.canvas.resize(scale);
     }
     pub fn update_status(&mut self, status: crate::update::Status) {
-        self.status = status;
+        self.update.software = status;
+        self.dirty = true;
+    }
+    pub fn update_info(&mut self, info: crate::update::UpdateInfo) {
+        self.update = info;
+        self.dirty = true;
+    }
+    /// 运行中收到新的内容包目录：立即刷新角色页、换装页和缓存缩略图。
+    pub fn set_catalog(&mut self, catalog: &cat_update::content::Catalog) {
+        self.all = catalog.characters.clone();
+        self.wardrobe = catalog.wardrobe.clone();
+        self.canvas.clear_catalog_cache();
+        if let Some(Palette(slot, k)) = self.popup {
+            let o = outfit_with(&self.settings, &self.all[selected(&self.settings, &self.all)], &self.wardrobe);
+            if wardrobe::worn(&self.wardrobe, &o, slot).and_then(|w| w.1.get(k).copied()).is_none() {
+                self.popup = None;
+                self.color_edit = None;
+            }
+        }
+        if let Some(CoatPalette(k)) = self.popup {
+            let slots = self.all[selected(&self.settings, &self.all)].color_slots();
+            if k >= slots.len() {
+                self.popup = None;
+                self.color_edit = None;
+            }
+        }
+        self.coat_slot = 0;
         self.dirty = true;
     }
     pub fn sync(&mut self, s: Settings) {
@@ -506,7 +557,7 @@ impl Studio {
     }
     fn open_numeric(&mut self, field: Field) {
         let c = &self.all[selected(&self.settings, &self.all)];
-        if !pages::field_enabled(field, c, &self.settings, &self.status) {
+        if !pages::field_enabled(field, c, &self.settings, &self.update) {
             return;
         }
         let Some(spec) = input::numeric_spec(field) else { return };
@@ -642,8 +693,8 @@ impl Studio {
                 Palette(slot, k) => {
                     // 点在取色框自己的空白处时保持原样
                     if open != Some(a) {
-                        let o = outfit(&self.settings, &self.all[selected(&self.settings, &self.all)]);
-                        let now = wardrobe::worn(&o, slot).and_then(|w| w.1.get(k).copied());
+                        let o = outfit_with(&self.settings, &self.all[selected(&self.settings, &self.all)], &self.wardrobe);
+                        let now = wardrobe::worn(&self.wardrobe, &o, slot).and_then(|w| w.1.get(k).copied());
                         let color = now?;
                         self.hsv = wardrobe::to_hsv(color);
                         self.color_edit = Some(input::ColorEdit::new(color));
@@ -835,7 +886,7 @@ impl Studio {
                     let current = edit.field;
                     let committed = self.commit_numeric();
                     let c = &self.all[selected(&self.settings, &self.all)];
-                    let fields = pages::numeric_fields(c, &self.settings, &self.status);
+                    let fields = pages::numeric_fields(c, &self.settings, &self.update);
                     if let Some(pos) = fields.iter().position(|&f| f == current) {
                         let len = fields.len();
                         let next = if shift { (pos + len - 1) % len } else { (pos + 1) % len };
@@ -1076,7 +1127,7 @@ impl Studio {
     }
     fn apply(&mut self, a: Action, v: f64) -> Option<Edit> {
         self.seed = self.seed.wrapping_add(1);
-        edit(&mut self.settings, &self.all, a, v, self.seed);
+        edit(&mut self.settings, &self.all, &self.wardrobe, a, v, self.seed);
         if matches!(a, ConfirmSave(_)) {
             self.scroll = i32::MAX / 2 // 滚到底，让新的搭配露出来
         }
@@ -1119,7 +1170,7 @@ impl Studio {
             }
         }
         let i = selected(&self.settings, &self.all);
-        let o = outfit(&self.settings, &self.all[i]);
+        let o = outfit_with(&self.settings, &self.all[i], &self.wardrobe);
         if self.dirty {
             self.paint(i, &o);
             self.dirty = false;
@@ -1139,7 +1190,7 @@ impl Studio {
         } else {
             None
         };
-        self.canvas.animate(&self.all[i], &o, &coat, outline, time, active_move, full)
+        self.canvas.animate(&self.all[i], &o, &self.wardrobe, &coat, outline, time, active_move, full)
     }
     /// 要更新的主区域图片和位置（像素）。界面没变时为左侧预览，整窗刷新时为整个窗口。
     pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
@@ -1154,10 +1205,11 @@ mod tests {
     #[test]
     fn persist_every_control() {
         let all = cat_core::builtins();
+        let w = Wardrobe::builtin();
         let dir = std::env::temp_dir().join(format!("studio-test-{}", std::process::id()));
         let mut store = Store::open(&dir).unwrap();
         let mut live = crate::scene::Scene::new(&all[1], 1, store.settings());
-        let mut apply = |a, v| store.update(|s| edit(s, &all, a, v, 7)).unwrap();
+        let mut apply = |a, v| store.update(|s| edit(s, &all, w, a, v, 7)).unwrap();
         for a in [
             Pick(1),
             CategoryFilter(Some(cat_core::Category::Dog)),
@@ -1241,8 +1293,8 @@ mod tests {
         assert_eq!(motion(&scene.cat), motion(&live.cat));
         // 等待时间到头后不再变化
         for _ in 0..12 {
-            store.update(|s| edit(s, &all, Step(SleepWait, 1), 0., 7)).unwrap();
-            store.update(|s| edit(s, &all, Step(FallWait, -1), 0., 7)).unwrap();
+            store.update(|s| edit(s, &all, w, Step(SleepWait, 1), 0., 7)).unwrap();
+            store.update(|s| edit(s, &all, w, Step(FallWait, -1), 0., 7)).unwrap();
         }
         let s = store.settings().clone();
         assert_eq!((s.sleep_wait, s.fall_wait), (5., 0.));
@@ -1260,14 +1312,15 @@ mod tests {
     #[test]
     fn preset_names() {
         let all = cat_core::builtins();
+        let w = Wardrobe::builtin();
         let mut s = Settings::default();
         for name in ["", "雨天散步", "", "这个名字实在是太长了"] {
-            edit(&mut s, &all, ConfirmSave(label(name)), 0., 0)
+            edit(&mut s, &all, w, ConfirmSave(label(name)), 0., 0)
         }
         let names = |s: &Settings| s.presets.iter().map(|v| preset(v).unwrap().0).collect::<Vec<_>>();
         assert_eq!(names(&s), ["搭配 1", "雨天散步", "搭配 2", "这个名字实在是太"]);
-        edit(&mut s, &all, ConfirmDelete(0), 0., 0);
-        edit(&mut s, &all, ConfirmSave(label("")), 0., 0);
+        edit(&mut s, &all, w, ConfirmDelete(0), 0., 0);
+        edit(&mut s, &all, w, ConfirmSave(label("")), 0., 0);
         assert_eq!(names(&s), ["雨天散步", "搭配 2", "这个名字实在是太", "搭配 1"]);
     }
     /// 没有中文字体的电脑（例如 CI）画不了界面，跳过。
@@ -1301,7 +1354,7 @@ mod tests {
         Some(Wardrobe::builtin().items().iter().position(|g| g.id == id).unwrap())
     }
     fn current(ui: &Studio) -> Outfit {
-        outfit(&ui.settings, &ui.all[selected(&ui.settings, &ui.all)])
+        outfit_with(&ui.settings, &ui.all[selected(&ui.settings, &ui.all)], &ui.wardrobe)
     }
     fn sample_picture_character() -> Character {
         let mut png = Vec::new();
@@ -1355,7 +1408,7 @@ mod tests {
         assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, Color(..) | Palette(..))), "没穿时不显示颜色");
         press(&mut ui, Wear(Slot::Head, garment("cap")));
         press(&mut ui, Color(Slot::Head, 1, 0xd8392f));
-        assert_eq!(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1, [0x3e8ede, 0xd8392f]);
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Head).unwrap().1, [0x3e8ede, 0xd8392f]);
         // 取色框：拖到右上角是最鲜艳的颜色，点空白处不关闭
         press(&mut ui, Palette(Slot::Head, 0));
         press(&mut ui, Palette(Slot::Head, 0));
@@ -1364,7 +1417,7 @@ mod tests {
         ui.release();
         ui.frame(0.6);
         assert_eq!(ui.popup, Some(Palette(Slot::Head, 0)));
-        let [r, g, b] = wardrobe::rgb(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1[0]);
+        let [r, g, b] = wardrobe::rgb(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Head).unwrap().1[0]);
         assert!(r.max(g).max(b) == 1. && r.min(g).min(b) == 0.);
         press(&mut ui, Cancel);
         assert_eq!(ui.popup, None);
@@ -1405,7 +1458,7 @@ mod tests {
         assert_eq!(current(&ui).get(Slot::Feet).unwrap().item, "maid-shoes");
         press(&mut ui, Tab(4));
         press(&mut ui, Color(Slot::Body, 0, 0xee5e90));
-        assert_eq!(wardrobe::worn(&current(&ui), Slot::Body).unwrap().1[0], 0xee5e90);
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Body).unwrap().1[0], 0xee5e90);
         // 围裙只能套在衣服外面：裸身点围裙自动配女仆连衣裙、换衣服保留围裙、脱衣服连带脱围裙、围裙独立改色
         press(&mut ui, Clear);
         press(&mut ui, Tab(5));
@@ -1413,7 +1466,7 @@ mod tests {
         assert_eq!(current(&ui).get(Slot::Body).unwrap().item, "maid-dress");
         assert_eq!(current(&ui).get(Slot::Back).unwrap().item, "maid-apron");
         press(&mut ui, Color(Slot::Back, 0, 0x8a5cc2));
-        assert_eq!(wardrobe::worn(&current(&ui), Slot::Back).unwrap().1[0], 0x8a5cc2);
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Back).unwrap().1[0], 0x8a5cc2);
         press(&mut ui, Tab(4));
         press(&mut ui, Wear(Slot::Body, garment("sweater")));
         assert_eq!(current(&ui).get(Slot::Body).unwrap().item, "sweater");
@@ -1786,19 +1839,96 @@ mod tests {
             assert_eq!(ui.canvas.hits.iter().any(|(_, a)| *a == Slide(TrackTime)), mode != cat_settings::Track::Off);
         }
         ui.wheel(100);
-        for (status, enabled) in [
-            (Status::Off, false),
-            (Status::Checking, false),
-            (Status::UpToDate, true),
-            (Status::NoRelease, true),
-            (Status::Failed("无法连接更新服务器".into()), true),
-            (Status::Ready("0.2.0".parse().unwrap()), true),
+        use crate::update::{ContentStatus, UpdateInfo};
+        let v_builtin = cat_update::content::BUILTIN;
+        for (info, action, enabled) in [
+            (UpdateInfo::off(), CheckUpdate, false),
+            (
+                UpdateInfo { software: Status::Checking, content: ContentStatus::Idle, content_version: v_builtin },
+                CheckUpdate,
+                false,
+            ),
+            (
+                UpdateInfo { software: Status::UpToDate, content: ContentStatus::Checking, content_version: v_builtin },
+                CheckUpdate,
+                false,
+            ),
+            (
+                UpdateInfo { software: Status::UpToDate, content: ContentStatus::NoRelease, content_version: v_builtin },
+                CheckUpdate,
+                true,
+            ),
+            (
+                UpdateInfo { software: Status::NoRelease, content: ContentStatus::NoRelease, content_version: v_builtin },
+                CheckUpdate,
+                true,
+            ),
+            (
+                UpdateInfo {
+                    software: Status::Failed("无法连接更新服务器".into()),
+                    content: ContentStatus::NotWritable,
+                    content_version: v_builtin,
+                },
+                CheckUpdate,
+                true,
+            ),
+            (
+                UpdateInfo {
+                    software: Status::Ready("0.2.0".parse().unwrap()),
+                    content: ContentStatus::RequiresSoftware("0.2.0".parse().unwrap()),
+                    content_version: v_builtin,
+                },
+                InstallUpdate,
+                true,
+            ),
         ] {
-            let action = if matches!(status, Status::Ready(_)) { InstallUpdate } else { CheckUpdate };
-            ui.update_status(status);
+            ui.update_info(info);
             ui.frame(0.6);
             assert_eq!(ui.canvas.hits.iter().any(|(_, a)| *a == action), enabled);
         }
+        // 运行中收到新内容包，不重启即可按新分类筛选、选中新角色并穿上新服装；移除后仍不崩溃。
+        let mut new_cat = ui.all[0].clone();
+        new_cat.id = "pack-cat".into();
+        new_cat.name = "云朵猫".into();
+        new_cat.category = cat_core::Category::Duck;
+        let mut new_hat = Wardrobe::builtin().in_slot(Slot::Head).next().unwrap().clone();
+        new_hat.id = "pack-hat".into();
+        new_hat.name = "星光帽".into();
+        let mut extra_chars = cat_core::builtins();
+        extra_chars.push(new_cat);
+        let mut extra_wardrobe = Wardrobe::builtin().clone();
+        extra_wardrobe.overlay(new_hat, true);
+        let extra_idx = extra_chars.len() - 1;
+        let extra_hat_idx = extra_wardrobe.items().iter().position(|g| g.id == "pack-hat").unwrap();
+        let catalog = cat_update::content::Catalog {
+            version: cat_update::Version(1, 0, 0),
+            characters: extra_chars,
+            wardrobe: extra_wardrobe,
+        };
+        ui.set_catalog(&catalog);
+        press(&mut ui, Page(PAGE_CHARACTERS));
+        // 新角色携带的分类应立刻出现在筛选栏里，筛选后可直接选中。
+        assert!(pages::visible_categories(&ui.all).contains(&Some(cat_core::Category::Duck)));
+        press(&mut ui, CategoryFilter(Some(cat_core::Category::Duck)));
+        press(&mut ui, Pick(extra_idx));
+        assert_eq!(ui.settings.selected, "pack-cat");
+        press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, Wear(Slot::Head, Some(extra_hat_idx)));
+        assert_eq!(current(&ui).get(Slot::Head).unwrap().item, "pack-hat");
+        // 内容包去掉扩展项后刷新页面不崩溃，且保留原存档选择；空分类自动回退到全部。
+        let builtin_catalog = cat_update::content::Catalog {
+            version: v_builtin,
+            characters: cat_core::builtins(),
+            wardrobe: Wardrobe::builtin().clone(),
+        };
+        ui.set_catalog(&builtin_catalog);
+        press(&mut ui, Page(PAGE_CHARACTERS));
+        assert_eq!(pages::active_category(&ui.settings, &ui.all), None);
+        assert_eq!(ui.settings.selected, "pack-cat");
+        press(&mut ui, CategoryFilter(None));
+        press(&mut ui, Page(PAGE_SETTINGS));
+        ui.wheel(100);
+        ui.frame(0.6);
         let auto = ui.settings.auto_update;
         press(&mut ui, Toggle(AutoUpdate));
         assert_ne!(auto, ui.settings.auto_update);
@@ -2035,13 +2165,13 @@ mod tests {
         for ch in "f0a".chars() {
             ui.typed(ch);
         }
-        assert_eq!(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1[0], 0xff00aa);
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Head).unwrap().1[0], 0xff00aa);
         assert!(!ui.color_edit.as_ref().unwrap().invalid);
         assert_ne!(before_preview, ui.frame(0.6).2.data(), "有效颜色应立即更新预览");
         // 粘贴带空白和大小写的 6 位颜色
         ui.key(Key::SelectAll);
         assert!(ui.paste("  #1a2B3c \n").is_some());
-        assert_eq!(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1[0], 0x1a2b3c);
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Head).unwrap().1[0], 0x1a2b3c);
         // 复制按钮与 Ctrl+C
         press(&mut ui, CopyColor);
         assert_eq!(ui.take_copy().as_deref(), Some("#1A2B3C"));
@@ -2050,20 +2180,20 @@ mod tests {
         ui.key(Key::SelectAll);
         assert_eq!(ui.paste("#ZZZZZZ"), None);
         assert!(ui.color_edit.as_ref().unwrap().invalid);
-        assert_eq!(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1[0], 0x1a2b3c);
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Head).unwrap().1[0], 0x1a2b3c);
         assert_eq!(wardrobe::from_hsv(ui.hsv), 0x1a2b3c);
         // 清空也不变成黑色
         ui.key(Key::SelectAll);
         assert_eq!(ui.key(Key::Backspace), None);
         assert!(ui.color_edit.as_ref().unwrap().invalid);
-        assert_eq!(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1[0], 0x1a2b3c);
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Head).unwrap().1[0], 0x1a2b3c);
         // 无效时按回车不关闭弹窗，按 Esc 关闭并保留原色
         ui.key(Key::Enter);
         assert_eq!(ui.popup, Some(Palette(Slot::Head, 0)));
         ui.key(Key::Escape);
         ui.frame(0.6);
         assert_eq!(ui.popup, None);
-        assert_eq!(wardrobe::worn(&current(&ui), Slot::Head).unwrap().1[0], 0x1a2b3c);
+        assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Head).unwrap().1[0], 0x1a2b3c);
 
         // 描边颜色：共用同一套颜色输入逻辑
         press(&mut ui, Page(PAGE_SETTINGS));
@@ -2248,14 +2378,36 @@ mod tests {
             ui.frame(0.6);
             press(&mut ui, TrackPick(cat_settings::Track::Snow));
             shot(&mut ui, "16-tracks");
-            ui.update_status(crate::update::Status::UpToDate);
+            ui.update_info(crate::update::UpdateInfo {
+                software: crate::update::Status::UpToDate,
+                content: crate::update::ContentStatus::Updated(cat_update::Version(1, 0, 0)),
+                content_version: cat_update::Version(1, 0, 0),
+            });
             ui.wheel(100);
             shot(&mut ui, "14-update");
-            ui.update_status(crate::update::Status::NoRelease);
+            ui.update_info(crate::update::UpdateInfo {
+                software: crate::update::Status::NoRelease,
+                content: crate::update::ContentStatus::NoRelease,
+                content_version: cat_update::content::BUILTIN,
+            });
             shot(&mut ui, "20-update-norelease");
-            ui.update_status(crate::update::Status::Failed("无法连接更新服务器".into()));
+            ui.update_info(crate::update::UpdateInfo {
+                software: crate::update::Status::Failed("无法连接更新服务器".into()),
+                content: crate::update::ContentStatus::NotWritable,
+                content_version: cat_update::content::BUILTIN,
+            });
             shot(&mut ui, "21-update-failed");
-            ui.update_status(crate::update::Status::UpToDate);
+            ui.update_info(crate::update::UpdateInfo {
+                software: crate::update::Status::Ready(cat_update::Version(0, 2, 0)),
+                content: crate::update::ContentStatus::RequiresSoftware(cat_update::Version(0, 2, 0)),
+                content_version: cat_update::content::BUILTIN,
+            });
+            shot(&mut ui, "22-update-requires-software");
+            ui.update_info(crate::update::UpdateInfo {
+                software: crate::update::Status::UpToDate,
+                content: crate::update::ContentStatus::UpToDate,
+                content_version: cat_update::content::BUILTIN,
+            });
             ui.wheel(-100);
             ui.frame(0.6);
             press(&mut ui, Toggle(Hide));
@@ -2344,5 +2496,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn content_pack_wardrobe_supports_head_filter_requires_and_removal() {
+        use cat_update::content::Catalog;
+        let gpu = cat_render::Offscreen::new().expect("无可用显卡或软件渲染");
+        let mut ui = Studio::new(Settings::default(), 1., gpu).unwrap();
+        let builtins = cat_core::builtins();
+        let mut pack_hat = Wardrobe::builtin().get("santa-hat").unwrap().clone();
+        pack_hat.id = "pack-hat".into();
+        let mut pack_dress = Wardrobe::builtin().get("maid-dress").unwrap().clone();
+        pack_dress.id = "pack-dress".into();
+        let mut pack_apron = Wardrobe::builtin().get("maid-apron").unwrap().clone();
+        pack_apron.id = "pack-apron".into();
+        pack_apron.requires = Some(cat_core::Requires { slot: Slot::Body, default: Some("pack-dress".into()) });
+        let mut w_v1 = Wardrobe::builtin().clone();
+        w_v1.overlay(pack_hat, true);
+        w_v1.overlay(pack_dress, true);
+        w_v1.overlay(pack_apron, true);
+        let v1 = Catalog { version: cat_update::Version(1, 0, 0), characters: builtins.clone(), wardrobe: w_v1 };
+        ui.set_catalog(&v1);
+        ui.frame(0.6);
+
+        // 切到换装页，用桌面端到端测试同样的坐标点「帽饰」分组 (514, 272) 再点 pack-hat (761, 514)
+        press(&mut ui, Page(PAGE_WARDROBE));
+        ui.input(514, 272, true);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(ui.head_group, 1);
+        ui.input(761, 514, true);
+        ui.release();
+        ui.frame(0.6);
+        assert_eq!(current(&ui).get(Slot::Head).map(|w| w.item.as_str()), Some("pack-hat"));
+
+        // 裸身点内容包里的 pack-apron，自动穿齐 pack-dress
+        press(&mut ui, Clear);
+        let apron_idx = ui.wardrobe.items().iter().position(|g| g.id == "pack-apron").unwrap();
+        press(&mut ui, Tab(5));
+        press(&mut ui, Wear(Slot::Back, Some(apron_idx)));
+        assert_eq!(current(&ui).get(Slot::Body).map(|w| w.item.as_str()), Some("pack-dress"));
+        assert_eq!(current(&ui).get(Slot::Back).map(|w| w.item.as_str()), Some("pack-apron"));
+
+        // 情况 A：内容包移除被依赖的 pack-dress，保留 pack-apron（改为默认依赖内置连衣裙）-> 悬空 pack-apron 被清理，渲染不崩溃
+        let mut pack_apron_v2 = Wardrobe::builtin().get("maid-apron").unwrap().clone();
+        pack_apron_v2.id = "pack-apron".into();
+        let mut w_v2 = Wardrobe::builtin().clone();
+        w_v2.overlay(pack_apron_v2, true);
+        let v2 = Catalog { version: cat_update::Version(2, 0, 0), characters: builtins.clone(), wardrobe: w_v2 };
+        ui.set_catalog(&v2);
+        ui.frame(0.6);
+        assert!(current(&ui).get(Slot::Back).is_none(), "被依赖的 pack-dress 移除后，悬空的 pack-apron 应被清理");
+
+        // 情况 B：内容包同时移除 pack-dress 和 pack-apron -> 存档不崩溃，界面视为未穿戴
+        let v3 = Catalog {
+            version: cat_update::Version(3, 0, 0),
+            characters: builtins,
+            wardrobe: Wardrobe::builtin().clone(),
+        };
+        ui.set_catalog(&v3);
+        ui.frame(0.6);
+        assert!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Back).is_none());
     }
 }

@@ -13,7 +13,7 @@ pub struct Gpu {
     pub device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
-    skin: Option<(String, Skin)>,
+    skin: Option<(u64, Skin)>,
     /// 和角色一起显示的小图，以及画它们的画布。
     layers: Layers,
     keyboard: Canvas,
@@ -96,9 +96,10 @@ impl Gpu {
 
     /// `target` 的大小要与 `frame` 相同，角色不能超出 `frame` 放得下的大小。
     fn draw(&mut self, target: &wgpu::Texture, frame: &Frame, scene: &Scene, scale: f64) -> Result<(), Box<dyn Error>> {
-        let c = scene.character;
-        if self.skin.as_ref().is_none_or(|(id, _)| id != &c.id) {
-            self.skin = Some((c.id.clone(), self.renderer.load(c)?));
+        let c = &scene.character;
+        if self.skin.as_ref().is_none_or(|(id, _)| *id != scene.skin_id) {
+            let loaded = self.renderer.load(c)?;
+            self.skin = Some((scene.skin_id, loaded));
         }
         let drawing = scene.draw();
         let (left, below) = frame.margin(scale);
