@@ -526,11 +526,20 @@ impl Canvas {
         };
         let adjusted = {
             let mut ch = c.clone();
-            if let Look::Quadruped(s) = &mut ch.look {
-                s.outline_width *= outline.0.clamp(0.0, 2.0);
-                if let Some(rgb) = outline.1 {
-                    s.outline = rgb;
+            match &mut ch.look {
+                Look::Quadruped(s) => {
+                    s.outline_width *= outline.0.clamp(0.0, 2.0);
+                    if let Some(rgb) = outline.1 {
+                        s.outline = rgb;
+                    }
                 }
+                Look::Biped(s) => {
+                    s.outline_width *= outline.0.clamp(0.0, 2.0);
+                    if let Some(rgb) = outline.1 {
+                        s.outline = rgb;
+                    }
+                }
+                Look::Picture(_) => {}
             }
             ch
         };

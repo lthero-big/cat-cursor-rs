@@ -190,6 +190,7 @@ fn categories_parse_default_and_round_trip() {
     for id in ["fox", "bunny", "bear", "hamster"] {
         assert_eq!(cats[id], Category::Other, "{id}");
     }
+    assert_eq!(cats["duck"], Category::Duck, "duck");
 
     // 省略 category 的旧四足文件归为 Other，图片角色归为 Custom
     let mut legacy: Value = serde_json::from_str(FOX).unwrap();

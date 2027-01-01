@@ -1340,7 +1340,7 @@ mod tests {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
         use cat_core::Category;
-        // 没有角色的分类（鸭、自定义）不显示
+        // 没有角色的分类（自定义）不显示；内置柯尔鸭属于“鸭”分类，自动出现
         let shown_cats = |ui: &Studio| -> Vec<Option<Category>> {
             ui.canvas
                 .hits
@@ -1351,7 +1351,25 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(shown_cats(&ui), vec![None, Some(Category::Cat), Some(Category::Dog), Some(Category::Other)]);
+        assert_eq!(
+            shown_cats(&ui),
+            vec![None, Some(Category::Cat), Some(Category::Dog), Some(Category::Other), Some(Category::Duck)]
+        );
+
+        // 切到“鸭”分类：只显示柯尔鸭，不改变当前选中的橘猫
+        press(&mut ui, CategoryFilter(Some(Category::Duck)));
+        assert_eq!(ui.settings.character_category, "duck");
+        assert_eq!(ui.settings.selected, "marmalade");
+        let duck_ids: Vec<&str> = ui
+            .canvas
+            .hits
+            .iter()
+            .filter_map(|(_, a)| match a {
+                Pick(idx) => Some(ui.all[*idx].id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(duck_ids, vec!["duck"]);
 
         // 切到“狗”分类：只显示狗，不改变当前选中的橘猫，并记住该分类
         press(&mut ui, CategoryFilter(Some(Category::Dog)));
@@ -1375,17 +1393,12 @@ mod tests {
         assert_eq!(pages::active_category(&reopened.settings, &reopened.all), Some(Category::Dog));
 
         let mut missing_cat = ui.settings.clone();
-        missing_cat.character_category = "duck".into();
+        missing_cat.character_category = "custom".into();
         let mut fallback = Studio::new(missing_cat, 1.0, cat_render::Offscreen::new().unwrap()).unwrap();
         fallback.frame(0.6);
         assert_eq!(pages::active_category(&fallback.settings, &fallback.all), None);
 
-        // 加入自定义图片角色与鸭角色后，对应分类自动出现
-        let mut duck = ui.all[0].clone();
-        duck.id = "call-duck".into();
-        duck.name = "柯尔鸭".into();
-        duck.category = Category::Duck;
-        ui.all.push(duck);
+        // 加入自定义图片角色后，“自定义”分类自动出现
         ui.all.push(sample_picture_character());
         ui.dirty = true;
         ui.frame(0.6);
@@ -2025,11 +2038,9 @@ mod tests {
         let [cl, cu, cw, ch] = paint::MOVE_CROP;
         let (x_min, x_max) = (cl as u32, (cl + cw) as u32);
         let (y_min, y_max) = (cu as u32, (cu + ch) as u32);
-        for ch_def in ui
-            .all
-            .iter()
-            .filter(|c| matches!(c.id.as_str(), "marmalade" | "bunny" | "bear" | "golden" | "samoyed" | "husky" | "corgi"))
-        {
+        for ch_def in ui.all.iter().filter(|c| {
+            matches!(c.id.as_str(), "marmalade" | "bunny" | "bear" | "golden" | "samoyed" | "husky" | "corgi" | "duck")
+        }) {
             for o in [Outfit::default(), dressed.clone()] {
                 for spec in cat_core::IdleMove::SPECS {
                     for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
@@ -2050,5 +2061,30 @@ mod tests {
                 }
             }
         }
+        // 两足角色（柯尔鸭）在动作卡片中修改描边粗细与颜色也应生效
+        let mut ui_duck = studio(100, "duck").unwrap();
+        press(&mut ui_duck, Page(PAGE_ACTIONS));
+        let base_thumb = ui_duck
+            .canvas
+            .move_thumbs
+            .iter()
+            .find(|(k, _)| k.0 == "duck" && k.4 == cat_core::IdleMove::Sway)
+            .expect("动作页应生成柯尔鸭动作缩略图")
+            .1
+            .data()
+            .to_vec();
+        ui_duck.settings.outline_width = 1.8;
+        ui_duck.settings.outline_color = Some("00E5FF".into());
+        ui_duck.dirty = true;
+        ui_duck.frame(0.6);
+        let colored_thumb = ui_duck
+            .canvas
+            .move_thumbs
+            .iter()
+            .find(|(k, _)| k.0 == "duck" && k.3 == Some(0x00E5FF) && k.4 == cat_core::IdleMove::Sway)
+            .expect("修改描边后应重新生成柯尔鸭动作缩略图")
+            .1
+            .data();
+        assert_ne!(base_thumb.as_slice(), colored_thumb, "动作页中柯尔鸭的描边粗细与颜色应生效");
     }
 }

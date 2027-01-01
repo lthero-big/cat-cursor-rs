@@ -120,7 +120,7 @@ impl Character {
             });
             let default_category = match &look {
                 Look::Picture(_) => Category::Custom,
-                Look::Quadruped(_) => Category::Other,
+                Look::Quadruped(_) | Look::Biped(_) => Category::Other,
             };
             let category = o.maybe_choice("category", &CATEGORIES).unwrap_or(default_category);
             Character {

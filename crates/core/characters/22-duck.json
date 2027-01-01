@@ -3,6 +3,7 @@
   "kind": "biped",
   "id": "duck",
   "name": "Call Duck",
+  "category": "duck",
   "word": "QUACK!",
   "footprint": "web",
   "accent": "FAA426",
