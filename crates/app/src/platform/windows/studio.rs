@@ -296,7 +296,7 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
         let start = Instant::now();
         let mut next = start;
         let mut dirty = true;
-        let mut pixels = Vec::new();
+        let mut pixels: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
         let mut wheel = 0;
         let mut tracking_leave = false;
         loop {
@@ -486,67 +486,69 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                 let _ = ImmSetCompositionWindow(ime, &form);
                 let _ = ImmReleaseContext(hwnd, ime);
             }
-            let ok = {
+            let mut batch = [(0i32, 0i32, 0i32, 0i32); 2];
+            let mut count = 0usize;
+            {
                 let patches = ui.window_patches(start.elapsed().as_secs_f32());
-                if ui.gpu().fault().is_some() {
-                    None
-                } else {
-                    let dc = GetDC(Some(hwnd));
-                    let mut ok = !dc.is_invalid();
-                    if ok {
-                        for (x, y, frame) in patches.iter() {
-                            let (w, h) = (frame.width() as i32, frame.height() as i32);
-                            pixels.clear();
-                            pixels.extend_from_slice(frame.data());
-                            for px in pixels.chunks_exact_mut(4) {
-                                px.swap(0, 2)
-                            }
-                            let info = BITMAPINFO {
-                                bmiHeader: BITMAPINFOHEADER {
-                                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                                    biWidth: w,
-                                    biHeight: -h,
-                                    biPlanes: 1,
-                                    biBitCount: 32,
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            };
-                            let lines = StretchDIBits(
-                                dc,
-                                x,
-                                y,
-                                w,
-                                h,
-                                0,
-                                0,
-                                w,
-                                h,
-                                Some(pixels.as_ptr().cast()),
-                                &info,
-                                DIB_RGB_COLORS,
-                                SRCCOPY,
-                            );
-                            if lines == 0 || lines == -1 {
-                                ok = false;
-                                break;
-                            }
-                        }
-                        ReleaseDC(Some(hwnd), dc);
-                    }
-                    Some(ok)
+                for (x, y, frame) in patches.iter() {
+                    batch[count] = (x, y, frame.width() as i32, frame.height() as i32);
+                    pixels[count].clear();
+                    pixels[count].extend_from_slice(frame.data());
+                    count += 1;
                 }
-            };
-            let Some(ok) = ok else {
+            }
+            if let Some(e) = ui.gpu().fault() {
                 // 换过一次还出错，就没有别的办法了
-                let e = ui.gpu().fault().unwrap_or_else(|| "显卡设备失效".into());
                 if std::mem::replace(&mut replaced, true) {
                     return Err(e.into());
                 }
                 ui.replace_gpu(open_software(&e)?);
                 dirty = true;
                 continue;
-            };
+            }
+            for buf in &mut pixels[..count] {
+                for px in buf.chunks_exact_mut(4) {
+                    px.swap(0, 2)
+                }
+            }
+            let dc = GetDC(Some(hwnd));
+            let mut ok = !dc.is_invalid();
+            if ok {
+                for i in 0..count {
+                    let (x, y, w, h) = batch[i];
+                    let info = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER {
+                            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                            biWidth: w,
+                            biHeight: -h,
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    let lines = StretchDIBits(
+                        dc,
+                        x,
+                        y,
+                        w,
+                        h,
+                        0,
+                        0,
+                        w,
+                        h,
+                        Some(pixels[i].as_ptr().cast()),
+                        &info,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                    if lines == 0 || lines == -1 {
+                        ok = false;
+                        break;
+                    }
+                }
+                ReleaseDC(Some(hwnd), dc);
+            }
             if !ok {
                 // 窗口完全被裁掉也可能返回 0，避免连续整帧重试。
                 next = Instant::now() + Duration::from_millis(250);
