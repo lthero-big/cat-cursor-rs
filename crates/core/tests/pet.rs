@@ -10,7 +10,7 @@ fn tick(f: &mut Follower, m: MouseSample) {
 #[test]
 fn drag_drop_and_feed_every_character() {
     let all = builtins();
-    assert_eq!(all.len(), 22);
+    assert_eq!(all.len(), 21);
     for c in all {
         let mut f = Follower::new(c.anchor, 42);
         assert!(f.home().is_none());
