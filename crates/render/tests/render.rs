@@ -898,6 +898,45 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
             orange.len()
         );
         assert!(orange[0].0 >= 120, "鸭嘴 {name} 面积过小: {}", orange[0].0);
+
+        // 正侧扁嘴一体化检查：从根到尖每一列橙色应为单一连续竖段，不存在上下两瓣分叉造成的 V 形凹口
+        if name == "side" {
+            let (bx0, _by0, bx1, _by1) = (orange[0].1, orange[0].2, orange[0].3, orange[0].4);
+            let mut heights: Vec<(u32, u32)> = Vec::new();
+            for x in bx0..=bx1 {
+                let mut runs = 0usize;
+                let mut in_run = false;
+                let mut count = 0u32;
+                for y in 0..neck_y {
+                    let p = img.get_pixel(x, y);
+                    let is_orange = p[3] > 200
+                        && p[0] > 185
+                        && p[1] > 95
+                        && p[2] < 115
+                        && (p[0] as i32 - p[2] as i32) > 95;
+                    if is_orange {
+                        if !in_run {
+                            runs += 1;
+                            in_run = true;
+                        }
+                        count += 1;
+                    } else {
+                        in_run = false;
+                    }
+                }
+                assert_eq!(runs, 1, "正侧扁嘴 x={x} 竖向分裂成 {runs} 段（上下分叉）");
+                heights.push((x, count));
+            }
+            for i in 2..heights.len().saturating_sub(2) {
+                let h_mid = heights[i].1;
+                let h_neighbor_min = heights[i - 2].1.min(heights[i + 2].1);
+                assert!(
+                    h_mid + 1 >= h_neighbor_min,
+                    "正侧扁嘴 x={} 出现上下分叉凹口（高度 {h_mid} < 两侧最小 {h_neighbor_min}）: {heights:?}",
+                    heights[i].0
+                );
+            }
+        }
     }
 
     // 3. 三种眼镜转身（0..=π/2）检查：
@@ -978,82 +1017,320 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
         }
     }
 
-    // 4. 毛衣与条纹衫袖子在两段翅膀上连续不断开，且毛衣正面领口下方无米色缺口
+    // 4. 毛衣与条纹衫短袖单调变色测试 + 毛衣正背面领口无米色缺口
+    //    覆盖 6 个朝向 × 5 个动作（待机、伸懒腰、走、跑、吃东西）：
+    //    - 整只翅膀只允许在翅根（Foreleg）画短袖与单一袖口，外段翅尖（Forelow）绝不着色；
+    //    - 沿翅根到翅尖采样，颜色只能按“衣服 -> 袖口 -> 羽毛”变化一次，离开衣服后不能再出现衣服色；
+    //    - 外段翅尖区域零绿色/深蓝飞块；毛衣正面领口下与背面领口零米色缺口。
     {
         let mut sweater = Outfit::default();
         sweater.set(Slot::Body, Some(Worn::new("sweater")));
         let mut striped = Outfit::default();
         striped.set(Slot::Body, Some(Worn::new("striped-shirt")));
 
-        for (act_name, act, t) in [("idle", Act::Idle, 0.5f32), ("stretch", Act::Stretch, 0.55)] {
-            for &heading in &[-PI / 2.0, -0.85, 0.0, 0.7, 1.2, PI / 2.0] {
-                let s = State::still(act, t, heading, 1.6);
-                let (img, rig_sw) = render_duck(&sweater, &s, 1.0);
-                // 毛衣着色分段：上段翅膀 Foreleg 全段 [0,1] 绿袖，外段翅尖 Forelow [0,0.4] 米色袖口，不重复画两截
-                assert_eq!(rig_sw.uniforms.paint[3].range[0..2], [0.0, 1.0], "毛衣上段翅膀应全段连续");
-                assert!(rig_sw.uniforms.paint[4].color[3] > 0.5, "毛衣外段袖口应独立染色");
-                assert_eq!(rig_sw.uniforms.paint[4].range[0..2], [0.0, 0.4], "毛衣外段袖口应为 [0,0.4]");
+        let is_green = |p: &image::Rgba<u8>| {
+            p[3] > 200 && p[1] as i32 > p[0] as i32 + 15 && p[1] as i32 > p[2] as i32 + 15
+        };
+        let is_navy = |p: &image::Rgba<u8>| {
+            p[3] > 200 && p[2] as i32 > p[0] as i32 + 25 && p[2] as i32 > p[1] as i32 + 12
+        };
+        let pixel_diff = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| {
+            (a[0] as i32 - b[0] as i32)
+                .abs()
+                .max((a[1] as i32 - b[1] as i32).abs())
+                .max((a[2] as i32 - b[2] as i32).abs())
+        };
 
-                // 正面/斜侧/正侧（待机与伸懒腰）：绿色毛衣主体与双袖必须单一连通（杜绝绿-白-绿三截断开或三角形白块）
-                let greens = components(&img, &|_x, _y, p| {
-                    p[3] > 200 && p[1] as i32 > p[0] as i32 + 18 && p[1] as i32 > p[2] as i32 + 18
-                });
-                let big_greens: Vec<_> = greens.iter().copied().filter(|c| c.0 >= 12).collect();
-                if heading <= 0.1 {
-                    assert_eq!(
-                        big_greens.len(),
-                        1,
-                        "毛衣 {act_name} h={heading:.2} 绿色袖子/衣身断开成 {} 块: {big_greens:?}",
-                        big_greens.len()
-                    );
-                }
-                // 伸懒腰正面：沿双翅上段骨骼（Foreleg）逐像素采样，全程必须连续为毛衣绿，无中间白段断开
-                if act == Act::Stretch && (heading + PI / 2.0).abs() < 0.05 {
-                    let (_, h) = img.dimensions();
-                    for prim in rig_sw.prims.iter().filter(|p| p.info[0] == 3.0) {
-                        for k in 1..10 {
-                            let u = k as f32 / 10.0;
-                            let sx = (prim.a[0] + (prim.b[0] - prim.a[0]) * u).round() as u32;
-                            let sy = (h as f32 - (prim.a[1] + (prim.b[1] - prim.a[1]) * u)).round() as u32;
-                            let p = img.get_pixel(sx, sy);
+        let poses: [(&str, Act, f32, f32); 5] = [
+            ("idle", Act::Idle, 0.5, 0.0),
+            ("stretch", Act::Stretch, 0.55, 0.0),
+            ("walk", Act::Walk, 0.4, 0.25),
+            ("run", Act::Run, 0.4, 0.25),
+            ("eat", Act::Eat, 0.45, 0.0),
+        ];
+        let headings = [-PI / 2.0, -0.85, 0.0, 0.7, 1.2, PI / 2.0];
+
+        for (act_name, act, t, phase) in poses {
+            for &heading in &headings {
+                let mut s = State::still(act, t, heading, 1.6);
+                s.phase = phase;
+                let (bare_img, _) = render_duck(&bare, &s, 2.0);
+                let (sw_img, rig_sw) = render_duck(&sweater, &s, 2.0);
+                let (st_img, rig_st) = render_duck(&striped, &s, 2.0);
+                let (w, h) = bare_img.dimensions();
+
+                // 短袖布局：仅 Foreleg（3）与单一袖口层（10）着色，Forelow（4）绝不着色
+                assert!(rig_sw.uniforms.paint[3].color[3] > 0.5 && rig_sw.uniforms.paint[3].range[1] < 0.6);
+                assert!(rig_sw.uniforms.paint[10].color[3] > 0.5 && rig_sw.uniforms.paint[10].range[1] < 0.75);
+                assert_eq!(rig_sw.uniforms.paint[4].color[3], 0.0, "毛衣翅尖 Forelow 不应着色");
+                assert!(rig_st.uniforms.paint[3].color[3] > 0.5 && rig_st.uniforms.paint[3].range[1] < 0.65);
+                assert_eq!(rig_st.uniforms.paint[4].color[3], 0.0, "条纹衫翅尖 Forelow 不应着色");
+
+                // 沿每只翅膀（Foreleg + Forelow）从翅根到翅尖采样，验证单调变色：衣服 -> 袖口 -> 羽毛
+                let forelegs: Vec<_> = rig_sw.prims.iter().filter(|p| p.info[0] == 3.0).collect();
+                let forelows: Vec<_> = rig_sw.prims.iter().filter(|p| p.info[0] == 4.0).collect();
+                assert_eq!(forelegs.len(), 2);
+                assert_eq!(forelows.len(), 2);
+
+                let cone = |px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, ra: f32, rb: f32| -> f32 {
+                    let (bax, bay) = (bx - ax, by - ay);
+                    let l2 = bax * bax + bay * bay;
+                    let dr = ra - rb;
+                    if l2 <= dr * dr + 1e-4 {
+                        return ((px - ax).hypot(py - ay) - ra).min((px - bx).hypot(py - by) - rb);
+                    }
+                    let l = l2.sqrt();
+                    let (dx, dy) = (bax / l, bay / l);
+                    let (qx, qy) = (px - ax, py - ay);
+                    let (wx, wy) = ((dx * qy - dy * qx).abs(), dx * qx + dy * qy);
+                    let s = dr / l;
+                    let c = (1.0 - s * s).sqrt();
+                    let k = -s * wx + c * wy;
+                    if k < 0.0 {
+                        wx.hypot(wy) - ra
+                    } else if k > c * l {
+                        wx.hypot(wy - l) - rb
+                    } else {
+                        c * wx + s * wy - ra
+                    }
+                };
+                // 用与 cat.wgsl 完全一致的 cone + 深度胜出规则判定某 2D 点是否真正落在可见翅膀（Foreleg=3 / Forelow=4）上
+                let winner_part = |rig: &cat_core::quadruped::RigFrame, sx: f32, sy: f32| -> i32 {
+                    let (mut best, mut win) = (-1e4f32, -1i32);
+                    for q in &rig.prims {
+                        let (ax, ay, az, ra) = (q.a[0], q.a[1], q.a[2], q.a[3]);
+                        let (bx, by, bz, rb) = (q.b[0], q.b[1], q.b[2], q.b[3]);
+                        if cone(sx, sy, ax, ay, bx, by, ra, rb) < 0.0 {
+                            let (bax, bay) = (bx - ax, by - ay);
+                            let l2 = bax * bax + bay * bay;
+                            let t = if l2 > 1e-3 {
+                                (((sx - ax) * bax + (sy - ay) * bay) / l2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let (cx, cy, cz, cr) =
+                                (ax + bax * t, ay + bay * t, az + (bz - az) * t, ra + (rb - ra) * t);
+                            let d2 = (sx - cx).powi(2) + (sy - cy).powi(2);
+                            let z = cz + (cr * cr - d2).max(0.0).sqrt();
+                            if z > best {
+                                best = z;
+                                win = q.info[0] as i32;
+                            }
+                        }
+                    }
+                    win
+                };
+
+                for side_idx in 0..2 {
+                    let fl = forelegs[side_idx];
+                    let fw = forelows[side_idx];
+                    let wing_pts: Vec<(u32, u32, i32)> = (0..24)
+                        .filter_map(|k| {
+                            let u = k as f32 / 23.0;
+                            let sx = fl.a[0] + (fl.b[0] - fl.a[0]) * u;
+                            let sy = fl.a[1] + (fl.b[1] - fl.a[1]) * u;
+                            let wp = winner_part(&rig_sw, sx, sy);
+                            if wp != 3 {
+                                return None;
+                            }
+                            let px = (sx * 2.0).round().clamp(0.0, (w - 1) as f32) as u32;
+                            let py = (h as f32 - sy * 2.0).round().clamp(0.0, (h - 1) as f32) as u32;
+                            Some((px, py, wp))
+                        })
+                        .chain((1..=20).filter_map(|k| {
+                            let u = k as f32 / 20.0;
+                            let sx = fw.a[0] + (fw.b[0] - fw.a[0]) * u;
+                            let sy = fw.a[1] + (fw.b[1] - fw.a[1]) * u;
+                            let wp = winner_part(&rig_sw, sx, sy);
+                            if wp != 4 {
+                                return None;
+                            }
+                            let px = (sx * 2.0).round().clamp(0.0, (w - 1) as f32) as u32;
+                            let py = (h as f32 - sy * 2.0).round().clamp(0.0, (h - 1) as f32) as u32;
+                            Some((px, py, wp))
+                        }))
+                        .collect();
+
+                    // 毛衣状态机：0=衣服阶段, 1=袖口阶段, 2=羽毛阶段；进入 1 或 2 后绝不能再出现绿色衣服
+                    let mut sw_stage = 0u8;
+                    let mut st_seen_feather = false;
+                    for &(px, py, wp) in &wing_pts {
+                        let bp = bare_img.get_pixel(px, py);
+                        if bp[3] < 200 {
+                            continue;
+                        }
+                        let sp = sw_img.get_pixel(px, py);
+                        let sdiff = pixel_diff(sp, bp);
+                        if is_green(sp) {
                             assert!(
-                                p[3] > 200 && p[1] as i32 > p[0] as i32 + 15 && p[1] as i32 > p[2] as i32 + 15,
-                                "毛衣伸懒腰 h={heading:.2} 上臂袖子 t={u:.1} 处 ({sx},{sy}) 出现非绿色断截: {p:?}"
+                                sw_stage == 0,
+                                "毛衣 {act_name} h={heading:.2} 翅{side_idx} 在离开衣服后 ({px},{py}) 再次出现绿色"
                             );
+                        } else if sdiff > 14 && sp[0] as i32 > sp[2] as i32 + 12 {
+                            assert!(
+                                sw_stage <= 1,
+                                "毛衣 {act_name} h={heading:.2} 翅{side_idx} 在进入羽毛后 ({px},{py}) 再次出现袖口色"
+                            );
+                            sw_stage = 1;
+                        } else if sdiff <= 14 {
+                            sw_stage = 2;
+                        }
+
+                        // 条纹衫：进入翅尖羽毛后绝不能再出现深蓝条纹
+                        let tp = st_img.get_pixel(px, py);
+                        let tdiff = pixel_diff(tp, bp);
+                        if is_navy(tp) {
+                            assert!(
+                                !st_seen_feather,
+                                "条纹衫 {act_name} h={heading:.2} 翅{side_idx} 在进入羽毛后 ({px},{py}) 再次出现深蓝飞块"
+                            );
+                        } else if wp == 4 && tdiff <= 12 {
+                            st_seen_feather = true;
+                        }
+                    }
+
+                    // 全面扫描整段可见 Forelow（翅尖）及其周边，确保 0 像素毛衣绿 / 条纹深蓝碎片
+                    for k in 0..=20 {
+                        let u = k as f32 / 20.0;
+                        let sx = fw.a[0] + (fw.b[0] - fw.a[0]) * u;
+                        let sy = fw.a[1] + (fw.b[1] - fw.a[1]) * u;
+                        let sr = fw.a[3] + (fw.b[3] - fw.a[3]) * u;
+                        let step_r = (sr * 0.5).max(1.0);
+                        for ox in [-step_r, 0.0, step_r] {
+                            for oy in [-step_r, 0.0, step_r] {
+                                let (qx, qy) = (sx + ox, sy + oy);
+                                if winner_part(&rig_sw, qx, qy) != 4 {
+                                    continue;
+                                }
+                                let px = (qx * 2.0).round().clamp(0.0, (w - 1) as f32) as u32;
+                                let py = (h as f32 - qy * 2.0).round().clamp(0.0, (h - 1) as f32) as u32;
+                                // 避开与躯干/上臂紧挨的 1px 抗锯齿边界
+                                if winner_part(&rig_sw, qx + 1.0, qy) != 4
+                                    || winner_part(&rig_sw, qx - 1.0, qy) != 4
+                                    || winner_part(&rig_sw, qx, qy + 1.0) != 4
+                                    || winner_part(&rig_sw, qx, qy - 1.0) != 4
+                                {
+                                    continue;
+                                }
+                                let sp = sw_img.get_pixel(px, py);
+                                let tp = st_img.get_pixel(px, py);
+                                assert!(
+                                    !is_green(sp),
+                                    "毛衣 {act_name} h={heading:.2} 可见翅尖 ({px},{py}) 出现绿色碎片: {sp:?}"
+                                );
+                                assert!(
+                                    !is_navy(tp),
+                                    "条纹衫 {act_name} h={heading:.2} 可见翅尖 ({px},{py}) 出现深蓝碎片: {tp:?}"
+                                );
+                            }
                         }
                     }
                 }
 
-                // 正面视图检查胸口中线：毛衣绿色区域内部不应夹着一块米色领底缺口
-                if (heading + PI / 2.0).abs() < 0.05 {
-                    let (w, h) = img.dimensions();
+                // 毛衣正面领口下无缺口 & 背面领口无露出的米色补丁
+                if matches!(act, Act::Idle | Act::Stretch) && (heading + PI / 2.0).abs() < 0.05 {
                     let cx = w / 2;
-                    for x in (cx - 3)..=(cx + 3) {
-                        let green_ys: Vec<u32> = (0..h)
-                            .filter(|&y| {
-                                let p = img.get_pixel(x, y);
-                                p[3] > 200 && p[1] as i32 > p[0] as i32 + 18 && p[1] as i32 > p[2] as i32 + 18
-                            })
-                            .collect();
-                        assert!(green_ys.len() >= 10, "毛衣正面 {act_name} 中线绿色过少");
+                    for x in (cx - 5)..=(cx + 5) {
+                        let green_ys: Vec<u32> = (0..h).filter(|&y| is_green(sw_img.get_pixel(x, y))).collect();
+                        assert!(green_ys.len() >= 20, "毛衣正面 {act_name} 中线绿色过少");
                         let (y0, y1) = (*green_ys.first().unwrap(), *green_ys.last().unwrap());
-                        let hole_px = (y0..=y1)
-                            .filter(|&y| {
-                                let p = img.get_pixel(x, y);
-                                !(p[1] as i32 > p[0] as i32 + 10 && p[1] as i32 > p[2] as i32 + 10)
-                            })
-                            .count();
-                        assert_eq!(
-                            hole_px, 0,
-                            "毛衣正面 {act_name} 领口下方 x={x} 仍有 {hole_px} 像素米色/白色缺口（y={y0}..={y1}）"
-                        );
+                        let hole_px = (y0..=y1).filter(|&y| !is_green(sw_img.get_pixel(x, y))).count();
+                        assert_eq!(hole_px, 0, "毛衣正面 {act_name} 领口下方 x={x} 仍有 {hole_px} 像素缺口");
                     }
                 }
+                if matches!(act, Act::Idle | Act::Stretch) && (heading - PI / 2.0).abs() < 0.05 {
+                    // 背面头颈交界区：中线 ±16px 范围内不得出现米色（#FBE6C8）领口补丁
+                    let cx = w / 2;
+                    let hy = (h as f32 - rig_sw.head.y * 2.0) as u32;
+                    let beige_back_neck = ((cx - 16)..=(cx + 16))
+                        .flat_map(|x| (hy..(hy + 65).min(h)).map(move |y| (x, y)))
+                        .filter(|&(x, y)| {
+                            let sp = sw_img.get_pixel(x, y);
+                            let bp = bare_img.get_pixel(x, y);
+                            !is_green(sp) && pixel_diff(sp, bp) > 12 && sp[0] as i32 > sp[2] as i32 + 15
+                        })
+                        .count();
+                    assert_eq!(
+                        beige_back_neck, 0,
+                        "毛衣背面 {act_name} 领口仍露出 {beige_back_neck} 像素米色补丁"
+                    );
+                }
+            }
+        }
+    }
 
-                // 条纹衫：上段翅膀与衣身连续带条纹，外段翅尖干净留白（Foreleg 有染色、Forelow 无染色，不重复画两截）
-                let (_, rig_st) = render_duck(&striped, &s, 1.0);
-                assert!(rig_st.uniforms.paint[3].color[3] > 0.5, "条纹衫上段翅膀应有条纹染色");
-                assert_eq!(rig_st.uniforms.paint[4].color[3], 0.0, "条纹衫外段翅尖不应重复染色导致断截");
+    // 5. 围巾、领结、项圈在低头吃东西时的可见面积比例与嘴不穿模测试
+    {
+        let pixel_diff = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| {
+            (a[0] as i32 - b[0] as i32).abs()
+                + (a[1] as i32 - b[1] as i32).abs()
+                + (a[2] as i32 - b[2] as i32).abs()
+        };
+        let is_beak = |p: &image::Rgba<u8>| {
+            p[3] > 200 && p[0] > 185 && p[1] > 95 && p[2] < 115 && (p[0] as i32 - p[2] as i32) > 95
+        };
+        // 明确写进测试的最低可见面积比例（相对待机同朝向）：围巾 >= 60%，领结 >= 55%，项圈 >= 55%
+        for (item, min_ratio) in [("scarf", 0.60f32), ("bow", 0.55), ("collar", 0.55)] {
+            let mut o = Outfit::default();
+            o.set(Slot::Neck, Some(Worn::new(item)));
+            for &heading in &[-0.85f32, 0.0] {
+                let s_idle = State::still(Act::Idle, 0.5, heading, 1.6);
+                let s_eat = State::still(Act::Eat, 0.45, heading, 1.6);
+                let (bare_idle, _) = render_duck(&bare, &s_idle, 2.0);
+                let (worn_idle, _) = render_duck(&o, &s_idle, 2.0);
+                let (bare_eat, bare_eat_rig) = render_duck(&bare, &s_eat, 2.0);
+                let (worn_eat, _) = render_duck(&o, &s_eat, 2.0);
+
+                let count_visible = |b: &image::RgbaImage, w_img: &image::RgbaImage| {
+                    b.enumerate_pixels()
+                        .filter(|&(x, y, bp)| {
+                            let wp = w_img.get_pixel(x, y);
+                            wp[3] > 180 && pixel_diff(bp, wp) > 45
+                        })
+                        .count()
+                };
+                let idle_px = count_visible(&bare_idle, &worn_idle);
+                let eat_px = count_visible(&bare_eat, &worn_eat);
+                let ratio = eat_px as f32 / idle_px.max(1) as f32;
+                eprintln!(
+                    "neck_eat[{item} h={heading:.2}]: idle_px={idle_px} eat_px={eat_px} ratio={ratio:.2} (min={min_ratio:.2})"
+                );
+                assert!(idle_px >= 120, "{item} 待机可见面积过小: {idle_px}");
+                assert!(
+                    ratio >= min_ratio,
+                    "{item} 朝向 {heading:.2} 吃东西时可见面积比例 {ratio:.2} 低于下限 {min_ratio:.2}（eat={eat_px}, idle={idle_px}）"
+                );
+
+                // 按裸身鸭嘴图元（Part::Trim = 11）计算精确嘴部区域（避免把橙色脚蹼算进嘴部），验证嘴不被颈饰穿透遮挡
+                let (w, h) = bare_eat.dimensions();
+                let mut bx0 = w;
+                let mut by0 = h;
+                let mut bx1 = 0u32;
+                let mut by1 = 0u32;
+                for p in bare_eat_rig.prims.iter().filter(|p| p.info[0] == 11.0) {
+                    for pt in [(p.a[0], p.a[1], p.a[3]), (p.b[0], p.b[1], p.b[3])] {
+                        let px = pt.0 * 2.0;
+                        let py = h as f32 - pt.1 * 2.0;
+                        let r = pt.2 * 2.0 + 1.0;
+                        bx0 = bx0.min((px - r).max(0.0) as u32);
+                        by0 = by0.min((py - r).max(0.0) as u32);
+                        bx1 = bx1.max((px + r).min((w - 1) as f32) as u32);
+                        by1 = by1.max((py + r).min((h - 1) as f32) as u32);
+                    }
+                }
+                let bare_beak = (by0..=by1)
+                    .flat_map(|y| (bx0..=bx1).map(move |x| (x, y)))
+                    .filter(|&(x, y)| is_beak(bare_eat.get_pixel(x, y)))
+                    .count();
+                let worn_beak = (by0..=by1)
+                    .flat_map(|y| (bx0..=bx1).map(move |x| (x, y)))
+                    .filter(|&(x, y)| is_beak(worn_eat.get_pixel(x, y)))
+                    .count();
+                assert!(bare_beak >= 60, "{item} 朝向 {heading:.2} 裸嘴像素异常少: {bare_beak}");
+                assert!(
+                    worn_beak * 100 >= bare_beak * 90,
+                    "{item} 朝向 {heading:.2} 吃东西时嘴被颈饰遮挡穿透（裸嘴 {bare_beak} px vs 穿戴 {worn_beak} px）"
+                );
             }
         }
     }

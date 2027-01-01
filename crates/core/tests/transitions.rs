@@ -943,7 +943,7 @@ fn call_duck_tail_wings_and_beak_stay_smooth_across_transitions() {
             let now = extract(&body, &cat.state);
             assert_eq!(now.tail.len(), 2, "{label} 尾巴图元数应恒定");
             assert_eq!(now.wings.len(), 4, "{label} 翅膀图元数应恒定");
-            assert_eq!(now.beak.len(), 3, "{label} 鸭嘴图元数应恒定");
+            assert_eq!(now.beak.len(), 4, "{label} 鸭嘴图元数应恒定");
 
             if let Some((prev_act, old)) = &prev {
                 let measure_group =

@@ -75,30 +75,67 @@ impl Rig<'_> {
                     self.shape(&m, s, colors, *slot == Slot::Back, time);
                 }
             }
+            let has_cuff =
+                *slot == Slot::Body && shapes.iter().any(|s| matches!(s, Shape::Paint { on: Limb::Forearm, .. }));
             for s in shapes {
                 let Shape::Paint { on, from, to, stripes, color } = *s else { continue };
                 // 两足角色的鞋只穿在两只脚上，绝不把雨靴的前腿染色涂到翅膀上！
                 if *slot == Slot::Feet && matches!(on, Limb::UpperArm | Limb::Forearm) {
                     continue;
                 }
-                // 上段翅根为 Foreleg、外段翅尖为 Forelow，毛衣与条纹衫袖子沿两段翅膀自然连续不断开
-                let (part, from, to) = match on {
+                let layer = if *slot == Slot::Feet { 7 } else { 0 };
+                match on {
                     Limb::Torso => {
                         let to = if from == 0.0 && to <= 0.65 { 0.72 } else { to };
-                        (Part::Body, from, to)
+                        paint[Part::Body as usize + layer] = Paint {
+                            color: rgb(colors[color], 1.0),
+                            stripe: rgb(colors[1], stripes),
+                            range: [from, to, 0.0, 0.0],
+                        };
                     }
-                    Limb::Neck => (Part::Neck, from, to),
-                    Limb::UpperArm => (Part::Foreleg, from, to),
-                    Limb::Forearm => (Part::Forelow, from, to),
-                    Limb::Thigh => (Part::Hindleg, from, to),
-                    Limb::Shin => (Part::Hindlow, from, to),
-                };
-                let idx = part as usize + if *slot == Slot::Feet { 7 } else { 0 };
-                paint[idx] = Paint {
-                    color: rgb(colors[color], 1.0),
-                    stripe: rgb(colors[1], stripes),
-                    range: [from, to, 0.0, 0.0],
-                };
+                    Limb::Neck => {
+                        // 两足短脖仅在背面领口微露：与衣身主色保持一致并上延贴齐头部，避免毛衣背面领口露出米色补丁
+                        let (c, to) = if *slot == Slot::Body { (colors[0], to.max(0.75)) } else { (colors[color], to) };
+                        paint[Part::Neck as usize + layer] = Paint {
+                            color: rgb(c, 1.0),
+                            stripe: rgb(colors[1], stripes),
+                            range: [from, to, 0.0, 0.0],
+                        };
+                    }
+                    Limb::UpperArm => {
+                        // 短袖方案：仅盖住翅根段（Foreleg），绝不延伸到 mid 关节与翅尖（Forelow），彻底消除断袖与飞块
+                        let to = if has_cuff { 0.44 } else { 0.56 };
+                        paint[Part::Foreleg as usize] = Paint {
+                            color: rgb(colors[color], 1.0),
+                            stripe: rgb(colors[1], stripes),
+                            range: [0.0, to, 0.0, 0.0],
+                        };
+                    }
+                    Limb::Forearm => {
+                        // 整只翅膀只保留一圈袖口收边，紧贴短袖外缘画在 Foreleg 第二染色层；Forelow 翅尖全露羽毛
+                        if *slot == Slot::Body {
+                            paint[Part::Foreleg as usize + 7] = Paint {
+                                color: rgb(colors[color], 1.0),
+                                stripe: rgb(colors[1], stripes),
+                                range: [0.42, 0.62, 0.0, 0.0],
+                            };
+                        }
+                    }
+                    Limb::Thigh => {
+                        paint[Part::Hindleg as usize + layer] = Paint {
+                            color: rgb(colors[color], 1.0),
+                            stripe: rgb(colors[1], stripes),
+                            range: [from, to, 0.0, 0.0],
+                        };
+                    }
+                    Limb::Shin => {
+                        paint[Part::Hindlow as usize + layer] = Paint {
+                            color: rgb(colors[color], 1.0),
+                            stripe: rgb(colors[1], stripes),
+                            range: [from, to, 0.0, 0.0],
+                        };
+                    }
+                }
             }
         }
         paint
@@ -182,11 +219,13 @@ impl Rig<'_> {
                 }]
             }
             Slot::Neck => {
-                // 挂在清晰收窄的短脖子上，围巾/领结/项圈贴合在短嘴下方
-                let center = V3::mix(pose.chest, pose.head, 0.46);
+                // 挂在清晰收窄的短脖子上，围巾/领结/项圈贴合在短嘴下方；
+                // 低头进食时脖子前伸变平，适当外扩环径防胸腔和头球吞没围巾/领结/项圈，且嘴仍不穿过。
                 let up = (pose.head - pose.chest).unit();
                 let front = (v3(up.z, 0.0, -up.x) + v3(0.001, 0.0, 0.0)).unit();
-                let r = 13.6 * spec.chub.max(self.hs * 0.96);
+                let bend = smooth((up.x - 0.15) / 0.65);
+                let center = V3::mix(pose.chest, pose.head, 0.46 + 0.06 * bend);
+                let r = (13.6 + 4.4 * bend) * spec.chub.max(self.hs * 0.96);
                 vec![Mount {
                     origin: center + front * r,
                     center,

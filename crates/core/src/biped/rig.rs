@@ -5,8 +5,8 @@ use crate::{
     Act, Slot, State, ORIGIN,
 };
 
-/// 两足裸体最大图元数：躯干 1 + 脖子 1 + 头 2 + 扁嘴 3 + 口鼻 1 + 耳朵 4 + 双臂/翅 4 + 双腿脚 8 + 尾巴 2 = 26。
-const BARE_PRIMS: usize = 26;
+/// 两足裸体最大图元数：躯干 1 + 脖子 1 + 头 2 + 扁嘴 4 + 口鼻 1 + 耳朵 4 + 双臂/翅 4 + 双腿脚 8 + 尾巴 2 = 27。
+const BARE_PRIMS: usize = 27;
 // 穿满全部 7 个部位（含两只脚鞋子）也不会超过着色器上限 MAX_PRIMS = 128。
 const _: () = {
     let (mut most, mut i) = (BARE_PRIMS, 0);
@@ -486,31 +486,27 @@ pub(super) fn build(
     );
     r.add((r.on_head(-1.5, 0.0, 1.5), 16.5 * hs), (r.on_head(1.0, 0.0, -1.5), 16.0 * hs), Part::Head, 5.5, crown);
 
-    // 6. 扁嘴：同色双重叠平滑胶囊（blend=0 零锯齿零碎点）：上基略宽稳扎脸面、前尖更窄前伸，正面呈扁梯形、侧面清晰前探；下嘴闭嘴时完全收进内部
+    // 6. 扁嘴：三条前后贯通的同色收敛胶囊（左/中/右，blend=0 零锯齿零碎点）：
+    //    侧面三条重合为单一平滑前伸扁嘴（无上下两瓣分叉缺口），正面保持宽顶窄底的扁梯形；下嘴闭嘴时完全收进内部
     if let Some(bill) = &spec.bill {
         let be = Extra { up: r.u, color: bill.color, ..UP };
-        let f_base = bill.length - 4.6;
-        let f_tip = bill.length - 0.6;
-        let w_base = bill.width;
-        let w_tip = bill.width * 0.56;
+        let f_base = bill.length - 4.8;
+        let f_tip = bill.length - 0.5;
+        let w_base = bill.width * 0.96;
+        let w_tip = bill.width * 0.52;
         let u_base = -bill.drop;
-        let u_tip = -bill.drop - 1.1;
-        let r_base = bill.thickness * hs;
-        let r_tip = bill.thickness * 0.92 * hs;
-        r.add(
-            (r.on_head(f_base, w_base, u_base), r_base),
-            (r.on_head(f_base, -w_base, u_base), r_base),
-            Part::Trim,
-            0.0,
-            be,
-        );
-        r.add(
-            (r.on_head(f_tip, w_tip, u_tip), r_tip),
-            (r.on_head(f_tip, -w_tip, u_tip), r_tip),
-            Part::Trim,
-            0.0,
-            be,
-        );
+        let u_tip = -bill.drop - 1.0;
+        let r_base = bill.thickness * 1.02 * hs;
+        let r_tip = bill.thickness * 0.88 * hs;
+        for side in [1.0f32, 0.0, -1.0] {
+            r.add(
+                (r.on_head(f_base, side * w_base, u_base), r_base),
+                (r.on_head(f_tip, side * w_tip, u_tip), r_tip),
+                Part::Trim,
+                0.0,
+                be,
+            );
+        }
 
         // 下嘴：闭嘴时严格缩进上嘴内部（零露像素、零 Z-fighting），张嘴叫声/进食时平滑探出
         let open = pose.mouth.clamp(0.0, 1.0);

@@ -438,11 +438,11 @@ fn target(s: &State) -> BipedPose {
         Act::Eat => {
             let bite = 0.5 + 0.5 * sin(t * 16.0);
             let lean = smooth(t / 0.18) * (1.0 - smooth((t - 0.95) / 0.28));
-            p.body_pitch = 0.26 * lean;
-            p.chest.z -= 6.5 * lean;
-            p.head.x += 12.0 * lean;
-            p.head.z -= (22.0 + 4.5 * bite) * lean;
-            p.head_pitch -= 0.56 * lean;
+            p.body_pitch = 0.28 * lean;
+            p.chest.z -= 7.5 * lean;
+            p.head.x += 17.0 * lean;
+            p.head.z -= (19.5 + 3.5 * bite) * lean;
+            p.head_pitch -= 0.54 * lean;
             p.mouth = (0.85 * bite * lean).clamp(0.0, 1.0);
             p.tail_wag = sin(t * 10.0) * 0.45 * lean;
             p.wing_l_mid = v3(-4.0, 25.0 + 2.5 * lean, 31.0);
