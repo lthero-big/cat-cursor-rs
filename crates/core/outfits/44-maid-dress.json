@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "maid-dress",
+  "name": "女仆连衣裙",
+  "slot": "body",
+  "colors": ["2B2833", "FBFAF5"],
+  "shapes": [
+    { "type": "coat", "mode": "tunic", "from": -0.6, "to": 1.85, "up_range": [-3.0, 3.0], "color": 1 },
+    { "type": "paint", "on": "forearm", "from": 0.16, "to": 0.36, "color": 2 },
+    {
+      "type": "drape",
+      "anchor": "skirt",
+      "top": [0.8, 0.0, 7.6],
+      "bot": [-0.6, 0.0, -18.0],
+      "radii": [15.2, 24.0],
+      "aspect": 1.32,
+      "open": 0.0,
+      "pleats": 16.0,
+      "scallop": 0.11,
+      "trim_width": 0.17,
+      "sway": 0.6,
+      "color": 1
+    }
+  ]
+}

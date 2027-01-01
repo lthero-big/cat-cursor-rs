@@ -156,7 +156,8 @@ fn open_gpu() -> Result<Offscreen> {
     step("正在打开显卡");
     let gpu = if fault::on("studio-gpu") { Err("测试：打不开显卡".into()) } else { Offscreen::new() };
     match gpu {
-        Ok(gpu) => {
+        Ok(mut gpu) => {
+            gpu.set_sync_extras(false);
             step(&format!("使用 {}", gpu.adapter));
             Ok(gpu)
         }
@@ -165,7 +166,8 @@ fn open_gpu() -> Result<Offscreen> {
 }
 fn open_software(why: &str) -> Result<Offscreen> {
     step(&format!("显卡不能用，改用软件渲染：{why}"));
-    let gpu = Offscreen::software()?;
+    let mut gpu = Offscreen::software()?;
+    gpu.set_sync_extras(false);
     step(&format!("使用 {}", gpu.adapter));
     Ok(gpu)
 }
