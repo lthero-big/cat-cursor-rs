@@ -4,6 +4,7 @@
   "id": "duck",
   "name": "Call Duck",
   "word": "QUACK!",
+  "footprint": "web",
   "accent": "FAA426",
   "anchor": { "reach": 31, "scale": 1 },
   "body": { "chub": 1, "belly": 1, "head": 1, "head_width": 1, "eye_sep": 0.46 },

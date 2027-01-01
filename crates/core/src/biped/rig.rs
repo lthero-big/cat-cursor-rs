@@ -482,3 +482,48 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
         prims: r.prims,
     }
 }
+
+impl super::Biped {
+    /// 左脚、右脚：相对 ORIGIN 的画布偏移与离地高度，用于雪地/湿/泥脚印落点。
+    pub fn contacts(&self, state: &State) -> [[f32; 3]; 2] {
+        let pose = &self.pose;
+        let hs = self.spec.head * 1.12;
+        let r = Rig {
+            pose,
+            heading: sin_cos(state.heading + state.spin()),
+            roll_x: sin_cos(pose.roll_x),
+            roll_y: sin_cos(pose.roll_y),
+            body_roll: sin_cos(pose.body_roll),
+            body_pitch: sin_cos(pose.body_pitch),
+            rolling: pose.roll_x.abs() > 0.01 || pose.roll_y.abs() > 0.01,
+            waddling: pose.body_roll.abs() > 1e-4 || pose.body_pitch.abs() > 1e-4,
+            f: v3(1.0, 0.0, 0.0),
+            l: v3(0.0, 1.0, 0.0),
+            u: v3(0.0, 0.0, 1.0),
+            eye_f: v3(1.0, 0.0, 0.0),
+            eye_l: v3(0.0, 1.0, 0.0),
+            eye_u: v3(0.0, 0.0, 1.0),
+            hs,
+            prims: Vec::new(),
+        };
+        let wearing_shoes = self.footwear.is_some();
+        [(1.0f32, pose.foot_l, pose.foot_l_pitch), (-1.0, pose.foot_r, pose.foot_r_pitch)].map(
+            |(side_sign, fpos, fpitch)| {
+                let heel = fpos + v3(-1.5, 0.0, 0.2);
+                let (sp, cp) = sin_cos(fpitch);
+                let tip = match self.spec.feet {
+                    FootStyle::Webbed { length, .. } => {
+                        let l_scale = if wearing_shoes { 0.48 } else { 1.0 };
+                        let tx = 11.0 * length * l_scale;
+                        let y_off = if wearing_shoes { 0.0 } else { side_sign * 0.7 };
+                        heel + v3(tx * cp, y_off, -tx * sp)
+                    }
+                    FootStyle::Paw { length, .. } => heel + v3(length * cp, 0.0, -length * sp),
+                };
+                let mid = (heel + tip) * 0.5;
+                let w = r.world(mid, false);
+                [w.x, w.y * CAM_SIN, (fpos.z - 3.6) + pose.lift * 0.22]
+            },
+        )
+    }
+}

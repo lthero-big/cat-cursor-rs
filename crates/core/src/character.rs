@@ -229,6 +229,7 @@ fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
 
 fn biped_json(s: &BipedSpec, v: &mut Value) {
     v["kind"] = "biped".into();
+    v["footprint"] = name_of(&FOOTPRINTS, s.footprint).into();
     let mut body = json!({ "chub": number(s.chub), "head": number(s.head) });
     if (s.belly - 1.0).abs() > 1e-6 {
         body["belly"] = number(s.belly);
@@ -411,7 +412,19 @@ fn biped(o: &Obj, _: ImageSource) -> Look {
         )
     });
     let (outline, outline_width) = o.group("outline", |o| (o.color("color"), o.num("width", 0.0, 4.0)));
+    let feet = o.group("feet", |o| {
+        if o.choice("shape", &[("webbed", true), ("paw", false)]) {
+            FootStyle::Webbed { width: o.num_or("width", 0.5, 1.8, 1.0), length: o.num_or("length", 0.5, 1.8, 1.0) }
+        } else {
+            FootStyle::Paw {
+                length: o.num_or("length", 3.0, 14.0, 6.0),
+                radius: o.num_or("radius", 2.0, 10.0, 5.5),
+            }
+        }
+    });
+    let footprint = o.choice_or("footprint", FOOTPRINTS);
     Look::Biped(Box::new(BipedSpec {
+        footprint,
         chub,
         belly,
         head,
@@ -471,16 +484,7 @@ fn biped(o: &Obj, _: ImageSource) -> Look {
                 }
             }
         }),
-        feet: o.group("feet", |o| {
-            if o.choice("shape", &[("webbed", true), ("paw", false)]) {
-                FootStyle::Webbed { width: o.num_or("width", 0.5, 1.8, 1.0), length: o.num_or("length", 0.5, 1.8, 1.0) }
-            } else {
-                FootStyle::Paw {
-                    length: o.num_or("length", 3.0, 14.0, 6.0),
-                    radius: o.num_or("radius", 2.0, 10.0, 5.5),
-                }
-            }
-        }),
+        feet,
         tail: o.group("tail", |o| match o.choice("shape", &[("none", 0), ("tuft", 1), ("puff", 2)]) {
             0 => BipedTail::None,
             1 => BipedTail::Tuft { size: o.num_or("size", 0.2, 2.0, 1.0), lift: o.num_or("lift", 0.2, 2.0, 1.0) },

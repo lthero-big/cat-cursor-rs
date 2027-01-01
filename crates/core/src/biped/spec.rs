@@ -1,8 +1,9 @@
-use crate::quadruped::{Coat, Ears, EyeSpec, Muzzle, Nose, Rgb};
+use crate::quadruped::{Coat, Ears, EyeSpec, Footprint, Muzzle, Nose, Rgb};
 
 /// 两足角色的外观参数。只描述体型、部件与配色，不写死物种，后续企鹅、小鸭、拟人角色均可复用。
 #[derive(Clone, Debug, PartialEq)]
 pub struct BipedSpec {
+    pub footprint: Footprint,
     /// 整体胖瘦，1 为标准。
     pub chub: f32,
     /// 下身（圆肚）相对胸部的饱满倍率，1 为标准。

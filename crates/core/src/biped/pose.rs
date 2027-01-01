@@ -164,15 +164,25 @@ pub struct Biped {
     motion: BipedPose,
     starts: u32,
     worn: Dressed,
+    pub footwear: Option<String>,
 }
 
 impl Biped {
     pub fn new(spec: BipedSpec) -> Self {
         let base_outline = (spec.outline_width, spec.outline);
-        Biped { spec, base_outline, pose: REST, motion: BipedPose::default(), starts: 0, worn: Dressed::default() }
+        Biped {
+            spec,
+            base_outline,
+            pose: REST,
+            motion: BipedPose::default(),
+            starts: 0,
+            worn: Dressed::default(),
+            footwear: None,
+        }
     }
     pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
         self.worn = Dressed::new(on);
+        self.footwear = on.iter().find(|(g, _)| g.slot == crate::Slot::Feet).map(|(g, _)| g.id.clone());
     }
     pub(crate) fn set_outline(&mut self, width_scale: f32, color: Option<Rgb>) {
         self.spec.outline_width = self.base_outline.0 * width_scale.clamp(0.0, 2.0);
