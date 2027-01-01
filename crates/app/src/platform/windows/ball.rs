@@ -7,7 +7,7 @@ pub struct Ball {
     pub yarn: Yarn,
     /// 球所在屏幕的可用范围。
     pub area: WorkArea,
-    window: Overlay,
+    pub(super) window: Overlay,
     image: Option<Picture>,
     drawn: LastDrawn<(i32, i32, u32, u64)>,
 }

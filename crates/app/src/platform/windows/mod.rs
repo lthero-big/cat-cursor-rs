@@ -9,6 +9,7 @@ mod desktop;
 mod fault;
 mod studio;
 mod system;
+mod trail;
 mod tray;
 mod update;
 mod usage;
@@ -373,6 +374,7 @@ fn follow_mouse(
     let scale = scene.scale();
     let mut keyboard = window::Keyboard::default();
     keyboard.sync(overlay.hwnd, origin.is_none() && store.settings().enabled && store.settings().keyboard_interact)?;
+    let mut tracks: Option<trail::Trail> = None;
     let mut ball = ball::Ball::new()?;
     let audio = cat_audio::Audio::new().map_err(|e| log(&e.to_string())).ok();
     let mut volume = system::Volume::new();
@@ -530,7 +532,7 @@ fn follow_mouse(
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);
             }
-            if matches!(action, Step(crate::studio::Field::Speed, _)) {
+            if matches!(action, Step(crate::studio::Field::Speed, _) | SetNumber(crate::studio::Field::Speed)) {
                 options.follow = store.settings().follow_speed;
                 options.follow_dragging = store.settings().drag_speed();
             }
@@ -602,6 +604,7 @@ fn follow_mouse(
                 jump = true;
             } else {
                 ball.hide();
+                tracks = None;
                 fish.hide();
                 pointer::restore();
                 dot = None;
@@ -732,6 +735,24 @@ fn follow_mouse(
             interactive = accepts;
         }
         fish.show(&scene)?;
+        let mode = store.settings().track;
+        if mode != cat_settings::Track::Off || tracks.is_some() {
+            let trail = tracks.get_or_insert_with(Default::default);
+            trail.update(
+                [
+                    Some(&overlay),
+                    ball.yarn.is_present().then_some(&ball.window),
+                    fish.window.as_ref().filter(|_| scene.cat.food().is_some()),
+                ],
+                &scene,
+                store.settings(),
+                now,
+                jump || news.display_changed,
+            )?;
+            if mode == cat_settings::Track::Off && trail.empty() {
+                tracks = None;
+            }
+        }
         let scale = scene.scale();
 
         if last_alpha != scene.alpha && options.display == crate::options::Display::Wgpu {

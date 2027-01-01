@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "kind": "quadruped",
+  "footprint": "cat",
   "id": "smoke",
   "name": "Smoke",
   "word": "MEOW!",

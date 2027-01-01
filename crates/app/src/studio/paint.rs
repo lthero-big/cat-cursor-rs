@@ -20,7 +20,7 @@ const STAGE: [f32; 4] = [57., 219., 222., 182.];
 pub const CARD: (i32, i32) = (108, 102);
 /// 部位标签上小图的边长。
 pub const TAB: i32 = 38;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -218,6 +218,15 @@ impl Canvas {
     pub fn width(&self, s: &str, n: i32) -> i32 {
         self.font.measure_text_width(s, n as f32).ceil() as i32
     }
+    pub fn measure(&self, s: &str, n: i32, bold: bool) -> f32 {
+        if bold { &self.bold } else { &self.font }.measure_text_width(s, n as f32)
+    }
+    /// 左对齐文字，超过宽度 `w` 时自动缩小字号，避免在高缩放下截断。
+    pub fn text_fit(&mut self, x: i32, y: i32, w: i32, s: &str, n: i32, c: u32, b: bool) {
+        let wide = self.measure(s, n, b);
+        let size = if wide > w as f32 { ((n as f32 * w as f32 / wide).floor() as i32).max(10) } else { n };
+        self.text(x, y, s, size, c, b)
+    }
     /// 居中的文字，太长时缩小到 `w` 以内。
     pub fn label(&mut self, x: i32, y: i32, w: i32, s: &str, n: i32, c: u32) {
         let wide = self.bold.measure_text_width(s, n as f32);
@@ -380,6 +389,22 @@ impl Canvas {
             return None;
         }
         pixmap(image::imageops::crop_imm(&img, l, u, r - l + 1, b - u + 1).to_image())
+    }
+    pub fn track(&mut self, style: cat_settings::Track, x: i32, y: i32) {
+        use crate::prints::*;
+        let k = self.scale;
+        let image = Stamp {
+            seconds: 1,
+            shape: Shape::Cat,
+            style,
+            scale: 2. * k,
+            angle: 0.,
+            at: [0; 2],
+            strength: 1.,
+            speck: true,
+        }
+        .bitmap(0);
+        blit(&mut self.base, &image, [x as f32 * k, y as f32 * k], [52. * k, 52. * k]);
     }
     pub fn toy(&mut self, index: usize, x: i32, y: i32) {
         use cat_effects::{render_toy_icon, ToyKind};

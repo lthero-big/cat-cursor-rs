@@ -18,6 +18,8 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
             (Speed, "跟随速度"),
             (Nap, "离开时打盹"),
             (Toy, "闲置玩具"),
+            (Tracks, "脚印"),
+            (TrackTime, "脚印保留时间"),
             (Keys, "键盘互动"),
             (Bat, "闲时扒拉光标"),
             (IdleMoves, "闲置小动作"),
@@ -32,7 +34,41 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
 ];
 const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
 pub fn overflow() -> i32 {
-    (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() + 1 - 10).max(0)
+    (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() + 2 - 10).max(0)
+}
+pub fn field_enabled(f: Field, c: &Character, s: &Settings, status: &crate::update::Status) -> bool {
+    let dressable = !matches!(c.look, Look::Picture(_));
+    match f {
+        AutoUpdate => *status != crate::update::Status::Off,
+        Dot => s.hide_pointer,
+        TrackTime => s.track_seconds().is_some(),
+        Volume | ClickSound => s.sounds,
+        OutlineWidth => dressable,
+        OutlineColor => dressable && s.outline_width > 0.,
+        _ => true,
+    }
+}
+/// 返回设置项在列表中的逻辑行号，用于 Tab 跳转时自动滚动到可见范围。
+pub fn field_row(target: Field) -> Option<i32> {
+    let mut row = 0;
+    for &(_, fields) in GROUPS {
+        row += 1;
+        for &(f, _) in fields {
+            if f == target {
+                return Some(row);
+            }
+            row += if matches!(f, Toy | Tracks) { 2 } else { 1 };
+        }
+    }
+    None
+}
+/// 按界面显示顺序返回所有当前可用的数值输入项（滑动条与步进器）。
+pub fn numeric_fields(c: &Character, s: &Settings, status: &crate::update::Status) -> Vec<Field> {
+    GROUPS
+        .iter()
+        .flat_map(|(_, fields)| fields.iter().map(|(f, _)| *f))
+        .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, status))
+        .collect()
 }
 const CHAR_TOP: i32 = 138;
 impl Studio {
@@ -150,10 +186,10 @@ impl Studio {
                 p.text(-640, 356, &format!("{}是图片角色，没有可穿戴服饰的部位。", name(c)), 16, MUTED, false);
                 p.button(580, 388, 120, "选择角色", Page(0), true);
             }
-            _ => preferences(p, c, s, self.scroll, &self.status),
+            _ => preferences(p, c, s, self.scroll, &self.status, self.numeric_edit.as_mut()),
         }
         match self.popup {
-            Some(a) => wardrobe::popup(p, c, s, o, a, self.hsv, (&self.typing, self.fresh)),
+            Some(a) => wardrobe::popup(p, c, s, o, a, self.hsv, (&self.typing, self.fresh), self.color_edit.as_ref()),
             None => (),
         }
     }
@@ -207,8 +243,14 @@ fn preview(p: &mut Canvas, c: &Character, follow: bool) {
     p.line(&pointer, brown);
     p.text(-180, 567, if follow { "跟随光标" } else { "桌面宠物" }, 14, brown, true)
 }
-fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status: &crate::update::Status) {
-    let dressable = !matches!(c.look, Look::Picture(_));
+fn preferences(
+    p: &mut Canvas,
+    c: &Character,
+    s: &Settings,
+    scroll: i32,
+    status: &crate::update::Status,
+    mut active: Option<&mut input::NumericEdit>,
+) {
     p.rect(683, 93, 253, 42, 12, EDGE);
     for (j, label) in ["跟随光标", "桌面宠物"].iter().enumerate() {
         let x = 687 + 124 * j as i32;
@@ -229,43 +271,35 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
         for &(f, label) in fields {
             let y = 172 + row * 46;
             // 玩具卡片占两行，只在完整可见时接受点击。
-            row += if f == Toy { 2 } else { 1 };
-            if f == Toy && y > 563 {
+            row += if matches!(f, Toy | Tracks) { 2 } else { 1 };
+            if matches!(f, Toy | Tracks) && y > 563 {
                 continue;
             }
             if !(150..610).contains(&y) {
                 continue;
             }
-            let enabled = match f {
-                AutoUpdate => *status != crate::update::Status::Off,
-                Dot => s.hide_pointer,
-                Volume | ClickSound => s.sounds,
-                OutlineWidth => dressable,
-                OutlineColor => dressable && s.outline_width > 0.,
-                _ => true,
-            };
+            let enabled = field_enabled(f, c, s, status);
+            let fail_reason = (f == Version).then(|| status.short_reason()).flatten();
             let col = if enabled { INK } else { 0xb6aca5 };
-            p.rect(344, y - 22, 592, if f == Toy { 90 } else { 44 }, 10, WHITE);
-            p.text(365, if f == Toy { y + 23 } else { y }, label, 15, col, false);
+            let card_h = if matches!(f, Toy | Tracks) {
+                90
+            } else if fail_reason.is_some() {
+                60
+            } else {
+                44
+            };
+            let label_y = if matches!(f, Toy | Tracks) {
+                y + 23
+            } else if fail_reason.is_some() {
+                y - 2
+            } else {
+                y
+            };
+            p.rect(344, y - 22, 592, card_h, 10, WHITE);
+            p.text(365, label_y, label, 15, col, false);
             match f {
-                Size | Opacity | OutlineWidth | Volume => {
-                    let (v, t) = match f {
-                        Size => ((s.size - 36.) / 114., format!("{:.0}", s.size)),
-                        Opacity => ((s.opacity - 0.3) / 0.7, format!("{:.0}%", 100. * s.opacity)),
-                        OutlineWidth => (s.outline_width / 2., format!("{:.0}%", 100. * s.outline_width)),
-                        _ => ((s.sound_volume - 0.05) / 0.95, format!("{:.0}%", 100. * s.sound_volume)),
-                    };
-                    let x = 565 + (242. * v).round() as i32;
-                    let color = if enabled { RED } else { EDGE };
-                    p.rect(556, y - 3, 260, 6, 3, EDGE);
-                    p.rect(556, y - 3, x - 556, 6, 3, color);
-                    p.dot(x, y, 9, color);
-                    p.dot(x, y, 5, WHITE);
-                    p.panel(846, y - 16, 70, 32, false);
-                    p.text(-881, y, &t, 15, col, true);
-                    if enabled {
-                        p.hit(556, y - 21, 260, 42, Slide(f))
-                    }
+                Size | Opacity | OutlineWidth | Volume | TrackTime => {
+                    input::slider_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
                 }
                 OutlineColor => {
                     const OUTLINE_COLORS: [u32; 8] =
@@ -311,14 +345,7 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
                     }
                 }
                 Speed | SleepWait | FallWait => {
-                    let t = match f {
-                        Speed => format!("{:.0}", s.follow_speed),
-                        SleepWait => format!("{} 秒", s.sleep_wait),
-                        _ => format!("{} 秒", s.fall_wait),
-                    };
-                    p.button(775, y - 17, 40, "−", Step(f, -1), false);
-                    p.text(-846, y, &t, 15, INK, true);
-                    p.button(876, y - 17, 40, "＋", Step(f, 1), false)
+                    input::stepper_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
                 }
                 Chase => {
                     p.rect(755, y - 17, 161, 34, 10, EDGE);
@@ -330,6 +357,26 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
                         }
                         p.text(-x - 25, y, label, 14, if on { RED } else { MUTED }, true);
                         p.hit(x, y - 14, 51, 28, Limit(i))
+                    }
+                }
+                Tracks => {
+                    use cat_settings::Track::*;
+                    for (i, (mode, name)) in
+                        [(Off, "关闭"), (Snow, "雪地"), (Wet, "湿"), (Mud, "泥")].into_iter().enumerate()
+                    {
+                        let x = 454 + 78 * i as i32;
+                        let on = s.track == mode;
+                        p.panel(x, y - 16, 72, 78, on);
+                        if mode == Off {
+                            p.none(x + 36, y + 11, 14)
+                        } else {
+                            p.track(mode, x + 36, y + 11)
+                        }
+                        p.text(-x - 36, y + 45, name, 13, if on { RED } else { INK }, on);
+                        if on {
+                            p.check(x + 63, y - 7)
+                        }
+                        p.hit(x, y - 16, 72, 78, TrackPick(mode));
                     }
                 }
                 Toy => {
@@ -355,14 +402,19 @@ fn preferences(p: &mut Canvas, c: &Character, s: &Settings, scroll: i32, status:
                     }
                 }
                 Version => {
-                    p.text(446, y, crate::update::VERSION, 15, MUTED, false);
+                    let vy = if fail_reason.is_some() { y - 2 } else { y };
+                    p.text(446, vy, crate::update::VERSION, 15, MUTED, false);
                     let (text, active) = status.menu();
                     if active {
                         let action =
                             if matches!(status, crate::update::Status::Ready(_)) { InstallUpdate } else { CheckUpdate };
-                        p.button(609, y - 17, 307, &text, action, true)
+                        p.button(609, vy - 17, 307, &text, action, true)
                     } else {
-                        p.text(-762, y, &text, 14, MUTED, false)
+                        p.text(-762, vy, &text, 14, MUTED, false)
+                    }
+                    if let Some(why) = fail_reason {
+                        p.dot(369, y + 26, 3, input::ERROR);
+                        p.text_fit(379, y + 26, 536, &format!("原因：{why}"), 12, input::ERROR, false);
                     }
                 }
                 _ => {
