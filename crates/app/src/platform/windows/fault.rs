@@ -7,6 +7,7 @@
 //! | `studio-gpu` | 设置窗口打不开显卡 |
 //! | `studio-lost` | 设置窗口显示后丢失显卡设备 |
 //! | `display` | 小猫丢失显卡设备，且前三次重建失败 |
+//! | `pet-menu-error` | 自绘宠物右键菜单创建失败，测试退回系统菜单 |
 use super::{present::Presenter, Result};
 
 pub fn on(name: &str) -> bool {

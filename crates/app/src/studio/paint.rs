@@ -1,5 +1,5 @@
 use super::*;
-use cat_effects::{FontData, FontSet};
+use cat_effects::FontSet;
 use std::collections::HashMap;
 use tiny_skia::{
     FillRule, FilterQuality, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pattern, PixmapPaint, Point,
@@ -49,27 +49,7 @@ pub struct Canvas {
 }
 use wardrobe::rgb;
 fn font(bold: bool) -> Result<FontSet, String> {
-    let mut fonts = FontSet::new();
-    let dir =
-        std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
-    for (path, index) in [
-        (dir.join(if bold { "msyhbd.ttc" } else { "msyh.ttc" }), 0),
-        (dir.join("simsun.ttc"), 0),
-        (
-            std::path::PathBuf::from(if bold {
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
-            } else {
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
-            }),
-            2,
-        ),
-    ] {
-        if let Ok(f) = FontData::from_file(path, index) {
-            fonts.push(f);
-            return Ok(fonts);
-        }
-    }
-    Err("未找到中文字体，请安装简体中文字体".into())
+    crate::fonts::ui_font(bold)
 }
 /// 试衣用的素色猫，只用来衬托服装。
 fn doll() -> Character {
