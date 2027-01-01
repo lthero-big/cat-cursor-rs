@@ -145,6 +145,7 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
         case FEATHER: {
             if part == BODY || part == NECK || part == TAIL { m = ramp(-0.2, 0.45, -dorsal + 0.12) * 0.75; }
             if part == FORELOW || part == HINDLOW || part == PAW { m = 0.45; }
+            if part == FORELEG { m = 0.45 * u.head_u.w; }
             if part == MUZZLE { m = 0.30; }
         }
         default: {}
@@ -156,7 +157,7 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, aa: f32) -> vec3f {
     var col = base;
     let radius = u.head_c.w; let pupil = u.p2.z; let size = 0.245 * u.p2.w;
     if abs(l) < 1 {
-        let e = vec2f(abs(l) - 0.43, up - 0.03) / size;
+        let e = vec2f(abs(l) - u.head_l.w, up - 0.03) / size;
         let fw = max(aa / radius / size * 1.1 / max(0.3, abs(f)), 0.02);
         let open = u.p1.w;
         var mode = i32(u.p1.z);
@@ -271,7 +272,13 @@ fn apply_coats(base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Prim, aa: f32) 
         var d = 99.0;
         if c0.range.y >= 1.4 {
             if part == FORELEG {
-                d = -99.0;
+                // 两足角色（u.head_u.w > 0.5）统一走短袖：只覆盖翅根 0..0.44，袖口留给第二层，杜绝肘部圆球断袖
+                if u.head_u.w > 0.5 {
+                    let arm_along = dot(sp - w.a.xyz, nb) / nl;
+                    d = arm_along - 0.44 * nl;
+                } else {
+                    d = -99.0;
+                }
             } else if part == NECK {
                 d = d_neck;
             } else if part == BODY || part == HINDLEG {
@@ -623,7 +630,8 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
         }
         if part < PAW && part != HEAD {
             let bone = w.b.xyz - w.a.xyz; let len = max(length(bone), 1e-3);
-            let along = dot(vec3f(p, best) - w.a.xyz, bone) / len;
+            let z_pos = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3 && u.head_u.w > 0.5);
+            let along = dot(vec3f(p, z_pos) - w.a.xyz, bone) / len;
             col = wear(u.paint[part], col, along, len, nrm.y, aa);
             if u.coat[0].color.w > 0.0 || u.coat[1].color.w > 0.0 {
                 let surf_z = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3);
@@ -645,7 +653,7 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
         col = mix(col, u.line.rgb, cover(abs(leg_d - 0.4) - 0.25, aa) * 0.55);
     }
 
-    if is_head && hh > 0 && f > 0 { col = draw_face(col, l, up, f, aa); }
+    if is_head && hh > 0.08 * u.head_u.w && f > 0 { col = draw_face(col, l, up, f, aa); }
     if u.nose.w > 0 && is_head && F.z > -0.25 {
         let c = u.head_c.xy + (F.xy * u.nose.w - u.head_u.xy * u.p4.z) * radius;
         let size = vec2f(u.p4.x * max(0.55, abs(F.z)), u.p4.y);

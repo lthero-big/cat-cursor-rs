@@ -556,7 +556,7 @@ fn follow_mouse(
                 follow: s.follow_cursor,
                 ball: ball.yarn.is_present(),
                 feeding: scene.cat.food().is_some(),
-                dress: matches!(scene.character.look, cat_core::Look::Quadruped(_)),
+                dress: !matches!(scene.character.look, cat_core::Look::Picture(_)),
                 ready: matches!(updates.status(), Status::Ready(_)),
             };
             let anchor = pet_click.unwrap_or(at);

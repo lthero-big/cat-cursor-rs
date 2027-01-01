@@ -257,16 +257,16 @@ fn typing_transitions_are_smooth() {
         body.snap(&cat.state);
         for n in 0..1600 {
             let input = match n {
-                0..900 => at(500., 500.),                                                    // 进入 Play
-                900..1020 => MouseSample { typed: n % 12 == 0, ..at(500., 500.) },           // 慢速打字打断玩具
-                1020..1120 => MouseSample { typed: n % 2 == 0, ..at(500., 500.) },           // 高速连打
-                1120..1260 => at(500., 500.),                                                // 停手自然收起
-                1260..1340 => MouseSample { typed: n % 5 == 0, ..at(500., 500.) },           // 再次进入打字
-                1340..1390 => at(820., 680.),                                                // 突然大范围移动打断
-                1390..1460 => MouseSample { typed: n % 4 == 0, ..at(820., 680.) },           // 停稳后再打字
-                1460 => MouseSample { left: true, left_clicks: 1, ..at(820., 680.) },        // 点击打断
-                1461..1520 => MouseSample { typed: n % 5 == 0, ..at(820., 680.) },           // 再进入打字
-                1520..1550 => MouseSample { scroll: 5.0, ..at(820., 680.) },                 // 滚轮打断
+                0..900 => at(500., 500.),                                             // 进入 Play
+                900..1020 => MouseSample { typed: n % 12 == 0, ..at(500., 500.) },    // 慢速打字打断玩具
+                1020..1120 => MouseSample { typed: n % 2 == 0, ..at(500., 500.) },    // 高速连打
+                1120..1260 => at(500., 500.),                                         // 停手自然收起
+                1260..1340 => MouseSample { typed: n % 5 == 0, ..at(500., 500.) },    // 再次进入打字
+                1340..1390 => at(820., 680.),                                         // 突然大范围移动打断
+                1390..1460 => MouseSample { typed: n % 4 == 0, ..at(820., 680.) },    // 停稳后再打字
+                1460 => MouseSample { left: true, left_clicks: 1, ..at(820., 680.) }, // 点击打断
+                1461..1520 => MouseSample { typed: n % 5 == 0, ..at(820., 680.) },    // 再进入打字
+                1520..1550 => MouseSample { scroll: 5.0, ..at(820., 680.) },          // 滚轮打断
                 _ => at(820., 680.),
             };
             check(&mut cat, &mut body, input, &format!("typing-follow-{}", c.id), n);
@@ -646,8 +646,8 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
                                                 let mx = 0.5 * (cax + cbx);
                                                 let my = 0.5 * (cay + cby);
                                                 let mz = 0.5 * (caz + cbz);
-                                                let d = ((bx - mx).powi(2) + (by - my).powi(2) + (bz - mz).powi(2))
-                                                    .sqrt();
+                                                let d =
+                                                    ((bx - mx).powi(2) + (by - my).powi(2) + (bz - mz).powi(2)).sqrt();
                                                 assert!(
                                                     d > tp.b[3] + cp.b[3] * 0.5,
                                                     "{} t0={start_time} seg={idx} 尾巴与服装/背饰相撞: d={d:.2}",
@@ -668,11 +668,7 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
                                     .find(|p| (p.info[0] - 9.0).abs() < 0.1 || (p.info[0] - 11.0).abs() < 0.1)
                                     .unwrap_or_else(|| panic!("{} 应画出短尾", c.id));
                                 let (_, _, bz) = unproject_local(tp.b, heading);
-                                assert!(
-                                    bz >= 10.0 && bz <= 26.0,
-                                    "{} t0={start_time} 短尾高度异常: z={bz:.2}",
-                                    c.id
-                                );
+                                assert!(bz >= 10.0 && bz <= 26.0, "{} t0={start_time} 短尾高度异常: z={bz:.2}", c.id);
                             }
                         }
                     }
@@ -683,18 +679,10 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
                 assert!(tip_samples.len() >= start_times.len());
                 let z_min = tip_samples.iter().map(|p| p.2).fold(f32::INFINITY, f32::min);
                 let z_max = tip_samples.iter().map(|p| p.2).fold(f32::NEG_INFINITY, f32::max);
-                assert!(
-                    z_max - z_min < 0.5,
-                    "{} 不同开始时刻的尾尖高度不一致: [{z_min:.2}, {z_max:.2}]",
-                    c.id
-                );
+                assert!(z_max - z_min < 0.5, "{} 不同开始时刻的尾尖高度不一致: [{z_min:.2}, {z_max:.2}]", c.id);
                 let y_min = tip_samples.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
                 let y_max = tip_samples.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
-                assert!(
-                    y_max - y_min < 6.0,
-                    "{} 不同开始时刻的尾尖横向摆动过大: [{y_min:.2}, {y_max:.2}]",
-                    c.id
-                );
+                assert!(y_max - y_min < 6.0, "{} 不同开始时刻的尾尖横向摆动过大: [{y_min:.2}, {y_max:.2}]", c.id);
             }
         }
     }
@@ -703,7 +691,7 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
 /// 桌宠看着光标绕圈、跳到对侧，以及走回原位后转身，画面都不跳。
 #[test]
 fn pet_turns_without_jumps() {
-    for c in with_picture(&["midnight", "puppy", "corgi"]) {
+    for c in with_picture(&["midnight", "puppy", "corgi", "duck"]) {
         let c = &c;
         let mut cat = Follower::new(c.anchor, 7);
         cat.size = 0.72;
@@ -834,7 +822,11 @@ fn new_dogs_tail_position_and_up_stay_smooth_across_sleep_wake_fall_start() {
         for n in 0..(secs * 60.0) as usize {
             let t = n as f64 / 60.0;
             let p = if script == 0 {
-                if t < 85.0 { p2(500., 500.) } else { p2(900., 500.) }
+                if t < 85.0 {
+                    p2(500., 500.)
+                } else {
+                    p2(900., 500.)
+                }
             } else if t > 2.0 && t < 7.0 {
                 p2(500. + 300. * (t * 14.).cos(), 500. + 300. * (t * 14.).sin())
             } else {
@@ -852,11 +844,7 @@ fn new_dogs_tail_position_and_up_stay_smooth_across_sleep_wake_fall_start() {
                     .zip(&ups)
                     .map(|(a, b)| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1., 1.).acos().to_degrees())
                     .fold(0.0f32, f32::max);
-                let mv = prev_p
-                    .iter()
-                    .zip(&pos)
-                    .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
-                    .fold(0.0f32, f32::max);
+                let mv = prev_p.iter().zip(&pos).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).fold(0.0f32, f32::max);
                 if mv > max_mv {
                     max_mv = mv;
                     mv_at = format!("t={t:.2} {prev_act:?}->{:?}", cat.state.act);
@@ -895,4 +883,157 @@ fn new_dogs_tail_position_and_up_stay_smooth_across_sleep_wake_fall_start() {
             "{id} 晕倒/起步尾巴 up 变化 {fall_deg:.1}° ({fall_deg_at}) 明显大于小狗基准 {base_fall_deg:.1}°"
         );
     }
+}
+
+/// 柯尔鸭在睡着、睡醒、晕倒起步、进食、叫声、打字与全部闲置小动作过渡中，
+/// 尾巴、翅膀与嘴的位置和朝向都连续变化，不出现单帧跳变或瞬间翻转。
+#[test]
+fn call_duck_tail_wings_and_beak_stay_smooth_across_transitions() {
+    let duck = builtins().into_iter().find(|c| c.id == "duck").expect("内置应有柯尔鸭");
+
+    #[derive(Clone)]
+    struct Parts {
+        tail: Vec<([f32; 4], [f32; 4], [f32; 4])>,
+        wings: Vec<([f32; 4], [f32; 4], [f32; 4])>,
+        beak: Vec<([f32; 4], [f32; 4], [f32; 4])>,
+    }
+
+    let extract = |body: &Puppet, state: &State| -> Parts {
+        let Drawing::Rig(r) = body.draw(state) else { unreachable!() };
+        let pick = |part: f32| {
+            r.prims.iter().filter(|p| (p.info[0] - part).abs() < 0.1).map(|p| (p.a, p.b, p.up)).collect::<Vec<_>>()
+        };
+        let mut wings = pick(3.0); // 翅根 2 段 (Foreleg)
+        wings.extend(pick(4.0)); // 翅尖 2 段 (Forelow)
+        let mut beak = pick(11.0); // 上嘴 1 段 (Trim)
+        beak.extend(pick(10.0)); // 下嘴 1 段 (Cloth, 裸身无服装)
+        Parts { tail: pick(9.0), wings, beak }
+    };
+
+    let seg_dir = |a: [f32; 4], b: [f32; 4]| {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let dz = b[2] - a[2];
+        let l = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-5);
+        [dx / l, dy / l, dz / l]
+    };
+
+    let angle_deg =
+        |u: [f32; 3], v: [f32; 3]| (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]).clamp(-1.0, 1.0).acos().to_degrees();
+
+    let check_script = |label: &str, secs: f64, feed_input: &dyn Fn(f64, usize) -> MouseSample| {
+        let mut cat = Follower::new(duck.anchor, 7);
+        cat.size = 0.72;
+        cat.toy = Plaything::None;
+        cat.idle_moves = true;
+        cat.keyboard_interact = true;
+        cat.jump(p2(500., 500.));
+        let mut body = Puppet::new(&duck);
+        body.snap(&cat.state);
+
+        let mut prev: Option<(Act, Parts)> = None;
+        let (mut max_tail_mv, mut max_tail_deg) = (0.0f32, 0.0f32);
+        let (mut max_wing_mv, mut max_wing_deg, mut max_wing_dr) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut max_beak_mv, mut max_beak_deg) = (0.0f32, 0.0f32);
+
+        for n in 0..(secs * 60.0) as usize {
+            let t = n as f64 / 60.0;
+            let sample = feed_input(t, n);
+            cat.step(DT, &sample, &mut body);
+            let now = extract(&body, &cat.state);
+            assert_eq!(now.tail.len(), 2, "{label} 尾巴图元数应恒定");
+            assert_eq!(now.wings.len(), 4, "{label} 翅膀图元数应恒定");
+            assert_eq!(now.beak.len(), 4, "{label} 鸭嘴图元数应恒定");
+
+            if let Some((prev_act, old)) = &prev {
+                let measure_group =
+                    |a: &[([f32; 4], [f32; 4], [f32; 4])], b: &[([f32; 4], [f32; 4], [f32; 4])]| -> (f32, f32, f32) {
+                        let mut mv = 0.0f32;
+                        let mut deg = 0.0f32;
+                        let mut dr = 0.0f32;
+                        for ((pa0, pb0, up0), (pa1, pb1, up1)) in a.iter().zip(b) {
+                            mv = mv.max((pa0[0] - pa1[0]).hypot(pa0[1] - pa1[1]));
+                            mv = mv.max((pb0[0] - pb1[0]).hypot(pb0[1] - pb1[1]));
+                            dr = dr.max((pa0[3] - pa1[3]).abs()).max((pb0[3] - pb1[3]).abs());
+                            let u0 = [up0[0], up0[1], up0[2]];
+                            let u1 = [up1[0], up1[1], up1[2]];
+                            deg = deg.max(angle_deg(u0, u1));
+                            deg = deg.max(angle_deg(seg_dir(*pa0, *pb0), seg_dir(*pa1, *pb1)));
+                        }
+                        (mv, deg, dr)
+                    };
+                let (tmv, tdeg, _) = measure_group(&old.tail, &now.tail);
+                let (wmv, wdeg, wdr) = measure_group(&old.wings, &now.wings);
+                let (bmv, bdeg, _) = measure_group(&old.beak, &now.beak);
+                max_tail_mv = max_tail_mv.max(tmv);
+                max_tail_deg = max_tail_deg.max(tdeg);
+                max_wing_mv = max_wing_mv.max(wmv);
+                max_wing_deg = max_wing_deg.max(wdeg);
+                max_wing_dr = max_wing_dr.max(wdr);
+                max_beak_mv = max_beak_mv.max(bmv);
+                max_beak_deg = max_beak_deg.max(bdeg);
+
+                // 单帧不得发生剧烈硬切（含翅膀粗细半径平滑过渡，排除晕倒高速自旋时固有的角速度）
+                let fast_spin =
+                    matches!(cat.state.act, Act::Fall | Act::Roll) || matches!(prev_act, Act::Fall | Act::Roll);
+                let mv_lim = if fast_spin { 26.0 } else { 15.0 };
+                let deg_lim = if fast_spin { 45.0 } else { 25.0 };
+                assert!(
+                    tmv <= mv_lim && tdeg <= deg_lim,
+                    "{label} t={t:.2} {prev_act:?}->{:?} 尾巴单帧跳变: mv={tmv:.2}px deg={tdeg:.1}°",
+                    cat.state.act
+                );
+                assert!(
+                    wmv <= mv_lim + 3.0 && wdeg <= deg_lim + 5.0 && wdr <= 0.25,
+                    "{label} t={t:.2} {prev_act:?}->{:?} 翅膀单帧跳变: mv={wmv:.2}px deg={wdeg:.1}° dr={wdr:.2}",
+                    cat.state.act
+                );
+                assert!(
+                    bmv <= mv_lim && bdeg <= deg_lim + 5.0,
+                    "{label} t={t:.2} {prev_act:?}->{:?} 鸭嘴单帧跳变: mv={bmv:.2}px deg={bdeg:.1}°",
+                    cat.state.act
+                );
+            }
+            prev = Some((cat.state.act, now));
+        }
+        eprintln!(
+            "duck[{label}] max_mv/deg: tail=({max_tail_mv:.2}px,{max_tail_deg:.1}°) wings=({max_wing_mv:.2}px,{max_wing_deg:.1}°,dr={max_wing_dr:.2}) beak=({max_beak_mv:.2}px,{max_beak_deg:.1}°)"
+        );
+    };
+
+    // 1. 静止 -> 闲置小动作 -> 坐 -> 睡着 -> 醒来起步追光标
+    check_script("sleep-wake-start", 95.0, &|t, _| MouseSample {
+        p: if t < 82.0 { p2(500., 500.) } else { p2(900., 500.) },
+        ..Default::default()
+    });
+    // 2. 猛晃晕倒 -> 起身缓冲 -> 走路追光标
+    check_script("fall-recover-walk", 16.0, &|t, _| MouseSample {
+        p: if t > 1.5 && t < 5.5 {
+            p2(500. + 300. * (t * 14.).cos(), 500. + 300. * (t * 14.).sin())
+        } else if t > 11.0 {
+            p2(820., 500.)
+        } else {
+            p2(500., 500.)
+        },
+        ..Default::default()
+    });
+    // 3. 叫声 + 点击 + 打字（15 区切换）+ 滚动 + 走跑切换
+    check_script("quack-click-type-roll", 14.0, &|t, n| {
+        let mut m = MouseSample { p: p2(500., 500.), ..Default::default() };
+        if n == 60 {
+            m.volume = Some(0.8);
+        } else if n == 150 {
+            m.left_clicks = 1;
+        } else if n == 210 {
+            m.right_clicks = 1;
+        } else if (280..460).contains(&n) && n % 8 == 0 {
+            m.typed = true;
+            m.key_zone = Some(KeyZone::ALL[(n / 8) % 15]);
+        } else if (520..560).contains(&n) {
+            m.scroll = 2.0;
+        } else if t > 10.5 {
+            m.p = p2(500. + 240. * (t - 10.5), 500.);
+        }
+        m
+    });
 }

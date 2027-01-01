@@ -1,4 +1,5 @@
 use crate::{
+    biped::*,
     picture::{PictureSpec, Placement},
     quadruped::*,
     reader::{self, hex, number, LoadError, Obj},
@@ -91,6 +92,7 @@ pub struct Anchor {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {
     Quadruped(Box<QuadrupedSpec>),
+    Biped(Box<BipedSpec>),
     Picture(PictureSpec),
 }
 
@@ -99,6 +101,7 @@ impl Character {
     pub fn color_slots(&self) -> Vec<ColorSlot> {
         match &self.look {
             Look::Quadruped(s) => s.color_slots(),
+            Look::Biped(s) => s.color_slots(),
             Look::Picture(_) => Vec::new(),
         }
     }
@@ -111,7 +114,7 @@ impl Character {
     ) -> Result<Character, LoadError> {
         let map = reader::document(file, json, SCHEMA_VERSION)?;
         // 类型都不对时，其余字段无从检查，只报告这一条
-        const KINDS: [(&str, ReadLook); 2] = [("quadruped", quadruped), ("picture", picture)];
+        const KINDS: [(&str, ReadLook); 3] = [("quadruped", quadruped), ("biped", biped), ("picture", picture)];
         if !KINDS.iter().any(|k| map.get("kind").and_then(Value::as_str) == Some(k.0)) {
             let problems = RefCell::new(Vec::new());
             Obj::new(&map, &problems).choice("kind", &KINDS);
@@ -126,7 +129,7 @@ impl Character {
             });
             let default_category = match &look {
                 Look::Picture(_) => Category::Custom,
-                Look::Quadruped(_) => Category::Other,
+                Look::Quadruped(_) | Look::Biped(_) => Category::Other,
             };
             let category = o.maybe_choice("category", &CATEGORIES).unwrap_or(default_category);
             Character {
@@ -154,6 +157,29 @@ impl Character {
                     .sum();
                 s.bare_prims() + clothes
             }
+            Look::Biped(s) => {
+                let clothes: usize = crate::Slot::ALL
+                    .into_iter()
+                    .map(|slot| {
+                        let mut cost = wardrobe.max_slot_cost(slot);
+                        if slot == crate::Slot::Eyes
+                            && wardrobe.in_slot(slot).any(|g| {
+                                !g.shapes.iter().any(|sh| {
+                                    matches!(
+                                        sh,
+                                        crate::Shape::Ring { .. } | crate::Shape::Capsule { mirror: true, .. }
+                                    )
+                                })
+                            })
+                        {
+                            // 两足角色的海盗眼罩按头表面生成 12 段（2 眼罩 + 10 连续绕脑后绑带）
+                            cost = cost.max(12);
+                        }
+                        cost * if slot == crate::Slot::Feet { 2 } else { 1 }
+                    })
+                    .sum();
+                s.bare_prims() + clothes
+            }
         }
     }
 
@@ -173,6 +199,7 @@ impl Character {
         }
         match &self.look {
             Look::Quadruped(s) => quadruped_json(s, &mut v),
+            Look::Biped(s) => biped_json(s, &mut v),
             Look::Picture(s) => {
                 v["kind"] = "picture".into();
                 v["outline"] = json!({ "color": hex(s.outline), "width": number(s.outline_width) });
@@ -303,6 +330,100 @@ fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
     v["outline"] = json!({ "color": hex(s.outline), "width": number(s.outline_width) });
 }
 
+fn biped_json(s: &BipedSpec, v: &mut Value) {
+    v["kind"] = "biped".into();
+    v["footprint"] = name_of(&FOOTPRINTS, s.footprint).into();
+    let mut body = json!({ "chub": number(s.chub), "head": number(s.head) });
+    if (s.belly - 1.0).abs() > 1e-6 {
+        body["belly"] = number(s.belly);
+    }
+    if (s.head_width - 1.0).abs() > 1e-6 {
+        body["head_width"] = number(s.head_width);
+    }
+    if (s.eye_sep - 0.43).abs() > 1e-6 {
+        body["eye_sep"] = number(s.eye_sep);
+    }
+    v["body"] = body;
+    v["coat"] = json!({
+        "pattern": name_of(&PATTERNS, s.coat.pattern),
+        "fur": hex(s.coat.fur),
+        "fur2": hex(s.coat.fur2),
+        "socks": s.coat.socks.map(hex),
+        "blaze": s.coat.blaze,
+    });
+    v["eyes"] = json!({
+        "color": hex(s.eyes.color),
+        "pupil": hex(s.eyes.pupil),
+        "pupil_size": number(s.eyes.pupil_size),
+        "size": number(s.eyes.size),
+    });
+    if let Some(e) = &s.ears {
+        v["ears"] = json!({
+            "shape": name_of(&EAR_SHAPES, e.shape),
+            "size": number(e.size),
+            "inner": e.inner.map(hex),
+            "both_marked": e.both_marked,
+        });
+    }
+    if let Some(b) = &s.bill {
+        v["bill"] = json!({
+            "width": number(b.width),
+            "length": number(b.length),
+            "thickness": number(b.thickness),
+            "drop": number(b.drop),
+            "color": hex(b.color),
+            "lower_color": b.lower_color.map(hex),
+        });
+    }
+    if let Some(m) = &s.muzzle {
+        let mut muzzle = json!({
+            "base_radius": number(m.base_radius),
+            "length": number(m.length),
+            "tip_radius": number(m.tip_radius),
+            "drop": number(m.drop),
+            "blend": number(m.blend),
+            "color": m.color.map(hex),
+        });
+        if m.jowls > 0.0 {
+            muzzle["jowls"] = number(m.jowls);
+        }
+        v["muzzle"] = muzzle;
+    }
+    if let Some(n) = &s.nose {
+        let mut nose = json!({
+            "reach": number(n.reach),
+            "drop": number(n.drop),
+            "width": number(n.width),
+            "height": number(n.height),
+            "color": hex(n.color),
+        });
+        if n.smile {
+            nose["smile"] = true.into();
+        }
+        v["nose"] = nose;
+    }
+    v["arms"] = match s.arms {
+        ArmStyle::Wing { span, width } => json!({ "shape": "wing", "span": number(span), "width": number(width) }),
+        ArmStyle::Arm { length, thickness } => {
+            json!({ "shape": "arm", "length": number(length), "thickness": number(thickness) })
+        }
+    };
+    v["feet"] = match s.feet {
+        FootStyle::Webbed { width, length } => {
+            json!({ "shape": "webbed", "width": number(width), "length": number(length) })
+        }
+        FootStyle::Paw { length, radius } => {
+            json!({ "shape": "paw", "length": number(length), "radius": number(radius) })
+        }
+    };
+    v["tail"] = match s.tail {
+        BipedTail::None => json!({ "shape": "none" }),
+        BipedTail::Tuft { size, lift } => json!({ "shape": "tuft", "size": number(size), "lift": number(lift) }),
+        BipedTail::Puff { size, white } => json!({ "shape": "puff", "size": number(size), "white": white }),
+    };
+    v["outline"] = json!({ "color": hex(s.outline), "width": number(s.outline_width) });
+}
+
 type ImageSource<'a> = &'a mut dyn FnMut(&str) -> Result<Vec<u8>, String>;
 type ReadLook = fn(&Obj, ImageSource) -> Look;
 
@@ -377,6 +498,100 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
             } else {
                 Tail::Puff { size: o.num("size", 0.1, 3.0), white: o.flag("white") }
             }
+        }),
+        outline,
+        outline_width,
+    }))
+}
+
+fn biped(o: &Obj, _: ImageSource) -> Look {
+    let (chub, belly, head, head_width, eye_sep) = o.group("body", |o| {
+        (
+            o.num("chub", 0.5, 2.0),
+            o.num_or("belly", 0.6, 1.6, 1.0),
+            o.num("head", 0.5, 2.0),
+            o.num_or("head_width", 0.7, 1.5, 1.0),
+            o.num_or("eye_sep", 0.35, 0.72, 0.43),
+        )
+    });
+    let (outline, outline_width) = o.group("outline", |o| (o.color("color"), o.num("width", 0.0, 4.0)));
+    let feet = o.group("feet", |o| {
+        if o.choice("shape", &[("webbed", true), ("paw", false)]) {
+            FootStyle::Webbed { width: o.num_or("width", 0.5, 1.8, 1.0), length: o.num_or("length", 0.5, 1.8, 1.0) }
+        } else {
+            FootStyle::Paw {
+                length: o.num_or("length", 3.0, 14.0, 6.0),
+                radius: o.num_or("radius", 2.0, 10.0, 5.5),
+            }
+        }
+    });
+    let footprint = o.choice_or("footprint", FOOTPRINTS);
+    Look::Biped(Box::new(BipedSpec {
+        footprint,
+        chub,
+        belly,
+        head,
+        head_width,
+        eye_sep,
+        coat: o.group("coat", |o| Coat {
+            pattern: o.choice("pattern", &PATTERNS),
+            fur: o.color("fur"),
+            fur2: o.color("fur2"),
+            socks: o.maybe_color("socks"),
+            blaze: o.flag("blaze"),
+        }),
+        eyes: o.group("eyes", |o| EyeSpec {
+            color: o.color("color"),
+            pupil: o.color("pupil"),
+            pupil_size: o.num("pupil_size", 0.0, 1.0),
+            size: o.num("size", 0.3, 2.0),
+        }),
+        ears: o.maybe_group("ears", |o| Ears {
+            shape: o.choice("shape", &EAR_SHAPES),
+            size: o.num("size", 0.2, 2.0),
+            inner: o.maybe_color("inner"),
+            both_marked: o.flag("both_marked"),
+        }),
+        bill: o.maybe_group("bill", |o| Bill {
+            width: o.num("width", 1.5, 12.0),
+            length: o.num("length", 12.0, 34.0),
+            thickness: o.num("thickness", 1.5, 10.0),
+            drop: o.num("drop", -4.0, 14.0),
+            color: o.color("color"),
+            lower_color: o.maybe_color("lower_color"),
+        }),
+        muzzle: o.maybe_group("muzzle", |o| Muzzle {
+            base_radius: o.num("base_radius", 1.0, 18.0),
+            length: o.num("length", 0.0, 40.0),
+            tip_radius: o.num("tip_radius", 0.5, 18.0),
+            drop: o.num("drop", -10.0, 20.0),
+            blend: o.num("blend", 0.0, 10.0),
+            color: o.maybe_color("color"),
+            jowls: o.num_or("jowls", 0.0, 1.0, 0.0),
+        }),
+        nose: o.maybe_group("nose", |o| Nose {
+            reach: o.num("reach", 0.5, 2.5),
+            drop: o.num("drop", -1.0, 1.0),
+            width: o.num("width", 0.01, 0.6),
+            height: o.num("height", 0.01, 0.6),
+            color: o.color("color"),
+            smile: o.flag("smile"),
+        }),
+        arms: o.group("arms", |o| {
+            if o.choice("shape", &[("wing", true), ("arm", false)]) {
+                ArmStyle::Wing { span: o.num_or("span", 0.5, 1.8, 1.0), width: o.num_or("width", 0.5, 1.8, 1.0) }
+            } else {
+                ArmStyle::Arm {
+                    length: o.num_or("length", 0.5, 1.8, 1.0),
+                    thickness: o.num_or("thickness", 0.5, 1.8, 1.0),
+                }
+            }
+        }),
+        feet,
+        tail: o.group("tail", |o| match o.choice("shape", &[("none", 0), ("tuft", 1), ("puff", 2)]) {
+            0 => BipedTail::None,
+            1 => BipedTail::Tuft { size: o.num_or("size", 0.2, 2.0, 1.0), lift: o.num_or("lift", 0.2, 2.0, 1.0) },
+            _ => BipedTail::Puff { size: o.num("size", 0.1, 3.0), white: o.flag("white") },
         }),
         outline,
         outline_width,

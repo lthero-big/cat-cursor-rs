@@ -57,6 +57,7 @@ pub fn name(c: &Character) -> &str {
         "samoyed" => "萨摩耶",
         "frenchie" => "法斗",
         "poodle" => "泰迪",
+        "duck" => "柯尔鸭",
         _ => &c.name,
     }
 }
@@ -727,6 +728,7 @@ impl Studio {
                         let c = &self.all[selected(&self.settings, &self.all)];
                         let base = match &c.look {
                             Look::Quadruped(q) => wardrobe::hex(q.outline),
+                            Look::Biped(b) => wardrobe::hex(b.outline),
                             Look::Picture(p) => wardrobe::hex(p.outline),
                         };
                         let color = self.settings.outline_hex().unwrap_or(base);
@@ -1509,17 +1511,27 @@ mod tests {
         ui.wheel(-100);
         ui.frame(0.6);
         assert_eq!(ui.scroll, 0);
-        // 角色页超过三行时可以滚动选到底部新狗，滚出顶部的卡片不再响应点击
+        // 角色页超过三行时可以滚动选到底部新狗和柯尔鸭，滚出顶部的卡片不再响应点击
         press(&mut ui, Page(0));
-        assert_eq!(ui.all.len(), 20);
+        assert_eq!(ui.all.len(), 21);
         assert!(ui.all.iter().all(|c| c.id != "frog"));
         let poodle = ui.all.iter().position(|c| c.id == "poodle").unwrap();
+        let duck = ui.all.iter().position(|c| c.id == "duck").unwrap();
+        assert_eq!(name(&ui.all[duck]), "柯尔鸭");
         ui.wheel(5);
         ui.frame(0.6);
         assert!(ui.scroll > 0);
         assert!(ui.canvas.hits.iter().all(|(r, a)| !matches!(a, Pick(_)) || r.y >= pages::CHAR_TOP));
         press(&mut ui, Pick(poodle));
         assert_eq!(ui.settings.selected, "poodle");
+        ui.wheel(5);
+        ui.frame(0.6);
+        press(&mut ui, Pick(duck));
+        assert_eq!(ui.settings.selected, "duck");
+        // 柯尔鸭支持完整换装（含两只脚鞋子）
+        press(&mut ui, Page(1));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| matches!(a, Tab(_))));
+        press(&mut ui, Page(0));
         ui.wheel(-100);
         ui.frame(0.6);
         assert_eq!(ui.scroll, 0);
@@ -1539,7 +1551,7 @@ mod tests {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
         use cat_core::Category;
-        // 没有角色的分类（鸭、自定义）不显示
+        // 没有角色的分类（自定义）不显示；内置柯尔鸭属于“鸭”分类，自动出现
         let shown_cats = |ui: &Studio| -> Vec<Option<Category>> {
             ui.canvas
                 .hits
@@ -1550,7 +1562,25 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(shown_cats(&ui), vec![None, Some(Category::Cat), Some(Category::Dog), Some(Category::Other)]);
+        assert_eq!(
+            shown_cats(&ui),
+            vec![None, Some(Category::Cat), Some(Category::Dog), Some(Category::Other), Some(Category::Duck)]
+        );
+
+        // 切到“鸭”分类：只显示柯尔鸭，不改变当前选中的橘猫
+        press(&mut ui, CategoryFilter(Some(Category::Duck)));
+        assert_eq!(ui.settings.character_category, "duck");
+        assert_eq!(ui.settings.selected, "marmalade");
+        let duck_ids: Vec<&str> = ui
+            .canvas
+            .hits
+            .iter()
+            .filter_map(|(_, a)| match a {
+                Pick(idx) => Some(ui.all[*idx].id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(duck_ids, vec!["duck"]);
 
         // 切到“狗”分类：只显示狗，不改变当前选中的橘猫，并记住该分类
         press(&mut ui, CategoryFilter(Some(Category::Dog)));
@@ -1574,17 +1604,12 @@ mod tests {
         assert_eq!(pages::active_category(&reopened.settings, &reopened.all), Some(Category::Dog));
 
         let mut missing_cat = ui.settings.clone();
-        missing_cat.character_category = "duck".into();
+        missing_cat.character_category = "custom".into();
         let mut fallback = Studio::new(missing_cat, 1.0, cat_render::Offscreen::new().unwrap()).unwrap();
         fallback.frame(0.6);
         assert_eq!(pages::active_category(&fallback.settings, &fallback.all), None);
 
-        // 加入自定义图片角色与鸭角色后，对应分类自动出现
-        let mut duck = ui.all[0].clone();
-        duck.id = "call-duck".into();
-        duck.name = "柯尔鸭".into();
-        duck.category = Category::Duck;
-        ui.all.push(duck);
+        // 加入自定义图片角色后，“自定义”分类自动出现
         ui.all.push(sample_picture_character());
         ui.dirty = true;
         ui.frame(0.6);
@@ -1890,7 +1915,7 @@ mod tests {
         let mut new_cat = ui.all[0].clone();
         new_cat.id = "pack-cat".into();
         new_cat.name = "云朵猫".into();
-        new_cat.category = cat_core::Category::Duck;
+        new_cat.category = cat_core::Category::Custom;
         let mut new_hat = Wardrobe::builtin().in_slot(Slot::Head).next().unwrap().clone();
         new_hat.id = "pack-hat".into();
         new_hat.name = "星光帽".into();
@@ -1908,8 +1933,8 @@ mod tests {
         ui.set_catalog(&catalog);
         press(&mut ui, Page(PAGE_CHARACTERS));
         // 新角色携带的分类应立刻出现在筛选栏里，筛选后可直接选中。
-        assert!(pages::visible_categories(&ui.all).contains(&Some(cat_core::Category::Duck)));
-        press(&mut ui, CategoryFilter(Some(cat_core::Category::Duck)));
+        assert!(pages::visible_categories(&ui.all).contains(&Some(cat_core::Category::Custom)));
+        press(&mut ui, CategoryFilter(Some(cat_core::Category::Custom)));
         press(&mut ui, Pick(extra_idx));
         assert_eq!(ui.settings.selected, "pack-cat");
         press(&mut ui, Page(PAGE_WARDROBE));
@@ -2465,11 +2490,9 @@ mod tests {
         let [cl, cu, cw, ch] = paint::MOVE_CROP;
         let (x_min, x_max) = (cl as u32, (cl + cw) as u32);
         let (y_min, y_max) = (cu as u32, (cu + ch) as u32);
-        for ch_def in ui
-            .all
-            .iter()
-            .filter(|c| matches!(c.id.as_str(), "marmalade" | "bunny" | "bear" | "golden" | "samoyed" | "husky" | "corgi"))
-        {
+        for ch_def in ui.all.iter().filter(|c| {
+            matches!(c.id.as_str(), "marmalade" | "bunny" | "bear" | "golden" | "samoyed" | "husky" | "corgi" | "duck")
+        }) {
             for o in [
                 Outfit::default(),
                 dressed.clone(),
@@ -2496,6 +2519,33 @@ mod tests {
                 }
             }
         }
+        // 两足角色（柯尔鸭）在动作卡片中修改描边粗细与颜色也应生效
+        let mut ui_duck = studio(100, "duck").unwrap();
+        press(&mut ui_duck, Page(PAGE_ACTIONS));
+        let base_thumb = ui_duck
+            .canvas
+            .move_thumbs
+            .iter()
+            .find(|(k, _)| k.0 == "duck" && k.4 == cat_core::IdleMove::Sway)
+            .expect("动作页应生成柯尔鸭动作缩略图")
+            .1
+            .1
+            .data()
+            .to_vec();
+        ui_duck.settings.outline_width = 1.8;
+        ui_duck.settings.outline_color = Some("00E5FF".into());
+        ui_duck.dirty = true;
+        ui_duck.frame(0.6);
+        let colored_thumb = ui_duck
+            .canvas
+            .move_thumbs
+            .iter()
+            .find(|(k, _)| k.0 == "duck" && k.3 == Some(0x00E5FF) && k.4 == cat_core::IdleMove::Sway)
+            .expect("修改描边后应重新生成柯尔鸭动作缩略图")
+            .1
+            .1
+            .data();
+        assert_ne!(base_thumb.as_slice(), colored_thumb, "动作页中柯尔鸭的描边粗细与颜色应生效");
     }
 
     #[test]

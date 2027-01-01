@@ -7,6 +7,7 @@
 //! 坐标统一为 y 向上。
 
 mod act;
+pub mod biped;
 mod character;
 mod follower;
 mod idle;
