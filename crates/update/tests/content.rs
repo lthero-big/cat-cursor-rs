@@ -494,3 +494,58 @@ fn generic_body_parts_content_pack_validates_installs_and_enforces_prim_limits()
         .expect("叠加 extras 后穿满超 128 段上限应拒绝");
     assert!(matches!(err, Error::BadManifest(ref m) if m.contains("超过上限")), "{err:?}");
 }
+
+#[test]
+fn repository_content_pack_five_characters_pack_decode_and_fit_all_outfits() {
+    use cat_core::{quadruped::Footprint, Category, Look, Outfit, Puppet, Slot, State, Worn};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+    let packed = content::pack(&root).expect("仓库 content/ 目录应可直接打包");
+    let decoded = content::decode(&packed, Version(1, 0, 0), BUILTIN).expect("内容包应通过全部解码与图元预算校验");
+
+    // 内置 21 个角色不变，加上内容包 5 个共 26 个
+    assert_eq!(cat_core::builtins().len(), 21);
+    assert_eq!(decoded.characters.len(), 26);
+
+    let expected = [
+        ("beaver", "海狸", Category::Other, Footprint::Web, 29usize),
+        ("shark", "鲨鱼", Category::Other, Footprint::Dot, 31usize),
+        ("crocodile", "鳄鱼", Category::Other, Footprint::Web, 30usize),
+        ("panda", "熊猫", Category::Other, Footprint::Bear, 19usize),
+        ("cabbage-dog", "白菜狗", Category::Dog, Footprint::Dog, 28usize),
+    ];
+
+    let st = State::still(cat_core::Act::Idle, 0.6, -0.85, 1.6);
+    for (id, name, cat, fp, want_bare) in expected {
+        let ch = decoded.selected(id);
+        assert_eq!(ch.id, id);
+        assert_eq!(ch.name, name);
+        assert_eq!(ch.category, cat, "{id} 分类不符");
+        let Look::Quadruped(spec) = &ch.look else { panic!("{id} 应为四足角色") };
+        assert_eq!(spec.footprint, fp, "{id} 脚印不符");
+        assert_eq!(ch.bare_prims(), want_bare, "{id} 裸身图元数变动");
+        assert!(ch.max_prims(&decoded.wardrobe) <= cat_core::quadruped::MAX_PRIMS, "{id} 满装超上限");
+
+        // 逐件穿戴全部内置服装无报错
+        let mut puppet = Puppet::with_wardrobe(ch, &decoded.wardrobe);
+        for g in decoded.wardrobe.items() {
+            let mut o = Outfit::default();
+            o.wear_slot(g.slot, Some(Worn::new(&g.id)), &decoded.wardrobe);
+            let probs = puppet.wear(&o, &decoded.wardrobe);
+            assert!(probs.is_empty(), "{id} 穿 {} 报错：{probs:?}", g.id);
+            puppet.snap(&st);
+            let cat_core::Drawing::Rig(r) = puppet.draw(&st) else { unreachable!() };
+            assert!(r.prims.len() <= cat_core::quadruped::MAX_PRIMS);
+        }
+        // 最重组合同样不超上限
+        let mut heavy = Outfit::default();
+        for slot in Slot::ALL {
+            let g = decoded.wardrobe.in_slot(slot).max_by_key(|g| g.cost());
+            heavy.set(slot, g.map(|g| Worn::new(&g.id)));
+        }
+        heavy.sanitize(&decoded.wardrobe);
+        assert!(puppet.wear(&heavy, &decoded.wardrobe).is_empty());
+        puppet.snap(&st);
+        let cat_core::Drawing::Rig(r) = puppet.draw(&st) else { unreachable!() };
+        assert!(r.prims.len() <= cat_core::quadruped::MAX_PRIMS);
+    }
+}
