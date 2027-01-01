@@ -8,11 +8,14 @@ use crate::{math::*, Facing, Garment, Limb, Shape, Slot};
 
 /// 身上的服装和选定的颜色，按部位的顺序排列。
 #[derive(Clone, Debug, Default)]
-pub(super) struct Dressed(Vec<(Slot, Vec<Shape>, [Rgb; 2])>);
+pub(super) struct Dressed(Vec<(Slot, Vec<Shape>, [Rgb; 2], bool)>);
 
 impl Dressed {
     pub fn new(on: &[(&Garment, [Rgb; 2])]) -> Self {
-        Dressed(on.iter().map(|(g, colors)| (g.slot, g.shapes.clone(), *colors)).collect())
+        Dressed(on.iter().map(|(g, colors)| (g.slot, g.shapes.clone(), *colors, g.hides_ears)).collect())
+    }
+    pub fn hides_ears(&self) -> bool {
+        self.0.iter().any(|(_, _, _, hides)| *hides)
     }
 }
 
@@ -52,8 +55,8 @@ impl Mount {
 impl Rig<'_> {
     pub fn dress(&mut self, worn: &Dressed, spec: &QuadrupedSpec, hip_r: f32, chest_r: f32, time: f32) -> [Paint; 14] {
         let mut paint = [Paint::default(); 14];
-        for (slot, shapes, colors) in &worn.0 {
-            for m in self.mounts(*slot, spec, hip_r, chest_r) {
+        for (slot, shapes, colors, hides_ears) in &worn.0 {
+            for m in self.mounts(*slot, *hides_ears, spec, hip_r, chest_r) {
                 for s in shapes {
                     self.shape(&m, s, colors, *slot == Slot::Back, time);
                 }
@@ -78,10 +81,25 @@ impl Rig<'_> {
         paint
     }
 
-    fn mounts(&self, slot: Slot, spec: &QuadrupedSpec, hip_r: f32, chest_r: f32) -> Vec<Mount> {
+    fn mounts(&self, slot: Slot, hides_ears: bool, spec: &QuadrupedSpec, hip_r: f32, chest_r: f32) -> Vec<Mount> {
         let pose = self.pose;
         let left = v3(0.0, 1.0, 0.0);
         match slot {
+            Slot::Head if hides_ears => {
+                let hw = (spec.head_width - 1.0).max(0.0);
+                let s = self.hs * (1.0 + 0.08 * spec.fluff);
+                let wide = 1.0 + 0.85 * hw;
+                vec![Mount {
+                    origin: pose.head,
+                    center: pose.head,
+                    axes: [self.f, self.l * wide, self.u],
+                    scale: s,
+                    thick: spec.head * (1.0 + 0.08 * spec.fluff),
+                    ring: s,
+                    from_left: true,
+                    flare: 0.0,
+                }]
+            }
             Slot::Head => {
                 let shift = self.u * ((1.4 * spec.fluff + 5.2 * spec.crown_puff) * self.hs);
                 vec![Mount {

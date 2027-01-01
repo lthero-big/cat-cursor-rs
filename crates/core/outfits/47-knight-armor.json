@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "knight-armor",
+  "name": "骑士板甲",
+  "slot": "body",
+  "colors": ["A8B2BE", "D84339"],
+  "shapes": [
+    { "type": "paint", "on": "torso", "from": 0.06, "to": 0.98, "color": 1 },
+    { "type": "paint", "on": "neck", "from": 0, "to": 0.4, "color": 1 },
+    { "type": "paint", "on": "upper_arm", "from": 0, "to": 1, "color": 1 },
+    { "type": "paint", "on": "forearm", "from": 0, "to": 0.55, "color": 1 },
+    { "type": "paint", "on": "thigh", "from": 0, "to": 0.85, "color": 1 },
+    { "type": "capsule", "from": [13.5, 10.0, -3.5], "to": [8.5, 13.8, -8.5], "radii": [6.0, 5.2], "blend": 1.6, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [12.5, 0, 2.2], "to": [5.5, 13.8, -4.6], "radii": [2.6, 2.5], "blend": 0.8, "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [-5.0, 11.2, -5.2], "to": [-12.5, 13.8, -10.8], "radii": [4.4, 4.6], "blend": 1.2, "mirror": true, "color": 1 }
+  ]
+}

@@ -120,8 +120,10 @@ pub enum Action {
     CheckUpdate,
     InstallUpdate,
     ToyPick(usize),
-    /// 换装页切换部位。
+    /// 换装页切换部位（0..7 为部位，7 为套装）。
     Tab(usize),
+    /// 头饰分组筛选（0 全部、1 帽饰、2 头套、3 主题）。
+    HeadGroup(usize),
     Wear(Slot, Option<usize>),
     Palette(Slot, usize),
     Color(Slot, usize, u32),
@@ -135,6 +137,8 @@ pub enum Action {
     Save,
     ConfirmSave(Label),
     Load(usize),
+    /// 一键穿齐内置套装。
+    LoadSet(usize),
     Delete(usize),
     ConfirmDelete(usize),
     Cancel,
@@ -189,6 +193,11 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
                 s.outfits.insert(c.id.clone(), o.to_json());
             }
         }
+        LoadSet(i) => {
+            if let Some(set) = cat_core::builtin_sets().get(i) {
+                s.outfits.insert(c.id.clone(), set.outfit.to_json());
+            }
+        }
         Wear(..) | Color(..) | Random | Clear => {
             let mut o = outfit(s, c);
             match a {
@@ -220,8 +229,10 @@ pub struct Studio {
     all: Vec<Character>,
     page: usize,
     scroll: i32,
-    /// 换装页正在看的部位，`Slot::ALL` 里的序号。
+    /// 换装页正在看的标签，`0..Slot::ALL.len()` 为部位，`Slot::ALL.len()` 为套装。
     slot: usize,
+    /// 头饰分组筛选（0 全部、1 帽饰、2 头套、3 主题）。
+    head_group: usize,
     popup: Option<Action>,
     /// 正在拖动的控件和它的范围。
     drag: Option<(Action, paint::Rect)>,
@@ -245,6 +256,7 @@ impl Studio {
             page: 0,
             scroll: 0,
             slot: 0,
+            head_group: 0,
             popup: None,
             drag: None,
             hsv: [0.; 3],
@@ -308,6 +320,12 @@ impl Studio {
                 }
                 Tab(i) => {
                     self.slot = i;
+                    self.head_group = 0;
+                    self.scroll = 0;
+                    return None;
+                }
+                HeadGroup(g) => {
+                    self.head_group = g;
                     self.scroll = 0;
                     return None;
                 }
@@ -667,6 +685,25 @@ mod tests {
         // 脱下全部后再穿回来，然后删除
         press(&mut ui, Clear);
         assert!(current(&ui).is_empty());
+        // 头饰分组筛选：切到头套只显示 5 款头套，切回全部恢复显示
+        press(&mut ui, Tab(0));
+        press(&mut ui, HeadGroup(2));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Wear(Slot::Head, garment("shark-hood"))));
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Wear(Slot::Head, garment("beanie"))));
+        press(&mut ui, HeadGroup(0));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Wear(Slot::Head, garment("beanie"))));
+        // 套装标签：一键穿齐女仆套装，随后可单独改裙子与围裙颜色
+        press(&mut ui, Tab(wardrobe::SETS_TAB));
+        press(&mut ui, LoadSet(0));
+        assert_eq!(current(&ui).get(Slot::Head).unwrap().item, "maid-headband");
+        assert_eq!(current(&ui).get(Slot::Neck).unwrap().item, "maid-collar");
+        assert_eq!(current(&ui).get(Slot::Body).unwrap().item, "maid-dress");
+        assert_eq!(current(&ui).get(Slot::Back).unwrap().item, "maid-apron");
+        assert_eq!(current(&ui).get(Slot::Feet).unwrap().item, "maid-shoes");
+        press(&mut ui, Tab(4));
+        press(&mut ui, Color(Slot::Body, 0, 0xee5e90));
+        assert_eq!(wardrobe::worn(&current(&ui), Slot::Body).unwrap().1[0], 0xee5e90);
+        press(&mut ui, Tab(0));
         press(&mut ui, Load(0));
         assert_eq!(current(&ui).get(Slot::Eyes).unwrap().item, "round-glasses");
         press(&mut ui, Delete(0));
@@ -862,11 +899,21 @@ mod tests {
                 format!("preview {time:.2?}, page {:.2?}", before.elapsed()),
             )
             .unwrap();
+            ui.wheel(-100);
+            ui.frame(0.6);
             for (i, slot) in Slot::ALL.into_iter().enumerate() {
                 press(&mut ui, Tab(i));
                 shot(&mut ui, &format!("03-{}", slot.key()));
             }
             press(&mut ui, Tab(0));
+            press(&mut ui, HeadGroup(2));
+            shot(&mut ui, "03-head-hoods");
+            press(&mut ui, HeadGroup(0));
+            press(&mut ui, Tab(wardrobe::SETS_TAB));
+            shot(&mut ui, "03-sets");
+            press(&mut ui, Tab(0));
+            ui.wheel(14);
+            ui.frame(0.6);
             press(&mut ui, Color(Slot::Head, 0, 0xfbfaf5));
             shot(&mut ui, "04-recolored");
             press(&mut ui, Palette(Slot::Head, 1));

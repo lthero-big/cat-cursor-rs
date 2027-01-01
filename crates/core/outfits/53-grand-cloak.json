@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "grand-cloak",
+  "name": "大披风",
+  "slot": "back",
+  "colors": ["B52B36", "F0C850"],
+  "shapes": [
+    { "type": "capsule", "from": [12.0, 0, 1.5], "to": [-24.5, 0, 1.5], "radii": [5.0, 6.0], "sway": [0, 1.3], "blend": 2.0, "color": 1 },
+    { "type": "capsule", "from": [12.5, 4.8, 0.2], "to": [-24.0, 8.2, -1.2], "radii": [4.8, 5.6], "sway": [0, 1.3], "blend": 2.0, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [12.5, 9.8, -2.8], "to": [-22.8, 15.6, -5.8], "radii": [4.6, 5.4], "sway": [0, 1.3], "blend": 2.0, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [12.0, 13.2, -6.8], "to": [-20.5, 18.0, -9.6], "radii": [4.0, 4.6], "sway": [0, 1.1], "blend": 1.5, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [14.8, 0, 4.5], "to": [14.2, 13.2, -3.2], "radii": [3.4, 3.2], "blend": 1.0, "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [-26.2, 0, 0.6], "to": [-22.8, 18.0, -9.6], "radii": [2.8, 2.8], "sway": [1.3, 1.1], "mirror": true, "color": 2 }
+  ]
+}

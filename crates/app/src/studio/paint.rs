@@ -277,7 +277,7 @@ impl Canvas {
         let key = (g.id.clone(), colors.to_vec());
         if !self.garments.contains_key(&key) {
             // 拖动取色时每种颜色都会生成一份
-            if self.garments.len() > 80 {
+            if self.garments.len() > 140 {
                 self.garments.clear()
             }
             let Some(images) = self.photograph(g, colors) else { return };

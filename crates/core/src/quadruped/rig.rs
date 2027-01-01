@@ -521,7 +521,7 @@ pub(super) fn build(
         let (a, b) = (r.on_head(-1.5, 0.0, 2.0 + 1.0 * fl), r.on_head(3.0, 0.0, -3.0));
         r.add((a, (18.0 + 1.5 * fl) * hs), (b, (16.0 + 1.1 * fl) * hs), Part::Head, 8.0, crown);
     }
-    if spec.crown_puff > 0.0 {
+    if spec.crown_puff > 0.0 && !worn.hides_ears() {
         // 头顶蓬松毛团（泰迪）：用圆团轮廓表现卷毛蓬头，无需噪点着色。
         let cp = spec.crown_puff;
         let top_a = r.on_head(-1.5, 0.0, 12.0);
@@ -545,7 +545,9 @@ pub(super) fn build(
             }
         }
     }
-    r.ears(spec.ears.shape, spec.ears.size, spec.head_width);
+    if !worn.hides_ears() {
+        r.ears(spec.ears.shape, spec.ears.size, spec.head_width);
+    }
 
     r.leg(pose.chest + v3(0.0, 6.0, -3.0), pose.fl, true, spec.leg_length, spec.leg_fluff);
     r.leg(pose.chest + v3(0.0, -6.0, -3.0), pose.fr, true, spec.leg_length, spec.leg_fluff);

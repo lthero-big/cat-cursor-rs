@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "pirate-coat",
+  "name": "海盗外套",
+  "slot": "body",
+  "colors": ["96282B", "E8BD48"],
+  "shapes": [
+    { "type": "paint", "on": "torso", "from": 0.08, "to": 0.98, "color": 1 },
+    { "type": "paint", "on": "neck", "from": 0, "to": 0.35, "color": 2 },
+    { "type": "paint", "on": "upper_arm", "from": 0, "to": 1, "color": 1 },
+    { "type": "paint", "on": "forearm", "from": 0, "to": 0.42, "color": 2 },
+    { "type": "capsule", "from": [13.5, 9.2, -2.5], "to": [10.0, 13.8, -5.2], "radii": [3.2, 3.4], "blend": 1.0, "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [-1.5, 11.4, -5.5], "to": [-13.0, 14.2, -10.8], "radii": [4.6, 5.2], "blend": 1.8, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [-1.5, 12.2, -9.8], "to": [-13.5, 15.0, -14.2], "radii": [2.0, 2.2], "blend": 1.0, "mirror": true, "color": 2 }
+  ]
+}

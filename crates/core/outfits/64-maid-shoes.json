@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "maid-shoes",
+  "name": "女仆小皮鞋",
+  "slot": "feet",
+  "colors": ["26242B", "FBFAF5"],
+  "shapes": [
+    { "type": "paint", "on": "forearm", "from": 0.48, "to": 1, "color": 2 },
+    { "type": "paint", "on": "shin", "from": 0.48, "to": 1, "color": 2 },
+    { "type": "capsule", "from": [-0.5, 0, 0.4], "to": [4.6, 0, -0.3], "radii": [6.9, 6.8], "color": 1 },
+    { "type": "capsule", "from": [2.0, -3.5, 4.4], "to": [2.0, 3.5, 4.4], "radii": [1.6, 1.6], "color": 1 },
+    { "type": "capsule", "from": [-1.0, 0, 5.4], "to": [-0.6, 0, 5.6], "radii": [6.6, 6.6], "color": 2 }
+  ]
+}

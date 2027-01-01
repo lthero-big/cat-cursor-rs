@@ -34,7 +34,7 @@ fn fullest() -> Outfit {
 #[test]
 fn every_planned_garment_is_there() {
     let count = Slot::ALL.map(|s| Wardrobe::builtin().in_slot(s).count());
-    assert_eq!(count, [4, 3, 2, 3, 3, 2, 3]);
+    assert_eq!(count, [17, 4, 3, 4, 8, 6, 4]);
 }
 
 #[test]
@@ -488,6 +488,126 @@ fn sneakers_follow_the_paw_batting_the_dot() {
                     for (a, b) in [(paw.a, shoe.a), (paw.b, shoe.b)] {
                         assert!((0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>() < 4.);
                     }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn builtin_sets_are_complete_and_valid() {
+    let sets = builtin_sets();
+    let ids: Vec<_> = sets.iter().map(|s| s.id).collect();
+    assert_eq!(ids, ["maid", "wizard", "pirate", "musketeer", "knight", "merchant"]);
+    let w = Wardrobe::builtin();
+    for set in sets {
+        assert!(!set.outfit.is_empty(), "{} 不应为空", set.id);
+        let back = Outfit::parse("set.json", set.outfit.to_json().to_string().as_bytes()).unwrap();
+        assert_eq!(back, set.outfit);
+        for c in animals() {
+            let problems = Puppet::new(&c).wear(&set.outfit, w);
+            assert!(problems.is_empty(), "{} on {}: {problems:?}", set.id, c.id);
+        }
+    }
+    let maid = sets.iter().find(|s| s.id == "maid").unwrap();
+    assert_eq!(maid.outfit.get(Slot::Head).map(|w| w.item.as_str()), Some("maid-headband"));
+    assert_eq!(maid.outfit.get(Slot::Neck).map(|w| w.item.as_str()), Some("maid-collar"));
+    assert_eq!(maid.outfit.get(Slot::Body).map(|w| w.item.as_str()), Some("maid-dress"));
+    assert_eq!(maid.outfit.get(Slot::Back).map(|w| w.item.as_str()), Some("maid-apron"));
+    assert_eq!(maid.outfit.get(Slot::Feet).map(|w| w.item.as_str()), Some("maid-shoes"));
+}
+
+#[test]
+fn animal_hoods_hide_original_ears_and_keep_hats_showing_ears() {
+    const EAR: f32 = 8.0;
+    let w = Wardrobe::builtin();
+    let s = State::still(Act::Idle, 0.6, -1.65, 1.6);
+    for id in ["bear-hood", "bunny-hood", "shark-hood", "dino-hood", "frog-hood", "pearl-turban", "knight-helm"] {
+        assert!(w.get(id).unwrap().hides_ears, "{id} 应隐藏原耳朵");
+        let mut o = Outfit::default();
+        o.set(Slot::Head, Some(Worn::new(id)));
+        for mut c in animals() {
+            c.outfit = Outfit::default();
+            let f = frame(&c, &o, &s);
+            assert!(
+                f.prims.iter().all(|p| p.info[0] != EAR),
+                "{} 戴 {id} 时不应再画出原来的耳朵",
+                c.id
+            );
+        }
+    }
+    for id in ["beret", "maid-headband", "wizard-hat", "pirate-hat", "musketeer-hat", "merchant-cap"] {
+        assert!(!w.get(id).unwrap().hides_ears, "{id} 不应隐藏原耳朵");
+        let mut o = Outfit::default();
+        o.set(Slot::Head, Some(Worn::new(id)));
+        for mut c in animals() {
+            c.outfit = Outfit::default();
+            let f = frame(&c, &o, &s);
+            assert!(
+                f.prims.iter().any(|p| p.info[0] == EAR),
+                "{} 戴 {id} 时应保留原来的耳朵",
+                c.id
+            );
+        }
+    }
+    // 非 head 部位写 hides_ears 应报错
+    let err = broken(|v| {
+        v["slot"] = json!("back");
+        v["hides_ears"] = json!(true);
+        v["shapes"] = json!([{ "type": "capsule", "from": [0, 0, 0], "to": [1, 0, 0], "radii": [2, 2], "color": 1 }]);
+    });
+    assert!(err.contains("hides_ears"), "{err}");
+}
+
+#[test]
+fn earmuffs_band_stays_outside_head_and_ears_for_every_character() {
+    const HEAD: f32 = 2.0;
+    const EAR: f32 = 8.0;
+    const TRIM: f32 = 11.0;
+    let mut o = Outfit::default();
+    o.set(Slot::Ears, Some(Worn::new("earmuffs")));
+    let s = State::still(Act::Idle, 0.6, -1.65, 1.6);
+    for mut c in animals() {
+        c.outfit = Outfit::default();
+        let f = frame(&c, &o, &s);
+        let head = f.prims.iter().find(|p| p.info[0] == HEAD).expect("应有头部图元");
+        let ears: Vec<_> = f.prims.iter().filter(|p| p.info[0] == EAR).collect();
+        let band: Vec<_> = f.prims.iter().filter(|p| p.info[0] == TRIM && p.a[3] < 3.5).collect();
+        assert_eq!(band.len(), 6, "{} 毛绒耳包头带段数异常", c.id);
+        for (idx, seg) in band.iter().enumerate() {
+            for k in 0..=16 {
+                let t = k as f32 / 16.0;
+                let pt = [
+                    seg.a[0] + (seg.b[0] - seg.a[0]) * t,
+                    seg.a[1] + (seg.b[1] - seg.a[1]) * t,
+                    seg.a[2] + (seg.b[2] - seg.a[2]) * t,
+                ];
+                let dh = capsule_sdf(pt, head.a, head.b);
+                assert!(dh > 0.0, "{} 耳包头带第 {idx} 段 t={t:.2} 埋入头部（{dh:.2}）", c.id);
+                for (ei, ear) in ears.iter().enumerate() {
+                    let de = capsule_sdf(pt, ear.a, ear.b);
+                    assert!(de > 0.0, "{} 耳包头带第 {idx} 段 t={t:.2} 埋入耳朵 {ei}（{de:.2}）", c.id);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn maid_shoes_stay_on_all_four_feet() {
+    let mut o = Outfit::default();
+    o.set(Slot::Feet, Some(Worn::new("maid-shoes")));
+    for mut c in animals() {
+        c.outfit = Outfit::default();
+        for act in Act::ALL {
+            let f = frame(&c, &o, &State::still(act, 0.35, -1.2, 1.6));
+            let paws: Vec<_> = f.prims.iter().filter(|p| p.info[0] == PAW).collect();
+            let shoes: Vec<_> = f.prims.iter().filter(|p| p.info[0] == CLOTH && p.a[3] > 5.0).collect();
+            assert_eq!((paws.len(), shoes.len()), (4, 4));
+            for (p, s) in paws.iter().zip(shoes) {
+                for (x, y) in [(p.a, s.a), (p.b, s.b)] {
+                    let gap = (0..3).map(|k| (x[k] - y[k]).powi(2)).sum::<f32>().sqrt();
+                    assert!(gap < 2.2 && y[3] > x[3], "{} {act:?}：女仆小皮鞋离脚 {gap}", c.id);
                 }
             }
         }

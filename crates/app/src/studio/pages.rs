@@ -68,7 +68,7 @@ impl Studio {
             wardrobe::bar(p, 150, 616 - 150, self.scroll, max);
         } else if self.page == 1 && dressable {
             // 滚动的内容先画，再用标题栏盖住
-            let max = wardrobe::paint(p, c, s, o, self.slot, &mut self.scroll);
+            let max = wardrobe::paint(p, c, s, o, self.slot, self.head_group, &mut self.scroll);
             p.cover(320, wardrobe::TOP);
             wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
         }

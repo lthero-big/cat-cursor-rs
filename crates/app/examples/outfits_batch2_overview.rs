@@ -1,0 +1,382 @@
+//! 输出第二批服装总览图：
+//! 1. 单品（头饰 13 件 / 其余部位 13 件）在橘猫、兔子、柯基上的正面与侧面
+//! 2. 6 套主题套装在橘猫、兔子、柯基上的正面、侧面与背面
+//! 3. 女仆装改色、围裙单穿、坐/趴/睡/跑/转圈/伸懒腰/喂食及特殊体型狗检查图
+//!
+//! 用法：`cargo run -p cat-cursor --example outfits_batch2_overview -- [输出目录]`
+
+use cat_core::{builtin_sets, builtins, math::PI, Act, Character, IdleMove, Outfit, Slot, State, Wardrobe, Worn};
+use cat_effects::{FontData, FontSet};
+use cat_render::Offscreen;
+use std::path::{Path, PathBuf};
+use tiny_skia::{Color, FillRule, FilterQuality, IntSize, Paint, Pixmap, PixmapPaint, Rect, Transform};
+
+const BG: u32 = 0xeee9e0;
+const TILE_BG: u32 = 0xf7f4ee;
+const HEADER_BG: u32 = 0xdad3c8;
+const ROW_BG: u32 = 0xe4ded4;
+const FG: u32 = 0x2c2622;
+
+const HEAD_ITEMS: [&str; 13] = [
+    "beret",
+    "pearl-turban",
+    "maid-headband",
+    "bear-hood",
+    "bunny-hood",
+    "shark-hood",
+    "dino-hood",
+    "frog-hood",
+    "wizard-hat",
+    "pirate-hat",
+    "musketeer-hat",
+    "knight-helm",
+    "merchant-cap",
+];
+
+const OTHER_ITEMS: [&str; 13] = [
+    "eyepatch",
+    "earmuffs",
+    "maid-collar",
+    "maid-dress",
+    "pirate-coat",
+    "musketeer-tabard",
+    "knight-armor",
+    "merchant-vest",
+    "grand-cloak",
+    "wizard-cloak",
+    "maid-apron",
+    "merchant-pack",
+    "maid-shoes",
+];
+
+fn load_font() -> FontSet {
+    let mut fonts = FontSet::new();
+    let win_dir =
+        PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    for (path, idx) in [
+        (win_dir.join("msyhbd.ttc"), 0),
+        (win_dir.join("msyh.ttc"), 0),
+        (PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"), 2),
+        (PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"), 2),
+    ] {
+        if let Ok(f) = FontData::from_file(path, idx) {
+            fonts.push(f);
+            break;
+        }
+    }
+    fonts
+}
+
+fn color(c: u32) -> Color {
+    Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
+}
+
+fn fill_rect(dst: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: u32) {
+    let Some(r) = Rect::from_xywh(x, y, w, h) else { return };
+    let mut p = Paint::default();
+    p.set_color(color(c));
+    dst.fill_rect(r, &p, Transform::identity(), None);
+}
+
+fn draw_text(dst: &mut Pixmap, font: &FontSet, cx: f32, cy: f32, text: &str, size: f32, c: u32) {
+    let Some(tp) = font.build_centered_text_path(text, size) else { return };
+    let mut p = Paint::default();
+    p.set_color(color(c));
+    dst.fill_path(&tp.path, &p, FillRule::Winding, Transform::from_row(1., 0., 0., -1., cx, cy), None);
+}
+
+fn to_pixmap(mut img: image::RgbaImage) -> Pixmap {
+    for p in img.pixels_mut() {
+        let a = p[3] as u16;
+        for ch in &mut p.0[..3] {
+            *ch = ((*ch as u16 * a) / 255) as u8;
+        }
+    }
+    let size = IntSize::from_wh(img.width(), img.height()).unwrap();
+    Pixmap::from_vec(img.into_raw(), size).unwrap()
+}
+
+fn opaque_bounds(img: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = img.dimensions();
+    let (mut l, mut t, mut r, mut b) = (w, h, 0u32, 0u32);
+    for (x, y, p) in img.enumerate_pixels() {
+        if p[3] > 18 {
+            l = l.min(x);
+            t = t.min(y);
+            r = r.max(x);
+            b = b.max(y);
+        }
+    }
+    (l <= r && t <= b).then_some((l, t, r, b))
+}
+
+fn blit_fit(dst: &mut Pixmap, img: &image::RgbaImage, x: f32, y: f32, tw: f32, th: f32) {
+    let Some((l, t, r, b)) = opaque_bounds(img) else { return };
+    let cropped = image::imageops::crop_imm(img, l, t, r - l + 1, b - t + 1).to_image();
+    let pm = to_pixmap(cropped);
+    let (pw, ph) = (pm.width() as f32, pm.height() as f32);
+    let margin = 10.0;
+    let s = ((tw - 2. * margin) / pw).min((th - 2. * margin) / ph).min(1.0);
+    let tr = Transform::from_row(s, 0., 0., s, x + (tw - pw * s) * 0.5, y + (th - ph * s) * 0.5);
+    let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
+    dst.draw_pixmap(0, 0, pm.as_ref(), &paint, tr, None);
+}
+
+fn render_items_sheet(gpu: &Offscreen, font: &FontSet, all: &[Character], title: &str, ids: &[&str], out: &Path) {
+    let wdb = Wardrobe::builtin();
+    let pets = [("marmalade", "猫"), ("bunny", "兔"), ("corgi", "柯基")];
+    let views = [("正面", -PI / 2.0), ("侧面", -0.25)];
+    let cols = pets.len() * views.len();
+    let (scale, tw, th, label_w, header_h, pad) = (2.2f32, 180u32, 176u32, 148u32, 46u32, 6u32);
+    let w = pad + label_w + cols as u32 * (tw + pad);
+    let h = pad + header_h + ids.len() as u32 * (th + pad);
+    let mut sheet = Pixmap::new(w, h).unwrap();
+    sheet.fill(color(BG));
+
+    fill_rect(&mut sheet, pad as f32, pad as f32, (w - 2 * pad) as f32, (header_h - pad) as f32, HEADER_BG);
+    draw_text(
+        &mut sheet,
+        font,
+        pad as f32 + (label_w - pad) as f32 * 0.5,
+        pad as f32 + (header_h - pad) as f32 * 0.5,
+        title,
+        16.0,
+        FG,
+    );
+    for (pi, (_, pname)) in pets.iter().enumerate() {
+        for (vi, (vname, _)) in views.iter().enumerate() {
+            let ci = pi * views.len() + vi;
+            let x = pad + label_w + ci as u32 * (tw + pad);
+            draw_text(
+                &mut sheet,
+                font,
+                x as f32 + tw as f32 * 0.5,
+                pad as f32 + (header_h - pad) as f32 * 0.5,
+                &format!("{pname} · {vname}"),
+                16.0,
+                FG,
+            );
+        }
+    }
+
+    for (ri, id) in ids.iter().enumerate() {
+        let g = wdb.get(id).unwrap_or_else(|| panic!("missing garment {id}"));
+        let mut o = Outfit::default();
+        o.set(g.slot, Some(Worn::new(&g.id)));
+        let y = pad + header_h + ri as u32 * (th + pad);
+        fill_rect(&mut sheet, pad as f32, y as f32, (label_w - pad) as f32, th as f32, ROW_BG);
+        draw_text(
+            &mut sheet,
+            font,
+            pad as f32 + (label_w - pad) as f32 * 0.5,
+            y as f32 + th as f32 * 0.5,
+            &g.name,
+            18.0,
+            FG,
+        );
+        for (pi, (pid, _)) in pets.iter().enumerate() {
+            let c = all.iter().find(|c| c.id == *pid).unwrap();
+            for (vi, (_, heading)) in views.iter().enumerate() {
+                let ci = pi * views.len() + vi;
+                let x = pad + label_w + ci as u32 * (tw + pad);
+                fill_rect(&mut sheet, x as f32, y as f32, tw as f32, th as f32, TILE_BG);
+                let st = State::still(Act::Idle, 0.6, *heading, 1.6);
+                let (tile, probs) = gpu.dressed(c, &o, wdb, &st, scale).unwrap();
+                assert!(probs.is_empty(), "{id}: {probs:?}");
+                blit_fit(&mut sheet, &tile, x as f32, y as f32, tw as f32, th as f32);
+            }
+        }
+    }
+    sheet.save_png(out).unwrap();
+    println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
+}
+
+fn render_sets_sheet(gpu: &Offscreen, font: &FontSet, all: &[Character], out: &Path) {
+    let wdb = Wardrobe::builtin();
+    let sets = builtin_sets();
+    let pets = [("marmalade", "猫"), ("bunny", "兔"), ("corgi", "柯基")];
+    let views = [("正面", -PI / 2.0), ("侧面", -0.25), ("背面", PI / 2.0)];
+    let cols = pets.len() * views.len();
+    let (scale, tw, th, label_w, header_h, pad) = (2.2f32, 178u32, 178u32, 120u32, 48u32, 6u32);
+    let w = pad + label_w + cols as u32 * (tw + pad);
+    let h = pad + header_h + sets.len() as u32 * (th + pad);
+    let mut sheet = Pixmap::new(w, h).unwrap();
+    sheet.fill(color(BG));
+
+    fill_rect(&mut sheet, pad as f32, pad as f32, (w - 2 * pad) as f32, (header_h - pad) as f32, HEADER_BG);
+    draw_text(
+        &mut sheet,
+        font,
+        pad as f32 + (label_w - pad) as f32 * 0.5,
+        pad as f32 + (header_h - pad) as f32 * 0.5,
+        "主题套装",
+        17.0,
+        FG,
+    );
+    for (pi, (_, pname)) in pets.iter().enumerate() {
+        for (vi, (vname, _)) in views.iter().enumerate() {
+            let ci = pi * views.len() + vi;
+            let x = pad + label_w + ci as u32 * (tw + pad);
+            draw_text(
+                &mut sheet,
+                font,
+                x as f32 + tw as f32 * 0.5,
+                pad as f32 + (header_h - pad) as f32 * 0.5,
+                &format!("{pname} · {vname}"),
+                15.0,
+                FG,
+            );
+        }
+    }
+
+    for (ri, set) in sets.iter().enumerate() {
+        let y = pad + header_h + ri as u32 * (th + pad);
+        fill_rect(&mut sheet, pad as f32, y as f32, (label_w - pad) as f32, th as f32, ROW_BG);
+        draw_text(
+            &mut sheet,
+            font,
+            pad as f32 + (label_w - pad) as f32 * 0.5,
+            y as f32 + th as f32 * 0.5,
+            set.name,
+            20.0,
+            FG,
+        );
+        for (pi, (pid, _)) in pets.iter().enumerate() {
+            let c = all.iter().find(|c| c.id == *pid).unwrap();
+            for (vi, (_, heading)) in views.iter().enumerate() {
+                let ci = pi * views.len() + vi;
+                let x = pad + label_w + ci as u32 * (tw + pad);
+                fill_rect(&mut sheet, x as f32, y as f32, tw as f32, th as f32, TILE_BG);
+                let st = State::still(Act::Idle, 0.6, *heading, 1.6);
+                let (tile, probs) = gpu.dressed(c, &set.outfit, wdb, &st, scale).unwrap();
+                assert!(probs.is_empty(), "{}: {probs:?}", set.id);
+                blit_fit(&mut sheet, &tile, x as f32, y as f32, tw as f32, th as f32);
+            }
+        }
+    }
+    sheet.save_png(out).unwrap();
+    println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
+}
+
+fn render_maid_and_poses(gpu: &Offscreen, font: &FontSet, all: &[Character], out: &Path) {
+    let wdb = Wardrobe::builtin();
+    let cat = all.iter().find(|c| c.id == "marmalade").unwrap();
+    let maid = builtin_sets().iter().find(|s| s.id == "maid").unwrap().outfit.clone();
+    let mut pink_maid = maid.clone();
+    pink_maid.set(
+        Slot::Body,
+        Some(Worn { item: "maid-dress".into(), colors: vec![[0.92, 0.50, 0.66], [0.99, 0.98, 0.96]] }),
+    );
+    pink_maid.set(
+        Slot::Back,
+        Some(Worn { item: "maid-apron".into(), colors: vec![[0.99, 0.98, 0.96], [0.92, 0.50, 0.66]] }),
+    );
+    let mut blue_maid = maid.clone();
+    blue_maid.set(
+        Slot::Body,
+        Some(Worn { item: "maid-dress".into(), colors: vec![[0.24, 0.56, 0.87], [0.99, 0.98, 0.96]] }),
+    );
+    blue_maid.set(
+        Slot::Back,
+        Some(Worn { item: "maid-apron".into(), colors: vec![[0.99, 0.98, 0.96], [0.24, 0.56, 0.87]] }),
+    );
+    let mut apron_with_sweater = Outfit::default();
+    apron_with_sweater.set(Slot::Body, Some(Worn::new("sweater")));
+    apron_with_sweater.set(Slot::Back, Some(Worn::new("maid-apron")));
+
+    let mut spin = State::still(Act::Idle, IdleMove::Spin.duration() * 0.45, -PI / 2.0, 1.6);
+    spin.idle_move = Some(IdleMove::Spin);
+    let mut loaf = State::still(Act::Idle, IdleMove::Loaf.duration() * 0.5, -0.8, 1.6);
+    loaf.idle_move = Some(IdleMove::Loaf);
+
+    let cells: Vec<(&str, &Outfit, State)> = vec![
+        ("粉色女仆 · 侧前", &pink_maid, State::still(Act::Idle, 0.6, -0.85, 1.6)),
+        ("蓝色女仆 · 背面", &blue_maid, State::still(Act::Idle, 0.6, PI / 2.0, 1.6)),
+        ("围裙配毛衣 · 背面", &apron_with_sweater, State::still(Act::Idle, 0.6, PI / 2.0, 1.6)),
+        ("女仆 · 坐姿", &maid, State::still(Act::Sit, 0.8, -0.95, 1.6)),
+        ("女仆 · 趴着", &maid, loaf),
+        ("女仆 · 睡觉", &maid, State::still(Act::Sleep, 1.5, -0.8, 1.6)),
+        ("女仆 · 转圈", &maid, spin),
+        ("女仆 · 跑动", &maid, State::still(Act::Run, 0.25, -0.25, 1.6)),
+        ("女仆 · 伸懒腰", &maid, State::still(Act::Stretch, 0.6, -0.25, 1.6)),
+        ("女仆 · 喂食", &maid, State::still(Act::Eat, 0.55, -0.5, 1.6)),
+    ];
+
+    let (cols, tw, th, label_h, pad, scale) = (5u32, 220u32, 210u32, 36u32, 8u32, 2.4f32);
+    let rows = (cells.len() as u32).div_ceil(cols);
+    let w = pad + cols * (tw + pad);
+    let h = pad + rows * (label_h + th + pad);
+    let mut sheet = Pixmap::new(w, h).unwrap();
+    sheet.fill(color(BG));
+    for (idx, (title, outfit, state)) in cells.iter().enumerate() {
+        let col = idx as u32 % cols;
+        let row = idx as u32 / cols;
+        let x = pad + col * (tw + pad);
+        let y = pad + row * (label_h + th + pad);
+        fill_rect(&mut sheet, x as f32, y as f32, tw as f32, (label_h - 4) as f32, HEADER_BG);
+        draw_text(&mut sheet, font, x as f32 + tw as f32 * 0.5, y as f32 + (label_h - 4) as f32 * 0.5, title, 15.0, FG);
+        fill_rect(&mut sheet, x as f32, (y + label_h) as f32, tw as f32, th as f32, TILE_BG);
+        let (tile, _) = gpu.dressed(cat, outfit, wdb, state, scale).unwrap();
+        blit_fit(&mut sheet, &tile, x as f32, (y + label_h) as f32, tw as f32, th as f32);
+    }
+    sheet.save_png(out).unwrap();
+    println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
+}
+
+fn render_special_dogs(gpu: &Offscreen, font: &FontSet, all: &[Character], out: &Path) {
+    let wdb = Wardrobe::builtin();
+    let dogs = [("frenchie", "法斗"), ("samoyed", "萨摩耶"), ("poodle", "泰迪"), ("golden", "金毛")];
+    let maid = builtin_sets().iter().find(|s| s.id == "maid").unwrap().outfit.clone();
+    let knight = builtin_sets().iter().find(|s| s.id == "knight").unwrap().outfit.clone();
+    let mut shark = Outfit::default();
+    shark.set(Slot::Head, Some(Worn::new("shark-hood")));
+    shark.set(Slot::Back, Some(Worn::new("grand-cloak")));
+    let mut earmuffs = Outfit::default();
+    earmuffs.set(Slot::Ears, Some(Worn::new("earmuffs")));
+    earmuffs.set(Slot::Eyes, Some(Worn::new("eyepatch")));
+    let cols: [(&str, &Outfit, f32); 4] = [
+        ("鲨鱼头套 + 大披风", &shark, -0.85),
+        ("毛绒耳包 + 海盗眼罩", &earmuffs, -1.2),
+        ("女仆套装", &maid, -0.85),
+        ("骑士套装", &knight, -0.85),
+    ];
+    let (scale, tw, th, label_w, header_h, pad) = (2.4f32, 220u32, 210u32, 128u32, 46u32, 8u32);
+    let w = pad + label_w + cols.len() as u32 * (tw + pad);
+    let h = pad + header_h + dogs.len() as u32 * (th + pad);
+    let mut sheet = Pixmap::new(w, h).unwrap();
+    sheet.fill(color(BG));
+    fill_rect(&mut sheet, pad as f32, pad as f32, (w - 2 * pad) as f32, (header_h - pad) as f32, HEADER_BG);
+    draw_text(&mut sheet, font, pad as f32 + (label_w - pad) as f32 * 0.5, pad as f32 + (header_h - pad) as f32 * 0.5, "特殊体型狗", 16.0, FG);
+    for (ci, (title, _, _)) in cols.iter().enumerate() {
+        let x = pad + label_w + ci as u32 * (tw + pad);
+        draw_text(&mut sheet, font, x as f32 + tw as f32 * 0.5, pad as f32 + (header_h - pad) as f32 * 0.5, title, 15.0, FG);
+    }
+    for (ri, (id, name)) in dogs.iter().enumerate() {
+        let c = all.iter().find(|c| c.id == *id).unwrap();
+        let y = pad + header_h + ri as u32 * (th + pad);
+        fill_rect(&mut sheet, pad as f32, y as f32, (label_w - pad) as f32, th as f32, ROW_BG);
+        draw_text(&mut sheet, font, pad as f32 + (label_w - pad) as f32 * 0.5, y as f32 + th as f32 * 0.5, name, 19.0, FG);
+        for (ci, (_, outfit, heading)) in cols.iter().enumerate() {
+            let x = pad + label_w + ci as u32 * (tw + pad);
+            fill_rect(&mut sheet, x as f32, y as f32, tw as f32, th as f32, TILE_BG);
+            let st = State::still(Act::Idle, 0.6, *heading, 1.6);
+            let (tile, _) = gpu.dressed(c, outfit, wdb, &st, scale).unwrap();
+            blit_fit(&mut sheet, &tile, x as f32, y as f32, tw as f32, th as f32);
+        }
+    }
+    sheet.save_png(out).unwrap();
+    println!("saved {} ({}x{})", out.display(), sheet.width(), sheet.height());
+}
+
+fn main() {
+    let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "batch2-preview".into()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let gpu = Offscreen::new().unwrap();
+    let font = load_font();
+    let all = builtins();
+    render_items_sheet(&gpu, &font, &all, "头饰单品 (13)", &HEAD_ITEMS, &dir.join("batch2_head_overview.png"));
+    render_items_sheet(&gpu, &font, &all, "其余单品 (13)", &OTHER_ITEMS, &dir.join("batch2_other_items_overview.png"));
+    render_sets_sheet(&gpu, &font, &all, &dir.join("batch2_sets_overview.png"));
+    render_maid_and_poses(&gpu, &font, &all, &dir.join("batch2_maid_and_poses.png"));
+    render_special_dogs(&gpu, &font, &all, &dir.join("batch2_dogs_fit.png"));
+}

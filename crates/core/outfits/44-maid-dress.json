@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "maid-dress",
+  "name": "女仆连衣裙",
+  "slot": "body",
+  "colors": ["2B2833", "FBFAF5"],
+  "shapes": [
+    { "type": "paint", "on": "torso", "from": 0.14, "to": 0.96, "color": 1 },
+    { "type": "paint", "on": "neck", "from": 0, "to": 0.28, "color": 1 },
+    { "type": "paint", "on": "upper_arm", "from": 0, "to": 0.92, "color": 1 },
+    { "type": "paint", "on": "forearm", "from": 0, "to": 0.28, "color": 2 },
+    { "type": "capsule", "from": [10.5, 10.4, -10.2], "to": [7.2, 12.0, -12.4], "radii": [4.8, 4.4], "blend": 1.6, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [0.5, 11.4, -5.8], "to": [-11.5, 14.8, -11.0], "radii": [5.5, 6.6], "blend": 2.4, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [0.5, 12.8, -11.4], "to": [-12.5, 16.6, -15.8], "radii": [2.9, 3.3], "blend": 1.4, "mirror": true, "color": 2 }
+  ]
+}

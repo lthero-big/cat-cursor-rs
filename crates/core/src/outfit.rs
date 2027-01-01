@@ -62,9 +62,19 @@ pub struct Garment {
     pub id: String,
     pub name: String,
     pub slot: Slot,
+    /// 是否盖住角色原有的耳朵和头顶蓬毛（动物头套、头巾、头盔等）。
+    pub hides_ears: bool,
     /// 默认颜色：主色，以及可能有的辅色。
     pub colors: Vec<Rgb>,
     pub shapes: Vec<Shape>,
+}
+
+/// 一套内置主题搭配，供一键穿齐，与用户“已保存的搭配”共用同一套 `Outfit` 结构。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutfitSet {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub outfit: Outfit,
 }
 
 /// 圆环朝哪边。
@@ -165,7 +175,11 @@ impl Garment {
                     painted.push(*on);
                 }
             }
-            Garment { id: o.text("id"), name: o.text("name"), slot, colors, shapes }
+            let hides_ears = o.flag("hides_ears");
+            if hides_ears && slot != Slot::Head {
+                o.problem("hides_ears", "只能用于 head 部位");
+            }
+            Garment { id: o.text("id"), name: o.text("name"), slot, hides_ears, colors, shapes }
         })
     }
 }
@@ -326,12 +340,19 @@ impl Outfit {
             return out;
         }
         let always = pick(filled.len());
+        let mut ears_hidden = false;
         for (i, (slot, items)) in filled.into_iter().enumerate() {
+            if *slot == Slot::Ears && ears_hidden {
+                continue;
+            }
             let chance = if *slot == Slot::Ears { 2 } else { 7 };
             if pick(10) >= chance && i != always {
                 continue;
             }
             let item = items[pick(items.len())];
+            if item.hides_ears {
+                ears_hidden = true;
+            }
             // 辅色从剩下的颜色里选，不会与主色相同
             let first = pick(PALETTE.len());
             let second = (first + 1 + pick(PALETTE.len() - 1)) % PALETTE.len();
@@ -390,4 +411,44 @@ impl Outfit {
         }
         (on, problems)
     }
+}
+
+/// 内置套装，均由衣柜里的可单穿部件组成。
+pub fn builtin_sets() -> &'static [OutfitSet] {
+    static SETS: OnceLock<Vec<OutfitSet>> = OnceLock::new();
+    SETS.get_or_init(|| {
+        let make = |id: &'static str, name: &'static str, pieces: &[(Slot, &str)]| {
+            let mut outfit = Outfit::default();
+            for &(slot, item) in pieces {
+                outfit.set(slot, Some(Worn::new(item)));
+            }
+            OutfitSet { id, name, outfit }
+        };
+        vec![
+            make(
+                "maid",
+                "女仆",
+                &[
+                    (Slot::Head, "maid-headband"),
+                    (Slot::Neck, "maid-collar"),
+                    (Slot::Body, "maid-dress"),
+                    (Slot::Back, "maid-apron"),
+                    (Slot::Feet, "maid-shoes"),
+                ],
+            ),
+            make("wizard", "巫师", &[(Slot::Head, "wizard-hat"), (Slot::Back, "wizard-cloak")]),
+            make(
+                "pirate",
+                "海盗",
+                &[(Slot::Head, "pirate-hat"), (Slot::Eyes, "eyepatch"), (Slot::Body, "pirate-coat")],
+            ),
+            make("musketeer", "火枪手", &[(Slot::Head, "musketeer-hat"), (Slot::Body, "musketeer-tabard")]),
+            make("knight", "骑士", &[(Slot::Head, "knight-helm"), (Slot::Body, "knight-armor")]),
+            make(
+                "merchant",
+                "行商",
+                &[(Slot::Head, "merchant-cap"), (Slot::Body, "merchant-vest"), (Slot::Back, "merchant-pack")],
+            ),
+        ]
+    })
 }

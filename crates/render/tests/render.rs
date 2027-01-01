@@ -688,3 +688,98 @@ fn looking_up_stays_whole_and_in_bounds() {
         sheet.save(path).unwrap();
     }
 }
+
+#[test]
+fn batch2_sets_and_garments_stay_whole_and_in_bounds() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let all = builtins();
+    let wdb = Wardrobe::builtin();
+    let check = |c: &Character, o: &Outfit, s: &State, label: &str| {
+        let (img, problems) = gpu.dressed(c, o, wdb, s, 1.0).unwrap();
+        assert!(problems.is_empty(), "{label}: {problems:?}");
+        let (w, h) = img.dimensions();
+        for (x, y, p) in img.enumerate_pixels() {
+            if (x == 0 || y == 0 || x + 1 == w || y + 1 == h) && p[3] >= 128 {
+                panic!("{label} 超出画布 ({x},{y})");
+            }
+        }
+        assert_eq!(pieces(&img), 1, "{label} 身体或服装断开");
+    };
+
+    let poses = [
+        ("idle_front", State::still(Act::Idle, 0.6, -PI / 2.0, 1.6)),
+        ("walk", State::still(Act::Walk, 0.3, -0.4, 1.6)),
+        ("run", State::still(Act::Run, 0.2, -2.3, 1.6)),
+        ("sit", State::still(Act::Sit, 0.8, -0.95, 1.6)),
+        ("sleep", State::still(Act::Sleep, 1.5, -0.8, 1.6)),
+        ("pounce", State::still(Act::Pounce, 0.25, -0.5, 1.6)),
+        ("stretch", State::still(Act::Stretch, 0.6, -0.3, 1.6)),
+        ("eat", State::still(Act::Eat, 0.55, -0.8, 1.6)),
+        ("fall", State::still(Act::Fall, 1.4, PI / 2.0, 1.6)),
+        ("roll", State::still(Act::Roll, 1.05, -2.3, 1.6)),
+        ("yarn", State::still_play(Toy::Yarn, 0.55, -0.8)),
+        ("spin", {
+            let mut s = State::still(Act::Idle, cat_core::IdleMove::Spin.duration() * 0.45, -PI / 2.0, 1.6);
+            s.idle_move = Some(cat_core::IdleMove::Spin);
+            s
+        }),
+    ];
+
+    // 全部 6 套主题套装在猫、兔、柯基、法斗、萨摩耶、泰迪、金毛上覆盖走跑坐趴睡转圈扑伸懒腰喂食追球
+    for id in ["marmalade", "bunny", "corgi", "frenchie", "samoyed", "poodle", "golden"] {
+        let c = all.iter().find(|c| c.id == id).unwrap();
+        for set in cat_core::builtin_sets() {
+            for (pname, state) in &poses {
+                check(c, &set.outfit, state, &format!("{id} set:{} {pname}", set.id));
+            }
+        }
+    }
+
+    // 全部第二批单品（含 5 款动物头套、大披风、耳包、少女头巾、贝雷帽等）在代表体型上覆盖关键动作
+    let batch2_ids = [
+        "beret",
+        "pearl-turban",
+        "maid-headband",
+        "bear-hood",
+        "bunny-hood",
+        "shark-hood",
+        "dino-hood",
+        "frog-hood",
+        "wizard-hat",
+        "pirate-hat",
+        "musketeer-hat",
+        "knight-helm",
+        "merchant-cap",
+        "eyepatch",
+        "earmuffs",
+        "maid-collar",
+        "maid-dress",
+        "pirate-coat",
+        "musketeer-tabard",
+        "knight-armor",
+        "merchant-vest",
+        "grand-cloak",
+        "wizard-cloak",
+        "maid-apron",
+        "merchant-pack",
+        "maid-shoes",
+    ];
+    for id in batch2_ids {
+        let g = wdb.get(id).unwrap();
+        let mut o = Outfit::default();
+        o.set(g.slot, Some(Worn::new(&g.id)));
+        for pid in ["marmalade", "bunny", "corgi", "frenchie", "samoyed", "poodle"] {
+            let c = all.iter().find(|c| c.id == pid).unwrap();
+            for (pname, state) in [
+                ("front", &poses[0].1),
+                ("run", &poses[2].1),
+                ("sit", &poses[3].1),
+                ("sleep", &poses[4].1),
+                ("fall", &poses[8].1),
+            ] {
+                check(c, &o, state, &format!("{pid} item:{id} {pname}"));
+            }
+        }
+    }
+}
