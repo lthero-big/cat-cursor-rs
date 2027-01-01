@@ -68,6 +68,13 @@ pub enum HeadGroup {
     Theme,
 }
 
+/// 穿这件服装前必须先穿的部位，以及未穿该部位时自动补上的默认服装。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requires {
+    pub slot: Slot,
+    pub default: Option<String>,
+}
+
 /// 一件服装，来自一个数据文件。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Garment {
@@ -78,6 +85,8 @@ pub struct Garment {
     pub group: HeadGroup,
     /// 是否盖住角色原有的耳朵和头顶蓬毛（动物头套、头巾、头盔等）。
     pub hides_ears: bool,
+    /// 必须搭配穿着的前置部位规则（如围裙必须套在 `body` 衣服外面）。
+    pub requires: Option<Requires>,
     /// 默认颜色：主色，以及可能有的辅色。
     pub colors: Vec<Rgb>,
     pub shapes: Vec<Shape>,
@@ -261,7 +270,14 @@ impl Garment {
             if hides_ears && slot != Slot::Head {
                 o.problem("hides_ears", "只能用于 head 部位");
             }
-            Garment { id: o.text("id"), name: o.text("name"), slot, group, hides_ears, colors, shapes }
+            let requires = o.maybe_group("requires", |o| {
+                let req_slot = o.choice("slot", &Slot::ALL.map(|s| (s.key(), s)));
+                if req_slot == slot {
+                    o.problem("slot", "不能依赖服装自己的部位");
+                }
+                Requires { slot: req_slot, default: o.maybe_text("default") }
+            });
+            Garment { id: o.text("id"), name: o.text("name"), slot, group, hides_ears, requires, colors, shapes }
         })
     }
 }
@@ -455,9 +471,51 @@ impl Outfit {
     pub fn get(&self, slot: Slot) -> Option<&Worn> {
         self.0[slot as usize].as_ref()
     }
-    /// 穿上或脱下（`None`）。
+    /// 穿上或脱下（`None`）。直接修改部位，不处理前置部位规则。
     pub fn set(&mut self, slot: Slot, worn: Option<Worn>) {
         self.0[slot as usize] = worn;
+    }
+    /// 按服装的前置部位规则穿上或脱下：
+    /// - 穿上需要前置部位的服装时，若前置部位为空且声明了默认搭配，则自动一起穿上；
+    /// - 脱下某部位时，依赖它的其他服装会自动一起脱下；换穿同部位另一件服装时保留依赖项。
+    pub fn wear_slot(&mut self, slot: Slot, worn: Option<Worn>, wardrobe: &Wardrobe) {
+        self.set(slot, worn);
+        if let Some(req) = self.get(slot).and_then(|w| wardrobe.get(&w.item)).and_then(|g| g.requires.as_ref()) {
+            let has_req =
+                self.get(req.slot).and_then(|w| wardrobe.get(&w.item)).is_some_and(|g| g.slot == req.slot);
+            if !has_req {
+                if let Some(def_id) = req.default.as_deref() {
+                    if wardrobe.get(def_id).is_some_and(|g| g.slot == req.slot) {
+                        self.set(req.slot, Some(Worn::new(def_id)));
+                    }
+                }
+            }
+        }
+        self.sanitize(wardrobe);
+    }
+    /// 清理不满足前置部位规则的服装（例如旧配置或手工数据里单独穿着的围裙）。返回是否有改动。
+    pub fn sanitize(&mut self, wardrobe: &Wardrobe) -> bool {
+        let mut changed = false;
+        for _ in 0..Slot::ALL.len() {
+            let mut removed = false;
+            for slot in Slot::ALL {
+                let Some(w) = self.get(slot) else { continue };
+                let Some(g) = wardrobe.get(&w.item).filter(|g| g.slot == slot) else { continue };
+                if let Some(req) = &g.requires {
+                    let ok =
+                        self.get(req.slot).and_then(|rw| wardrobe.get(&rw.item)).is_some_and(|rg| rg.slot == req.slot);
+                    if !ok {
+                        self.set(slot, None);
+                        removed = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !removed {
+                break;
+            }
+        }
+        changed
     }
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(Option::is_none)
@@ -487,7 +545,19 @@ impl Outfit {
             if pick(10) >= chance && i != always {
                 continue;
             }
-            let item = items[pick(items.len())];
+            let eligible: Vec<_> = items
+                .iter()
+                .copied()
+                .filter(|g| {
+                    g.requires.as_ref().is_none_or(|req| {
+                        out.get(req.slot).and_then(|w| wardrobe.get(&w.item)).is_some_and(|rg| rg.slot == req.slot)
+                    })
+                })
+                .collect();
+            if eligible.is_empty() {
+                continue;
+            }
+            let item = eligible[pick(eligible.len())];
             if item.hides_ears {
                 ears_hidden = true;
             }
@@ -497,6 +567,7 @@ impl Outfit {
             let colors = [first, second].iter().take(item.colors.len()).map(|&c| reader::rgb(PALETTE[c])).collect();
             out.set(*slot, Some(Worn { item: item.id.clone(), colors }));
         }
+        out.sanitize(wardrobe);
         out
     }
 
@@ -530,7 +601,7 @@ impl Outfit {
         Value::Object(m)
     }
 
-    /// 找出每个部位要穿的服装和颜色。衣柜里没有的、部位不对的不穿，并说明原因。
+    /// 找出每个部位要穿的服装和颜色。衣柜里没有的、部位不对或缺少前置部位的不穿，并说明原因。
     pub(crate) fn dress<'a>(&self, wardrobe: &'a Wardrobe) -> (Vec<(&'a Garment, [Rgb; 2])>, Vec<String>) {
         let (mut on, mut problems) = (Vec::new(), Vec::new());
         for slot in Slot::ALL {
@@ -545,6 +616,24 @@ impl Outfit {
                     let first = color(0).unwrap_or_default();
                     on.push((g, [first, color(1).unwrap_or(first)]));
                 }
+            }
+        }
+        // 校验前置部位依赖（反复收敛，防止多层依赖残余）
+        loop {
+            let mut removed = Vec::new();
+            for (i, (g, _)) in on.iter().enumerate() {
+                if let Some(req) = &g.requires {
+                    if !on.iter().any(|(other, _)| other.slot == req.slot) {
+                        removed.push((i, g.id.clone(), req.slot.key()));
+                    }
+                }
+            }
+            if removed.is_empty() {
+                break;
+            }
+            for (i, id, req_key) in removed.into_iter().rev() {
+                on.remove(i);
+                problems.push(format!("\"{id}\" 需要先穿 {req_key} 部位的服装"));
             }
         }
         (on, problems)

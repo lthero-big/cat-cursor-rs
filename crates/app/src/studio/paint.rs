@@ -319,6 +319,11 @@ impl Canvas {
         let state = cat_core::State::still(cat_core::Act::Idle, 0.6, heading(g.slot), 1.6);
         let shoot = |colors: Option<&[u32]>, scale: f32| {
             let mut o = Outfit::default();
+            if let Some(req) = &g.requires {
+                if let Some(def_id) = req.default.as_deref() {
+                    o.set(req.slot, Some(Worn::new(def_id)));
+                }
+            }
             if let Some(v) = colors {
                 o.set(g.slot, Some(Worn { item: g.id.clone(), colors: v.iter().map(|&c| rgb(c)).collect() }))
             }

@@ -5,7 +5,7 @@
   "slot": "neck",
   "colors": ["FBFAF5", "2B2833"],
   "shapes": [
-    { "type": "ring", "at": [0, 0, 0], "size": [0.96, 1.06], "thickness": 3.2, "segments": 8, "color": 1 },
+    { "type": "ring", "at": [0.8, 0, 0], "size": [0.90, 1.04], "thickness": 3.0, "segments": 8, "color": 1 },
     { "type": "capsule", "from": [1.5, 3.2, -1.8], "to": [2.2, 7.6, -5.2], "radii": [3.2, 3.4], "blend": 1.0, "mirror": true, "color": 1 },
     { "type": "capsule", "from": [3.5, 1.2, -3.4], "to": [3.6, 6.8, -3.0], "radii": [1.4, 3.4], "mirror": true, "color": 2 },
     { "type": "capsule", "from": [4.6, 0, -3.4], "to": [4.6, 0, -3.4], "radii": [2.2, 2.2], "color": 2 }

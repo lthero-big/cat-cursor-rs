@@ -204,7 +204,7 @@ fn new_shape_outfits_cull_pixel_identical() {
         combo(&["knight-helm", "knight-armor"]),
         combo(&["pirate-hat", "eyepatch", "pirate-coat"]),
         combo(&["merchant-cap", "merchant-vest", "merchant-pack"]),
-        combo(&["pearl-turban", "maid-apron"]),
+        combo(&["pearl-turban", "sweater", "maid-apron"]),
     ];
     let breeds = ["marmalade", "bunny", "corgi", "samoyed", "frenchie", "poodle", "golden"];
     let states = [
@@ -268,74 +268,267 @@ fn base_outfits_never_create_extras_pipeline() {
     assert!(gpu.renderer().extras_pipeline_created(), "穿女仆连衣裙后未创建扩展管线");
 }
 
-/// 头套开口以外（背面、斜前、跑、打滚）不漏毛色；覆盖猫、柯基、萨摩耶。
+/// 未穿新形状服装时，基础管线（cat.wgsl）与强制扩展管线（cat_extras.wgsl）画出的结果必须逐像素一致，
+/// 防止后续只改一边造成画面漂移。
+#[test]
+fn base_and_extras_pipelines_match_pixel_for_pixel() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let all = animals();
+    let mut old_full = Outfit::default();
+    for (slot, id) in [
+        (Slot::Head, "cap"),
+        (Slot::Eyes, "round-glasses"),
+        (Slot::Neck, "scarf"),
+        (Slot::Body, "sweater"),
+        (Slot::Back, "cape"),
+        (Slot::Feet, "sneakers"),
+    ] {
+        old_full.set(slot, Some(Worn::new(id)));
+    }
+    let poses = [
+        State::still(Act::Idle, 0.6, -0.8, 1.6),
+        State::still(Act::Walk, 0.35, -0.2, 1.6),
+        State::still(Act::Sit, 0.6, -1.2, 1.6),
+        State::still(Act::Sleep, 1.2, -0.8, 1.6),
+        State::still(Act::Fall, 0.5, -1.4, 1.6),
+        State::still(Act::Roll, 0.45, -0.5, 1.6),
+    ];
+    let breeds = ["marmalade", "tuxedo", "calico", "siamese", "corgi", "husky", "frenchie", "samoyed", "bunny", "hamster"];
+    for (i, pid) in breeds.iter().enumerate() {
+        let ch = all.iter().find(|c| c.id == *pid).unwrap();
+        let skin = gpu.load(ch).unwrap();
+        for (outfit_label, outfit) in [("裸身", Outfit::default()), ("旧服装", old_full.clone())] {
+            let st = &poses[i % poses.len()];
+            let drawing = posed(ch, &outfit, st);
+            gpu.set_force_extras(false);
+            let base_img = gpu.image(&drawing, &skin, 1.0).unwrap();
+            gpu.set_force_extras(true);
+            let extras_img = gpu.image(&drawing, &skin, 1.0).unwrap();
+            gpu.set_force_extras(false);
+            assert!(
+                base_img == extras_img,
+                "{pid} {outfit_label} {:?}: cat.wgsl 与 cat_extras.wgsl 像素不一致",
+                st.act
+            );
+        }
+    }
+}
+
+/// 头套与头盔开口以外（背面贴近边缘、斜前、奔跑、打滚）直接计数毛色像素，不得漏毛；覆盖全部 7 件头套/头盔与猫、柯基、萨摩耶。
 #[test]
 fn hood_covers_head_without_fur_leak_outside_face() {
     let mut lock = one_at_a_time();
     let gpu = lock.fast();
     let all = animals();
-    let mut o = Outfit::default();
-    o.set(Slot::Head, Some(Worn::new("bear-hood")));
-    // 纯背面视角：猫、柯基、萨摩耶的头顶与后脑应无本色毛色渗出
+    let wdb = Wardrobe::builtin();
+    let hood_ids = ["bear-hood", "bunny-hood", "shark-hood", "dino-hood", "frog-hood", "pearl-turban", "knight-helm"];
     let cases: [(&str, fn([u8; 4]) -> bool); 3] = [
         ("marmalade", |p| p[3] > 220 && p[0] > 205 && p[1] > 105 && p[2] < 65),
         ("corgi", |p| p[3] > 220 && p[0] > 205 && p[1] > 115 && p[2] < 75),
-        // 萨摩耶毛色为近纯白，深棕小熊头套内部不应渗出大面积纯白（避开外轮廓白边）
         ("samoyed", |p| p[3] > 220 && p[0] > 235 && p[1] > 230 && p[2] > 220),
     ];
     let back_poses = [
         ("背面站立", State::still(Act::Idle, 0.6, std::f32::consts::FRAC_PI_2, 1.6)),
         ("背面奔跑", State::still(Act::Run, 0.35, std::f32::consts::FRAC_PI_2, 1.6)),
     ];
-    for (id, is_fur) in cases {
-        let ch = all.iter().find(|c| c.id == id).unwrap();
-        let skin = gpu.load(ch).unwrap();
-        for (label, st) in &back_poses {
-            let drawing = posed(ch, &o, st);
-            let Drawing::Rig(rig) = &drawing else { unreachable!() };
-            let img = gpu.image(&drawing, &skin, 2.0).unwrap();
-            let head_cy = ((220.0 - rig.head.y) * 2.0) as u32;
-            let head_cx = (rig.head.x * 2.0) as u32;
-            let hr = (rig.uniforms.head_c[3] * 2.0) as i32;
-            // 仅检查头球核心区域（半径 72% 内），避开外圈白边与竖起尾巴中线
-            let mut leaks = 0usize;
-            let r2 = ((hr as f32 * 0.72) as i32).pow(2);
-            for y in head_cy.saturating_sub(hr as u32)..head_cy.saturating_sub(4) {
-                for x in head_cx.saturating_sub(hr as u32)..(head_cx + hr as u32).min(img.width()) {
-                    if x.abs_diff(head_cx) <= 14 {
-                        continue;
-                    }
-                    let dx = x as i32 - head_cx as i32;
-                    let dy = y as i32 - head_cy as i32;
-                    if dx * dx + dy * dy > r2 {
-                        continue;
-                    }
-                    if is_fur(img.get_pixel(x, y).0) {
-                        leaks += 1;
+    let mut roll = State::still(Act::Roll, 0.45, -0.5, 1.6);
+    roll.roll_angle = 1.2;
+    let angled_poses = [
+        ("斜前", State::still(Act::Idle, 0.6, -std::f32::consts::FRAC_PI_2 + 0.6, 1.6)),
+        ("打滚", roll),
+    ];
+
+    for hood_id in hood_ids {
+        let g = wdb.get(hood_id).unwrap();
+        let Some(cat_core::Shape::Hood { face_center, face_size, min_front, .. }) =
+            g.shapes.iter().find(|s| matches!(s, cat_core::Shape::Hood { .. }))
+        else {
+            panic!("{hood_id} 缺少 hood 形状");
+        };
+        let mut o = Outfit::default();
+        o.set(Slot::Head, Some(Worn::new(hood_id)));
+        // 兔耳头套主色为近白，与萨摩耶纯白毛色相近，仅在橘猫与柯基上查漏毛；其余彩色头套三品种全检
+        let hood_cases: &[(&str, fn([u8; 4]) -> bool)] = if hood_id == "bunny-hood" { &cases[..2] } else { &cases };
+
+        for (id, is_fur) in hood_cases {
+            let ch = all.iter().find(|c| c.id == *id).unwrap();
+            let skin = gpu.load(ch).unwrap();
+
+            // 1. 背面站立与奔跑：按与着色器一致的前景深度，检查所有落在 HEAD（part == 2）表面至 96% 边缘的像素，绝不漏毛
+            for (label, st) in &back_poses {
+                let drawing = posed(ch, &o, st);
+                let Drawing::Rig(rig) = &drawing else { unreachable!() };
+                let img = gpu.image(&drawing, &skin, 2.0).unwrap();
+                let hcx = rig.uniforms.head_c[0];
+                let hcy = rig.uniforms.head_c[1];
+                let hr = rig.uniforms.head_c[3];
+                let head_cy = ((220.0 - hcy) * 2.0) as u32;
+                let head_cx = (hcx * 2.0) as u32;
+                let hr_px = (hr * 2.0) as u32;
+                let r2 = (hr * 0.96).powi(2);
+                let mut checked = 0usize;
+                let mut leaks = 0usize;
+                for y in head_cy.saturating_sub(hr_px)..(head_cy + hr_px).min(img.height()) {
+                    for x in head_cx.saturating_sub(hr_px)..(head_cx + hr_px).min(img.width()) {
+                        let px = (x as f32 + 0.5) * 0.5;
+                        let py = 220.0 - (y as f32 + 0.5) * 0.5;
+                        let dx = px - hcx;
+                        let dy = py - hcy;
+                        if dx * dx + dy * dy > r2 {
+                            continue;
+                        }
+                        let mut best_z = -1e4f32;
+                        let mut win_part = -1i32;
+                        for pr in &rig.prims {
+                            let bax = pr.b[0] - pr.a[0];
+                            let bay = pr.b[1] - pr.a[1];
+                            let l2 = bax * bax + bay * bay;
+                            let t = if l2 > 1e-3 {
+                                (((px - pr.a[0]) * bax + (py - pr.a[1]) * bay) / l2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
+                            let ox = px - (pr.a[0] + bax * t);
+                            let oy = py - (pr.a[1] + bay * t);
+                            let d2 = ox * ox + oy * oy;
+                            if d2 < r * r {
+                                let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + (r * r - d2).sqrt();
+                                if z > best_z {
+                                    best_z = z;
+                                    win_part = pr.info[0] as i32;
+                                }
+                            }
+                        }
+                        if win_part != 2 {
+                            continue;
+                        }
+                        // 仅避开前景其他图元（尾巴、颈背以及头套自身黄色棘刺/头巾等配件）的 1.2 单位抗锯齿边界，不缩小头球外缘检查范围
+                        let near_occluder = rig.prims.iter().any(|pr| {
+                            if pr.info[0] as i32 == 2 {
+                                return false;
+                            }
+                            let bax = pr.b[0] - pr.a[0];
+                            let bay = pr.b[1] - pr.a[1];
+                            let l2 = bax * bax + bay * bay;
+                            let t = if l2 > 1e-3 {
+                                (((px - pr.a[0]) * bax + (py - pr.a[1]) * bay) / l2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
+                            let ox = px - (pr.a[0] + bax * t);
+                            let oy = py - (pr.a[1] + bay * t);
+                            let d = ox.hypot(oy) - r;
+                            let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + r;
+                            d <= 1.2 && z >= best_z - 2.0
+                        });
+                        if near_occluder {
+                            continue;
+                        }
+                        checked += 1;
+                        if is_fur(img.get_pixel(x, y).0) {
+                            leaks += 1;
+                        }
                     }
                 }
+                assert!(checked > 80, "{id} {hood_id} {label} 头部背面采样像素过少：{checked}");
+                assert_eq!(leaks, 0, "{id} {hood_id} {label} 头部背面（至 96% 边缘）漏出 {leaks}/{checked} 个毛色像素");
             }
-            assert_eq!(leaks, 0, "{id} 小熊头套 {label} 头部漏出 {leaks} 个毛色像素");
-        }
-        // 斜前与打滚：头部像素必须大部分被深棕头套染色（与裸身相比头球核心大幅变暗）
-        for (label, st) in [
-            ("斜前", State::still(Act::Idle, 0.6, -std::f32::consts::FRAC_PI_2 + 0.6, 1.6)),
-            ("打滚", State::still(Act::Roll, 0.45, -0.5, 1.6)),
-        ] {
-            let bare_d = posed(ch, &Outfit::default(), &st);
-            let hood_d = posed(ch, &o, &st);
-            let bare_img = gpu.image(&bare_d, &skin, 1.5).unwrap();
-            let hood_img = gpu.image(&hood_d, &skin, 1.5).unwrap();
-            let changed = bare_img
-                .pixels()
-                .zip(hood_img.pixels())
-                .filter(|(a, b)| {
-                    a[3] > 200
-                        && b[3] > 200
-                        && u16::from(a[0].abs_diff(b[0])) + u16::from(a[1].abs_diff(b[1])) > 80
-                })
-                .count();
-            assert!(changed > 350, "{id} 小熊头套 {label} 覆盖像素过少：{changed}");
+
+            // 2. 斜前与打滚：按头部球面坐标直接筛出“开口以外”的头部区域，计数毛色像素必须为 0
+            for (label, st) in &angled_poses {
+                let drawing = posed(ch, &o, st);
+                let Drawing::Rig(rig) = &drawing else { unreachable!() };
+                let img = gpu.image(&drawing, &skin, 2.0).unwrap();
+                let u = &rig.uniforms;
+                let hcx = u.head_c[0];
+                let hcy = u.head_c[1];
+                let hr = u.head_c[3];
+                let head_cx = (hcx * 2.0) as u32;
+                let head_cy = ((220.0 - hcy) * 2.0) as u32;
+                let hr_px = (hr * 2.0) as u32;
+                let mut outside_checked = 0usize;
+                let mut leaks = 0usize;
+                for y in head_cy.saturating_sub(hr_px)..(head_cy + hr_px).min(img.height()) {
+                    for x in head_cx.saturating_sub(hr_px)..(head_cx + hr_px).min(img.width()) {
+                        let px = (x as f32 + 0.5) * 0.5;
+                        let py = 220.0 - (y as f32 + 0.5) * 0.5;
+                        // 按与着色器一致的深度求最前景图元：只统计真正落在 HEAD（part == 2）表面的像素
+                        let mut best_z = -1e4f32;
+                        let mut win_part = -1i32;
+                        for pr in &rig.prims {
+                            let bax = pr.b[0] - pr.a[0];
+                            let bay = pr.b[1] - pr.a[1];
+                            let l2 = bax * bax + bay * bay;
+                            let t = if l2 > 1e-3 {
+                                (((px - pr.a[0]) * bax + (py - pr.a[1]) * bay) / l2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
+                            let ox = px - (pr.a[0] + bax * t);
+                            let oy = py - (pr.a[1] + bay * t);
+                            let d2 = ox * ox + oy * oy;
+                            if d2 < r * r {
+                                let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + (r * r - d2).sqrt();
+                                if z > best_z {
+                                    best_z = z;
+                                    win_part = pr.info[0] as i32;
+                                }
+                            }
+                        }
+                        if win_part != 2 {
+                            continue;
+                        }
+                        // 避开前景其他图元（含尾巴、颈背及头套自身的白色牙齿/眼白等配件）的 1.2 单位抗锯齿边界
+                        let near_other = rig.prims.iter().any(|pr| {
+                            if pr.info[0] as i32 == 2 {
+                                return false;
+                            }
+                            let bax = pr.b[0] - pr.a[0];
+                            let bay = pr.b[1] - pr.a[1];
+                            let l2 = bax * bax + bay * bay;
+                            let t = if l2 > 1e-3 {
+                                (((px - pr.a[0]) * bax + (py - pr.a[1]) * bay) / l2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
+                            let ox = px - (pr.a[0] + bax * t);
+                            let oy = py - (pr.a[1] + bay * t);
+                            let d = ox.hypot(oy) - r;
+                            let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + r;
+                            d <= 1.2 && z >= best_z - 2.0
+                        });
+                        if near_other {
+                            continue;
+                        }
+                        let rx = px - hcx;
+                        let ry = py - hcy;
+                        let rz = best_z - u.head_c[2];
+                        let rlen = (rx * rx + ry * ry + rz * rz).sqrt().max(1e-3);
+                        let (dx, dy, dz) = (rx / rlen, ry / rlen, rz / rlen);
+                        let hl = dx * u.head_l[0] + dy * u.head_l[1] + dz * u.head_l[2];
+                        let hu = dx * u.head_u[0] + dy * u.head_u[1] + dz * u.head_u[2];
+                        let hf = dx * u.head_f[0] + dy * u.head_f[1] + dz * u.head_f[2];
+                        let fe_x = (hl - face_center[0]) / face_size[0];
+                        let fe_y = (hu - face_center[1]) / face_size[1];
+                        let hood_d = ((fe_x.hypot(fe_y) - 1.0) * face_size[0].min(face_size[1])).max(min_front - hf);
+                        // 仅在明确位于脸部开口以外的区域统计（留 0.10 抗锯齿余量）
+                        if hood_d <= 0.10 {
+                            continue;
+                        }
+                        outside_checked += 1;
+                        if is_fur(img.get_pixel(x, y).0) {
+                            leaks += 1;
+                        }
+                    }
+                }
+                assert!(outside_checked > 40, "{id} {hood_id} {label} 开口外采样像素过少：{outside_checked}");
+                assert_eq!(leaks, 0, "{id} {hood_id} {label} 脸部开口以外漏出 {leaks}/{outside_checked} 个毛色像素");
+            }
         }
     }
 }

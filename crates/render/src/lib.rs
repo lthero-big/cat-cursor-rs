@@ -63,6 +63,7 @@ pub struct Renderer {
     rig_layout: wgpu::PipelineLayout,
     rig_extras: RefCell<ExtrasPipe>,
     sync_extras: bool,
+    force_extras: Cell<bool>,
     rig_uniforms: wgpu::Buffer,
     rig_prims: wgpu::Buffer,
     rig_group: wgpu::BindGroup,
@@ -196,6 +197,7 @@ impl Renderer {
             rig_layout,
             rig_extras: RefCell::new(ExtrasPipe::Idle),
             sync_extras: false,
+            force_extras: Cell::new(false),
             rig_uniforms,
             rig_prims,
             picture,
@@ -286,6 +288,11 @@ impl Renderer {
     /// 当前是否以同步方式创建扩展管线。
     pub fn sync_extras(&self) -> bool {
         self.sync_extras
+    }
+
+    /// 强制走扩展管线（仅供测试核对基础管线与扩展管线逐像素一致）。
+    pub fn set_force_extras(&self, force: bool) {
+        self.force_extras.set(force);
     }
 
     /// 在后台预热扩展管线（幂等）；不阻塞调用线程。
@@ -418,7 +425,8 @@ impl Renderer {
                 self.write_rig(f, view);
                 let area = if self.cull { clip::bounds(f, view, size) } else { [0, 0, size.width, size.height] };
                 let u = &f.uniforms;
-                let needs_extras = u.hood.color[3] > 0.0
+                let needs_extras = self.force_extras.get()
+                    || u.hood.color[3] > 0.0
                     || u.coat[0].color[3] > 0.0
                     || u.coat[1].color[3] > 0.0
                     || u.drapes[0].top[3] > 0.0

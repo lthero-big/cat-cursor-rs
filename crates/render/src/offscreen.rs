@@ -62,6 +62,10 @@ impl Offscreen {
         self.renderer.set_sync_extras(sync);
     }
 
+    pub fn set_force_extras(&self, force: bool) {
+        self.renderer.set_force_extras(force);
+    }
+
     /// 画出角色在 `state` 时的静态图，透明背景，大小是整张画布乘以 `scale`。
     pub fn still(&self, c: &Character, skin: &Skin, state: &State, scale: f32) -> Result<RgbaImage, String> {
         let mut puppet = Puppet::new(c);

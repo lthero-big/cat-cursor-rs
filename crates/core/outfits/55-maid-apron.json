@@ -3,6 +3,7 @@
   "id": "maid-apron",
   "name": "女仆围裙",
   "slot": "back",
+  "requires": { "slot": "body", "default": "maid-dress" },
   "colors": ["FBFAF5"],
   "shapes": [
     { "type": "coat", "mode": "apron", "from": 0.40, "to": 0.62, "up_range": [-3.0, 3.0], "color": 1 },

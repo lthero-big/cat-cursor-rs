@@ -28,7 +28,7 @@ pub(crate) fn bounds(f: &RigFrame, v: View, target: wgpu::Extent3d) -> [u32; 4] 
         add(p.sh[0], p.sh[1], r, r / 2.1);
         add(p.sh[2], p.sh[3], r, r / 2.1);
     }
-    let drape_edge = f.uniforms.p1[1] + 3.5f32.max(0.65 / v.scale) + 0.5;
+    let drape_edge = f.uniforms.p1[1] + 3.5f32.max(0.65 / v.scale) + 2.0;
     for d in &f.uniforms.drapes {
         if d.top[3] <= 0.0 {
             continue;

@@ -370,8 +370,12 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
     let q_mid = vec2f(f0 + fz * zm, l0 + lz * zm);
     let q_len = max(length(q_mid), 1e-4);
     let e_dir = q_mid / q_len;
-    let e_scale = length(vec2f(e_dir.x * aspect, e_dir.y));
-    let d_raw = (q_len - (r0 + rz * zm)) * e_scale;
+    let grad_v0 = N.xy * invH;
+    let grad_f0 = (F.xy - grad_v0 * dot(axis, F)) * invA;
+    let grad_l0 = L.xy - grad_v0 * dot(axis, L);
+    let grad_r0 = grad_v0 * dr;
+    let g_sil = e_dir.x * grad_f0 + e_dir.y * grad_l0 - grad_r0;
+    let d_raw = (q_len - (r0 + rz * zm)) / max(length(g_sil), 0.1);
     let d_sil = select(-2.0, select(-abs(d_raw), d_raw, c2 > 0.0), has_quad);
 
     var best_d = 1e3;
@@ -427,8 +431,36 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
         }
     }
 
+    // 仅在实体外部补充到上下缘曲线的 2D 欧氏距离，消除倾斜圆台角点与花边处白边台阶，且不改变任何实体像素。
+    var out_d = best_d;
+    if best_d > 0.0 && abs(N.z) > 0.18 {
+        let inv_vz = 1.0 / vz;
+        let grad_f_rim = grad_f0 - (fz * inv_vz) * grad_v0;
+        let grad_l_rim = grad_l0 - (lz * inv_vz) * grad_v0;
+        let vm = v0 + vz * zm;
+        var vt = select(1.0, 0.0, vm < 0.5);
+        var zr = (vt - v0) * inv_vz;
+        var qr = vec2f(f0 + fz * zr, l0 + lz * zr);
+        var ang_r = atan2(qr.y, qr.x);
+        if vt > 0.5 && (scallop > 0.0 || open < -0.01) {
+            let b0 = drape_bounds(1.0, ang_r, max(r_bot, 0.5), open, collar_close, pleats, scallop, apron_span);
+            vt = b0.x;
+            zr = (vt - v0) * inv_vz;
+            qr = vec2f(f0 + fz * zr, l0 + lz * zr);
+            ang_r = atan2(qr.y, qr.x);
+        }
+        let qrl = max(length(qr), 1e-4);
+        let edr = qr / qrl;
+        let gr = edr.x * grad_f_rim + edr.y * grad_l_rim;
+        let rt = r_top + vt * dr;
+        let b_r = drape_bounds(vt, ang_r, max(rt, 0.5), open, collar_close, pleats, scallop, apron_span);
+        let d_curve = abs(qrl - rt) / max(length(gr), 0.25);
+        let d_rim = max(sd_inter(d_curve, b_r.y), d_sil);
+        out_d = min(out_d, max(d_rim, 0.001));
+    }
+
     if !has_solid && best_d > aa * 2.0 {
-        return DrapeHit(best_d, -1e4, vec3f(0.0), ds);
+        return DrapeHit(out_d, -1e4, vec3f(0.0), ds);
     }
 
     var col = d.color.rgb;
@@ -485,7 +517,7 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
         col *= light * select(1.0, select(0.72, 0.88, is_light), win_inner);
     }
     col *= mix(1.0, select(0.82, 0.84, is_light), cover(-best_d - 1.1, aa));
-    return DrapeHit(best_d, win_z, col, ds);
+    return DrapeHit(out_d, win_z, col, ds);
 }
 
 // 垂坠面自带解析抗锯齿，每像素只求值一次，避免在 4x 超采样中重复展开 eval_drape 拖慢编译与绘制。

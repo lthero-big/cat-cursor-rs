@@ -64,10 +64,13 @@ fn selected(s: &Settings, all: &[Character]) -> usize {
     all.iter().position(|c| c.id == s.selected).unwrap_or(0)
 }
 pub fn outfit(s: &Settings, c: &Character) -> Outfit {
-    s.outfits
+    let mut o = s
+        .outfits
         .get(&c.id)
         .and_then(|v| Outfit::parse("outfit", v.to_string().as_bytes()).ok())
-        .unwrap_or_else(|| c.outfit.clone())
+        .unwrap_or_else(|| c.outfit.clone());
+    o.sanitize(Wardrobe::builtin());
+    o
 }
 /// 搭配的名称，最多八个字，空位为 `\0`。
 pub type Label = [char; 8];
@@ -80,7 +83,9 @@ fn label(s: &str) -> Label {
 fn preset(v: &serde_json::Value) -> Option<(String, Outfit)> {
     let mut v = v.as_object()?.clone();
     let name = v.remove("name").and_then(|n| n.as_str().map(str::to_owned)).unwrap_or_else(|| "搭配".into());
-    Some((name, Outfit::parse("preset", serde_json::Value::Object(v).to_string().as_bytes()).ok()?))
+    let mut o = Outfit::parse("preset", serde_json::Value::Object(v).to_string().as_bytes()).ok()?;
+    o.sanitize(Wardrobe::builtin());
+    Some((name, o))
 }
 /// 还没用过的默认名称。
 fn unused(s: &Settings) -> String {
@@ -272,7 +277,7 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
         Wear(..) | Color(..) | Random | Clear => {
             let mut o = outfit(s, c);
             match a {
-                Wear(slot, i) => o.set(slot, i.map(|j| Worn::new(&w.items()[j].id))),
+                Wear(slot, i) => o.wear_slot(slot, i.map(|j| Worn::new(&w.items()[j].id)), w),
                 Color(slot, k, rgb) => {
                     if let Some(mut item) = o.get(slot).cloned() {
                         if let Some(g) = w.get(&item.item) {
@@ -1386,6 +1391,33 @@ mod tests {
         press(&mut ui, Tab(4));
         press(&mut ui, Color(Slot::Body, 0, 0xee5e90));
         assert_eq!(wardrobe::worn(&current(&ui), Slot::Body).unwrap().1[0], 0xee5e90);
+        // 围裙只能套在衣服外面：裸身点围裙自动配女仆连衣裙、换衣服保留围裙、脱衣服连带脱围裙、围裙独立改色
+        press(&mut ui, Clear);
+        press(&mut ui, Tab(5));
+        press(&mut ui, Wear(Slot::Back, garment("maid-apron")));
+        assert_eq!(current(&ui).get(Slot::Body).unwrap().item, "maid-dress");
+        assert_eq!(current(&ui).get(Slot::Back).unwrap().item, "maid-apron");
+        press(&mut ui, Color(Slot::Back, 0, 0x8a5cc2));
+        assert_eq!(wardrobe::worn(&current(&ui), Slot::Back).unwrap().1[0], 0x8a5cc2);
+        press(&mut ui, Tab(4));
+        press(&mut ui, Wear(Slot::Body, garment("sweater")));
+        assert_eq!(current(&ui).get(Slot::Body).unwrap().item, "sweater");
+        assert_eq!(current(&ui).get(Slot::Back).unwrap().item, "maid-apron");
+        press(&mut ui, Wear(Slot::Body, None));
+        assert_eq!(current(&ui).get(Slot::Body), None);
+        assert_eq!(current(&ui).get(Slot::Back), None);
+        // 旧配置与已保存搭配里若存在单穿围裙，读取时自动清理，不出现单穿围裙
+        let solo_json = serde_json::json!({ "schema_version": 1, "back": { "item": "maid-apron" } });
+        let mut legacy = Settings::default();
+        legacy.outfits.insert("marmalade".into(), solo_json.clone());
+        let mut legacy_preset = solo_json.clone();
+        legacy_preset["name"] = "旧围裙".into();
+        legacy.presets.push(legacy_preset);
+        let cat = &ui.all[0];
+        assert!(outfit(&legacy, cat).is_empty(), "旧配置里的单穿围裙应被清理");
+        assert!(preset(&legacy.presets[0]).unwrap().1.is_empty(), "旧保存搭配里的单穿围裙应被清理");
+        let sc = crate::scene::Scene::new(cat, 1, &legacy);
+        let _ = sc;
         press(&mut ui, Tab(0));
         press(&mut ui, Load(0));
         assert_eq!(current(&ui).get(Slot::Eyes).unwrap().item, "round-glasses");

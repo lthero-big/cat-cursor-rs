@@ -769,7 +769,7 @@ fn batch2_sets_and_garments_stay_whole_and_in_bounds() {
     for id in batch2_ids {
         let g = wdb.get(id).unwrap();
         let mut o = Outfit::default();
-        o.set(g.slot, Some(Worn::new(&g.id)));
+        o.wear_slot(g.slot, Some(Worn::new(&g.id)), wdb);
         for pid in ["marmalade", "bunny", "corgi", "frenchie", "samoyed", "poodle"] {
             let c = all.iter().find(|c| c.id == pid).unwrap();
             for (pname, state) in [

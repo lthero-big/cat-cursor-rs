@@ -162,7 +162,7 @@ fn render_items_sheet(gpu: &Offscreen, font: &FontSet, all: &[Character], title:
     for (ri, id) in ids.iter().enumerate() {
         let g = wdb.get(id).unwrap_or_else(|| panic!("missing garment {id}"));
         let mut o = Outfit::default();
-        o.set(g.slot, Some(Worn::new(&g.id)));
+        o.wear_slot(g.slot, Some(Worn::new(&g.id)), wdb);
         let y = pad + header_h + ri as u32 * (th + pad);
         fill_rect(&mut sheet, pad as f32, y as f32, (label_w - pad) as f32, th as f32, ROW_BG);
         draw_text(
@@ -563,24 +563,13 @@ fn main() {
             &dir.join("sample_maid_dress_apron.png"),
         );
 
-        let apron_rows: Vec<_> = pets.iter().map(|(n, id)| (*n, *id, single("maid-apron"))).collect();
-        render_sample_sheet(
-            &gpu,
-            &font,
-            &all,
-            "女仆围裙（单穿）",
-            &apron_rows,
-            &dir.join("sample_maid_apron_solo.png"),
-        );
-
         // 统计样品的形状数和裁剪面积（scale=1.0，与 culling.rs 口径一致）
         let wdb = Wardrobe::builtin();
         let whole = 240.0 * 220.0;
-        let sample_sets: [(&str, Outfit); 5] = [
+        let sample_sets: [(&str, Outfit); 4] = [
             ("小熊头套", single("bear-hood")),
             ("大披风", single("grand-cloak")),
             ("女仆连衣裙", single("maid-dress")),
-            ("女仆围裙", single("maid-apron")),
             ("女仆连衣裙+围裙", combo(&["maid-dress", "maid-apron"])),
         ];
         for (name, outfit) in &sample_sets {
@@ -665,6 +654,7 @@ fn main() {
         &dir.join("closeup_cloaks_body.png"),
     );
     let maid_set = builtin_sets().iter().find(|s| s.id == "maid").unwrap().outfit.clone();
+    let wizard_set = builtin_sets().iter().find(|s| s.id == "wizard").unwrap().outfit.clone();
     render_closeup_sheet(
         &gpu,
         &font,
@@ -674,74 +664,195 @@ fn main() {
             ("女仆发箍", single("maid-headband")),
             ("女仆领结", single("maid-collar")),
             ("女仆连衣裙", single("maid-dress")),
-            ("女仆围裙（单穿）", single("maid-apron")),
+            ("连衣裙+围裙", combo(&["maid-dress", "maid-apron"])),
             ("女仆小皮鞋", single("maid-shoes")),
             ("女仆套装", maid_set.clone()),
         ],
         &dir.join("closeup_maid.png"),
     );
 
-    // 3x 高清专项复核图（每格 3.0x 渲染并紧裁角色区域，逐条对照复核意见）
-    let zoom_rows: Vec<(&str, Outfit, Vec<(&str, State)>)> = {
-        let std4 = || {
-            vec![
-                ("正面", State::still(Act::Idle, 0.6, -PI / 2.0, 1.6)),
-                ("斜侧面", State::still(Act::Idle, 0.6, -PI / 2.0 + 0.72, 1.6)),
-                ("侧面", State::still(Act::Idle, 0.6, -0.06, 1.6)),
-                ("背面", State::still(Act::Idle, 0.6, PI / 2.0, 1.6)),
-            ]
-        };
-        let mut sleep_views = std4();
-        sleep_views[0] = ("睡觉·斜前", State::still(Act::Sleep, 1.2, -0.8, 1.6));
-        sleep_views[1] = ("睡觉·侧面", State::still(Act::Sleep, 1.2, -0.06, 1.6));
-        sleep_views[2] = ("睡觉·正面", State::still(Act::Sleep, 1.2, -PI / 2.0, 1.6));
-        sleep_views[3] = ("睡觉·背面", State::still(Act::Sleep, 1.2, PI / 2.0, 1.6));
+    let std4 = || {
         vec![
-            ("围裙单穿 (3x)", single("maid-apron"), std4()),
-            ("女仆套装 (3x)", maid_set.clone(), std4()),
-            ("女仆睡觉 (3x)", maid_set, sleep_views),
-            ("行商背心 (3x)", single("merchant-vest"), std4()),
-            ("贝雷帽 (3x)", single("beret"), std4()),
-            ("巫师帽 (3x)", single("wizard-hat"), std4()),
-            ("海盗帽 (3x)", single("pirate-hat"), std4()),
-            ("骑士头盔 (3x)", single("knight-helm"), std4()),
+            ("正面", State::still(Act::Idle, 0.6, -PI / 2.0, 1.6)),
+            ("斜侧面", State::still(Act::Idle, 0.6, -PI / 2.0 + 0.72, 1.6)),
+            ("侧面", State::still(Act::Idle, 0.6, -0.06, 1.6)),
+            ("背面", State::still(Act::Idle, 0.6, PI / 2.0, 1.6)),
         ]
     };
-    let (tw, th, lw, hh, pad) = (440u32, 440u32, 220u32, 54u32, 10u32);
-    let cols = 4u32;
-    let w = pad + lw + cols * (tw + pad);
-    let h = pad + hh + zoom_rows.len() as u32 * (th + pad);
-    let mut zsheet = Pixmap::new(w, h).unwrap();
-    zsheet.fill(color(BG));
-    fill_rect(&mut zsheet, pad as f32, pad as f32, (w - 2 * pad) as f32, (hh - pad) as f32, HEADER_BG);
-    draw_text(&mut zsheet, &font, pad as f32 + (lw - pad) as f32 * 0.5, pad as f32 + (hh - pad) as f32 * 0.5, "3x 专项复核", 20.0, FG);
-    for (ci, col_name) in ["正面 / 视角1", "斜侧面 / 视角2", "侧面 / 视角3", "背面 / 视角4"].iter().enumerate() {
-        let x = pad + lw + ci as u32 * (tw + pad);
-        draw_text(&mut zsheet, &font, x as f32 + tw as f32 * 0.5, pad as f32 + (hh - pad) as f32 * 0.5, col_name, 18.0, FG);
-    }
-    for (ri, (label, outfit, states)) in zoom_rows.iter().enumerate() {
-        let y = pad + hh + ri as u32 * (th + pad);
-        fill_rect(&mut zsheet, pad as f32, y as f32, (lw - pad) as f32, th as f32, ROW_BG);
-        draw_text(&mut zsheet, &font, pad as f32 + (lw - pad) as f32 * 0.5, y as f32 + th as f32 * 0.5, label, 18.0, FG);
-        for (ci, (_, st)) in states.iter().enumerate() {
+    let render_zoom_grid = |title: &str,
+                            cols_title: [&str; 4],
+                            rows: Vec<(String, Vec<(String, Outfit, State)>)>,
+                            path: &Path| {
+        let (tw, th, lw, hh, pad) = (440u32, 440u32, 220u32, 54u32, 10u32);
+        let cols = 4u32;
+        let w = pad + lw + cols * (tw + pad);
+        let h = pad + hh + rows.len() as u32 * (th + pad);
+        let mut zsheet = Pixmap::new(w, h).unwrap();
+        zsheet.fill(color(BG));
+        fill_rect(&mut zsheet, pad as f32, pad as f32, (w - 2 * pad) as f32, (hh - pad) as f32, HEADER_BG);
+        draw_text(
+            &mut zsheet,
+            &font,
+            pad as f32 + (lw - pad) as f32 * 0.5,
+            pad as f32 + (hh - pad) as f32 * 0.5,
+            title,
+            20.0,
+            FG,
+        );
+        for (ci, col_name) in cols_title.iter().enumerate() {
             let x = pad + lw + ci as u32 * (tw + pad);
-            fill_rect(&mut zsheet, x as f32, y as f32, tw as f32, th as f32, TILE_BG);
-            let (img, problems) = gpu.dressed(cat, outfit, Wardrobe::builtin(), st, 3.0).unwrap();
-            assert!(problems.is_empty(), "{label}: {problems:?}");
-            let (iw, ih) = img.dimensions();
-            let (mut l, mut r, mut u, mut b) = (iw, 0u32, ih, 0u32);
-            for (px, py, p) in img.enumerate_pixels() {
-                if p[3] > 8 {
-                    l = l.min(px);
-                    r = r.max(px);
-                    u = u.min(py);
-                    b = b.max(py);
-                }
-            }
-            let cropped = image::imageops::crop_imm(&img, l, u, (r - l + 1).max(1), (b - u + 1).max(1)).to_image();
-            blit_fit(&mut zsheet, &cropped, x as f32 + 12.0, y as f32 + 12.0, (tw - 24) as f32, (th - 24) as f32);
+            draw_text(
+                &mut zsheet,
+                &font,
+                x as f32 + tw as f32 * 0.5,
+                pad as f32 + (hh - pad) as f32 * 0.5,
+                col_name,
+                18.0,
+                FG,
+            );
         }
-    }
-    zsheet.save_png(dir.join("zoom_fixes_3x.png")).unwrap();
-    println!("saved {} ({}x{})", dir.join("zoom_fixes_3x.png").display(), w, h);
+        for (ri, (label, cells)) in rows.iter().enumerate() {
+            let y = pad + hh + ri as u32 * (th + pad);
+            fill_rect(&mut zsheet, pad as f32, y as f32, (lw - pad) as f32, th as f32, ROW_BG);
+            draw_text(
+                &mut zsheet,
+                &font,
+                pad as f32 + (lw - pad) as f32 * 0.5,
+                y as f32 + th as f32 * 0.5,
+                label,
+                18.0,
+                FG,
+            );
+            for (ci, (sub, outfit, st)) in cells.iter().enumerate() {
+                let x = pad + lw + ci as u32 * (tw + pad);
+                fill_rect(&mut zsheet, x as f32, y as f32, tw as f32, th as f32, TILE_BG);
+                let (img, problems) = gpu.dressed(cat, outfit, Wardrobe::builtin(), st, 3.0).unwrap();
+                assert!(problems.is_empty(), "{label} {sub}: {problems:?}");
+                let (iw, ih) = img.dimensions();
+                let (mut l, mut r, mut u, mut b) = (iw, 0u32, ih, 0u32);
+                for (px, py, p) in img.enumerate_pixels() {
+                    if p[3] > 8 {
+                        l = l.min(px);
+                        r = r.max(px);
+                        u = u.min(py);
+                        b = b.max(py);
+                    }
+                }
+                let cropped = image::imageops::crop_imm(&img, l, u, (r - l + 1).max(1), (b - u + 1).max(1)).to_image();
+                let top_pad = if sub.is_empty() { 12.0 } else { 34.0 };
+                if !sub.is_empty() {
+                    draw_text(&mut zsheet, &font, x as f32 + tw as f32 * 0.5, y as f32 + 18.0, sub, 15.0, FG);
+                }
+                blit_fit(
+                    &mut zsheet,
+                    &cropped,
+                    x as f32 + 12.0,
+                    y as f32 + top_pad,
+                    (tw - 24) as f32,
+                    th as f32 - top_pad - 10.0,
+                );
+            }
+        }
+        zsheet.save_png(path).unwrap();
+        println!("saved {} ({}x{})", path.display(), w, h);
+    };
+
+    // 1. 剩余瑕疵 3x 放大复核图
+    let back_st = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
+    let front_st = State::still(Act::Idle, 0.6, -PI / 2.0, 1.6);
+    let side_st = State::still(Act::Idle, 0.6, -0.06, 1.6);
+    let chase_st = State::still(Act::Run, 0.35, -0.65, 1.6);
+    let mut roll1 = State::still(Act::Roll, 0.45, -0.5, 1.6);
+    roll1.roll_angle = 1.2;
+    let mut roll2 = State::still(Act::Roll, 0.45, -0.5, 1.6);
+    roll2.roll_angle = 0.0;
+    let remaining_rows: Vec<(String, Vec<(String, Outfit, State)>)> = vec![
+        (
+            "1. 头套背面 (上)".into(),
+            vec![
+                ("鲨鱼头套·背".into(), single("shark-hood"), back_st.clone()),
+                ("兔子头套·背".into(), single("bunny-hood"), back_st.clone()),
+                ("青蛙头套·背".into(), single("frog-hood"), back_st.clone()),
+                ("骑士头盔·背".into(), single("knight-helm"), back_st.clone()),
+            ],
+        ),
+        (
+            "1&2. 头套/巫师帽背".into(),
+            vec![
+                ("小熊头套·背".into(), single("bear-hood"), back_st.clone()),
+                ("恐龙头套·背".into(), single("dino-hood"), back_st.clone()),
+                ("少女头巾·背".into(), single("pearl-turban"), back_st.clone()),
+                ("巫师帽·背".into(), single("wizard-hat"), back_st.clone()),
+            ],
+        ),
+        (
+            "3. 披风白边 (3x)".into(),
+            vec![
+                ("大披风·正".into(), single("grand-cloak"), front_st.clone()),
+                ("大披风·追球".into(), single("grand-cloak"), chase_st.clone()),
+                ("巫师斗篷·正".into(), single("wizard-cloak"), front_st.clone()),
+                ("大披风·侧".into(), single("grand-cloak"), side_st.clone()),
+            ],
+        ),
+        (
+            "3&5. 打滚与裙摆".into(),
+            vec![
+                ("女仆·打滚(1.2)".into(), maid_set.clone(), roll1.clone()),
+                ("女仆·打滚(0.0)".into(), maid_set.clone(), roll2),
+                ("女仆·追球".into(), maid_set.clone(), chase_st),
+                ("巫师·打滚".into(), wizard_set, roll1),
+            ],
+        ),
+    ];
+    render_zoom_grid(
+        "剩余瑕疵 3x 复核",
+        ["格 1", "格 2", "格 3", "格 4"],
+        remaining_rows,
+        &dir.join("zoom_remaining_5_fixes.png"),
+    );
+
+    // 2. 围裙配全部 8 件「衣服」(Slot::Body) 的四角度 3x 放大图
+    let wdb = Wardrobe::builtin();
+    let apron_body_rows: Vec<(String, Vec<(String, Outfit, State)>)> = wdb
+        .in_slot(Slot::Body)
+        .map(|g| {
+            let mut o = Outfit::default();
+            o.wear_slot(Slot::Body, Some(Worn::new(&g.id)), wdb);
+            o.wear_slot(Slot::Back, Some(Worn::new("maid-apron")), wdb);
+            let cells = std4().into_iter().map(|(_, st)| (String::new(), o.clone(), st)).collect();
+            (format!("围裙 + {}", g.name), cells)
+        })
+        .collect();
+    render_zoom_grid(
+        "围裙配全部衣服 (3x)",
+        ["正面", "斜侧面", "侧面", "背面"],
+        apron_body_rows,
+        &dir.join("apron_all_bodies.png"),
+    );
+
+    // 3. 3x 专项复核图（去除围裙单穿，改为连衣裙+围裙）
+    let mut sleep_views = std4();
+    sleep_views[0] = ("睡觉·斜前", State::still(Act::Sleep, 1.2, -0.8, 1.6));
+    sleep_views[1] = ("睡觉·侧面", State::still(Act::Sleep, 1.2, -0.06, 1.6));
+    sleep_views[2] = ("睡觉·正面", State::still(Act::Sleep, 1.2, -PI / 2.0, 1.6));
+    sleep_views[3] = ("睡觉·背面", State::still(Act::Sleep, 1.2, PI / 2.0, 1.6));
+    let make_row = |label: &str, o: Outfit, views: Vec<(&str, State)>| -> (String, Vec<(String, Outfit, State)>) {
+        (label.into(), views.into_iter().map(|(_, st)| (String::new(), o.clone(), st)).collect())
+    };
+    let zoom_rows = vec![
+        make_row("连衣裙+围裙 (3x)", combo(&["maid-dress", "maid-apron"]), std4()),
+        make_row("女仆套装 (3x)", maid_set.clone(), std4()),
+        make_row("女仆睡觉 (3x)", maid_set, sleep_views),
+        make_row("行商背心 (3x)", single("merchant-vest"), std4()),
+        make_row("贝雷帽 (3x)", single("beret"), std4()),
+        make_row("巫师帽 (3x)", single("wizard-hat"), std4()),
+        make_row("海盗帽 (3x)", single("pirate-hat"), std4()),
+        make_row("骑士头盔 (3x)", single("knight-helm"), std4()),
+    ];
+    render_zoom_grid(
+        "3x 专项复核",
+        ["正面 / 视角1", "斜侧面 / 视角2", "侧面 / 视角3", "背面 / 视角4"],
+        zoom_rows,
+        &dir.join("zoom_fixes_3x.png"),
+    );
 }

@@ -667,3 +667,78 @@ fn coat_trim_requires_two_colors_and_fixed_color_parses() {
     let cat_core::Shape::Capsule { fixed_color, .. } = &ok.shapes[0] else { panic!() };
     assert!(fixed_color.is_some());
 }
+
+#[test]
+fn garment_requires_enforced_across_wear_random_presets_and_dress() {
+    let w = Wardrobe::builtin();
+    let apron = w.get("maid-apron").unwrap();
+    assert_eq!(
+        apron.requires,
+        Some(Requires { slot: Slot::Body, default: Some("maid-dress".into()) }),
+        "围裙应在服装数据中声明依赖 body 及默认女仆连衣裙"
+    );
+    // 所有声明 requires 的内置服装，默认搭配必须存在且属于目标部位
+    for g in w.items() {
+        if let Some(req) = &g.requires {
+            assert_ne!(req.slot, g.slot, "{} 不能依赖自身部位", g.id);
+            if let Some(def) = &req.default {
+                let target = w.get(def).expect("默认搭配服装必须存在");
+                assert_eq!(target.slot, req.slot, "{} 的默认搭配 {def} 部位不对", g.id);
+            }
+        }
+    }
+    // 服装 JSON 依赖自身部位应报错
+    let self_dep = load(
+        r#"{"schema_version":1,"id":"bad-req","name":"坏规则","slot":"back","requires":{"slot":"back"},"colors":["FFFFFF"],"shapes":[{"type":"capsule","from":[0,0,0],"to":[1,0,0],"radii":[2,2],"color":1}]}"#,
+    )
+    .expect_err("依赖自身部位应报错");
+    assert!(self_dep.contains("requires.slot"), "{self_dep}");
+
+    // 1. 没穿衣服时穿围裙 -> 自动一起穿上女仆连衣裙
+    let mut o = Outfit::default();
+    o.wear_slot(Slot::Back, Some(Worn::new("maid-apron")), w);
+    assert_eq!(o.get(Slot::Body).map(|x| x.item.as_str()), Some("maid-dress"));
+    assert_eq!(o.get(Slot::Back).map(|x| x.item.as_str()), Some("maid-apron"));
+
+    // 2. 换成另一件衣服时，围裙保留
+    o.wear_slot(Slot::Body, Some(Worn::new("sweater")), w);
+    assert_eq!(o.get(Slot::Body).map(|x| x.item.as_str()), Some("sweater"));
+    assert_eq!(o.get(Slot::Back).map(|x| x.item.as_str()), Some("maid-apron"));
+
+    // 3. 脱掉衣服时，围裙一起脱掉
+    o.wear_slot(Slot::Body, None, w);
+    assert_eq!(o.get(Slot::Body), None);
+    assert_eq!(o.get(Slot::Back), None);
+
+    // 4. 已穿毛衣时穿围裙 -> 保留毛衣不覆盖
+    o.wear_slot(Slot::Body, Some(Worn::new("sweater")), w);
+    o.wear_slot(Slot::Back, Some(Worn::new("maid-apron")), w);
+    assert_eq!(o.get(Slot::Body).map(|x| x.item.as_str()), Some("sweater"));
+    assert_eq!(o.get(Slot::Back).map(|x| x.item.as_str()), Some("maid-apron"));
+
+    // 5. 随机搭配 500 次绝不出现单穿围裙，但穿衣服时仍可随机出围裙
+    let mut saw_apron = false;
+    for seed in 0..500 {
+        let r = Outfit::random(w, seed);
+        if r.get(Slot::Back).is_some_and(|x| x.item == "maid-apron") {
+            assert!(r.get(Slot::Body).is_some(), "seed={seed} 随机搭配出现了单穿围裙");
+            saw_apron = true;
+        }
+        let mut check = r.clone();
+        assert!(!check.sanitize(w), "seed={seed} 随机搭配不应包含不合法依赖");
+    }
+    assert!(saw_apron, "随机搭配里应仍能出现衣服+围裙");
+
+    // 6. 内置主题套装全部合法
+    for set in builtin_sets() {
+        let mut check = set.outfit.clone();
+        assert!(!check.sanitize(w), "内置套装 {} 包含不合法依赖", set.id);
+    }
+
+    // 7. 旧配置或手工拼出的单穿围裙：sanitize 清除，直接 Puppet::wear 也会拦截并报告原因
+    let mut solo = Outfit::parse("old.json", json!({"schema_version": 1, "back": {"item": "maid-apron"}}).to_string().as_bytes()).unwrap();
+    let problems = Puppet::new(&animals()[0]).wear(&solo, w);
+    assert!(!problems.is_empty() && problems[0].contains("body"), "单穿围裙应被 dress 拒绝：{problems:?}");
+    assert!(solo.sanitize(w));
+    assert!(solo.is_empty());
+}
