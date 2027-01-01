@@ -8,6 +8,7 @@ use crate::scene::Scene;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use std::ffi::c_void;
 use std::num::NonZeroIsize;
+use std::sync::Arc;
 use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
@@ -24,7 +25,11 @@ pub struct Prepared {
 
 pub type Preparation = std::thread::JoinHandle<std::result::Result<Prepared, String>>;
 
-pub fn prepare(character: &cat_core::Character, settings: &cat_settings::Settings) -> std::io::Result<Preparation> {
+pub fn prepare(
+    character: &cat_core::Character,
+    catalog: Option<Arc<cat_update::content::Catalog>>,
+    settings: &cat_settings::Settings,
+) -> std::io::Result<Preparation> {
     // 性能开关是线程局部的，必须从窗口线程传进来。
     let measure = perf::on();
     let character = character.clone();
@@ -37,7 +42,7 @@ pub fn prepare(character: &cat_core::Character, settings: &cat_settings::Setting
         // 软件渲染器可能到第一次执行才编译。按当前实际穿搭读回小画面：
         // 未穿新形状服装时不创建扩展管线，穿着新服装启动时也在后台线程一次性编译完成。
         gpu.set_sync_extras(true);
-        let scene = Scene::new(&character, 1, &settings);
+        let scene = Scene::with_catalog(&character, catalog, 1, &settings);
         let off = Offscreen::new(&gpu, Frame::new(0.36));
         gpu.read(&off, &scene, 0.36, |_| {}).map_err(|e| e.to_string())?;
         gpu.set_sync_extras(false);

@@ -356,6 +356,35 @@ impl Rig<'_> {
     }
 }
 
+impl BipedSpec {
+    /// 不穿衣服时这只两足角色固定使用的图元数量，与 `build` 一一对应。
+    pub fn bare_prims(&self) -> usize {
+        let mut n = 1 + 1 + 2 + 4; // 躯干 1、脖子 1、头 2、双翅/双臂 4
+        n += match self.feet {
+            FootStyle::Webbed { .. } => 8, // 左右脚各 1 段腿 + 3 根脚趾
+            FootStyle::Paw { .. } => 4,    // 左右脚各 1 段腿 + 1 段脚掌
+        };
+        n += match self.tail {
+            BipedTail::None => 0,
+            BipedTail::Tuft { .. } => 2,
+            BipedTail::Puff { .. } => 1,
+        };
+        if self.bill.is_some() {
+            n += 4; // 上嘴 3 + 下嘴 1
+        }
+        if self.muzzle.is_some() {
+            n += 1;
+        }
+        if let Some(ears) = &self.ears {
+            n += match ears.shape {
+                EarShape::Round => 2,
+                _ => 4,
+            };
+        }
+        n
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct CoatFlags {
     pub customized: bool,

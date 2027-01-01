@@ -22,6 +22,17 @@ jobs:
       # 渲染测试需要一个 Vulkan 驱动，CI 上用软件实现；设置窗口的测试需要中文字体
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers fonts-noto-cjk
       - run: cargo check --workspace --all-targets --locked
+      - name: Package a character and garment with a temporary key
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          openssl genpkey -algorithm ed25519 -out "$work/key.pem"
+          mkdir -p "$work/input"/{characters,outfits}
+          sed 's/midnight/sample-cat/g' crates/core/characters/01-midnight.json > "$work/input/characters/sample.json"
+          sed 's/santa-hat/sample-hat/g' crates/core/outfits/11-santa-hat.json > "$work/input/outfits/sample.json"
+          scripts/package-content.sh "$work/input" 1.0.0 0.1.0 "$work/key.pem" "$work/site"
+          test -s "$work/site/content.manifest"
+          test -s "$work/site/deskpaw-content-1.0.0.paw"
       - run: cargo test --workspace --locked
         env:
           STUDIO_SHOTS: ${{ github.workspace }}/studio
@@ -96,13 +107,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # 用一次性密钥编译两个版本，在真实桌面上走完升级和换回，并生成试玩包
+  # 用一次性密钥编译两个版本，在真实桌面上走完升级、换回和内容包热更新，并生成试玩包
   update:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
       DESKPAW_UPDATE_URL: http://127.0.0.1:8765/latest/download
+      DESKPAW_CONTENT_URL: http://127.0.0.1:8765/latest/download
       DESKPAW_UPDATE_TRIAL: ${{ github.workspace }}/target/trial
+      DESKPAW_SHOTS: ${{ github.workspace }}/shots
     defaults:
       run:
         shell: bash
@@ -116,15 +129,26 @@ jobs:
           export DESKPAW_UPDATE_KEY=$(scripts/package-update.sh --key "$key" --public-key)
           echo "DESKPAW_UPDATE_KEY=$DESKPAW_UPDATE_KEY" >>"$GITHUB_ENV"
           echo "DESKPAW_VERSION=0.2.0" >>"$GITHUB_ENV"
-          mkdir -p target/trial/old
+          mkdir -p target/trial/old shots
           DESKPAW_VERSION=0.1.0 cargo build --release --locked -p cat-cursor -p cat-update
           cp target/release/deskpaw.exe target/trial/old/
           DESKPAW_VERSION=0.2.0 cargo build --release --locked -p cat-cursor -p cat-update
+          cargo build --release --locked -p cat-cursor --example package_content
           sign() { scripts/package-update.sh --key "$key" --app deskpaw --version "$1" --exe "$2" --out "target/trial/$3"; }
           sign 0.2.0 target/release/deskpaw.exe good
           sign 0.9.0 target/release/deskpaw.exe wrong       # 版本号与程序不符
           sign 0.9.0 target/release/update-demo.exe crash   # 不认识启动参数，一启动就出错
-          rm "$key"
+          # 用同一临时测试密钥打包一个含新角色与新服装的内容包，供 Windows 桌面端到端测试
+          pack_in=$RUNNER_TEMP/content-in
+          mkdir -p "$pack_in/characters" "$pack_in/outfits"
+          sed -e 's/"midnight"/"pack-cat"/g' -e 's/"Midnight"/"\\u4e91\\u6735\\u732b"/g' -e 's/"fur": "050505"/"fur": "4FA3A5"/' \
+            crates/core/characters/01-midnight.json > "$pack_in/characters/pack-cat.json"
+          sed -e 's/"santa-hat"/"pack-hat"/g' -e 's/"name": "[^"]*"/"name": "\\u661f\\u5149\\u5e3d"/' -e 's/"D8392F"/"3E8EDE"/g' \
+            crates/core/outfits/11-santa-hat.json > "$pack_in/outfits/pack-hat.json"
+          target/release/examples/package_content.exe "$pack_in" 1.0.0 0.1.0 "$RUNNER_TEMP/content.paw"
+          scripts/package-update.sh --app deskpaw-content --version 1.0.0 --minimum 0.1.0 \
+            --exe "$RUNNER_TEMP/content.paw" --key "$key" --out target/trial/content
+          rm -rf "$key" "$pack_in" "$RUNNER_TEMP/content.paw"
           mkdir -p dist/server/files
           cp target/trial/old/deskpaw.exe trial/update/* dist/
           cp target/release/update-test-server.exe dist/server/
@@ -139,3 +163,10 @@ jobs:
       - name: Show log
         if: always()
         run: cat "$TEMP/deskpaw.log" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-test-screenshots
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 7

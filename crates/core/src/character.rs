@@ -146,6 +146,43 @@ impl Character {
         })
     }
 
+    /// 穿满指定衣柜里各部位最复杂服装时的图元总数。图片角色不占骨骼图元。
+    pub fn max_prims(&self, wardrobe: &crate::Wardrobe) -> usize {
+        match &self.look {
+            Look::Picture(_) => 0,
+            Look::Quadruped(s) => {
+                let clothes: usize = crate::Slot::ALL
+                    .into_iter()
+                    .map(|slot| wardrobe.max_slot_cost(slot) * if slot == crate::Slot::Feet { 4 } else { 1 })
+                    .sum();
+                s.bare_prims() + clothes
+            }
+            Look::Biped(s) => {
+                let clothes: usize = crate::Slot::ALL
+                    .into_iter()
+                    .map(|slot| {
+                        let mut cost = wardrobe.max_slot_cost(slot);
+                        if slot == crate::Slot::Eyes
+                            && wardrobe.in_slot(slot).any(|g| {
+                                !g.shapes.iter().any(|sh| {
+                                    matches!(
+                                        sh,
+                                        crate::Shape::Ring { .. } | crate::Shape::Capsule { mirror: true, .. }
+                                    )
+                                })
+                            })
+                        {
+                            // 两足角色的海盗眼罩按头表面生成 12 段（2 眼罩 + 10 连续绕脑后绑带）
+                            cost = cost.max(12);
+                        }
+                        cost * if slot == crate::Slot::Feet { 2 } else { 1 }
+                    })
+                    .sum();
+                s.bare_prims() + clothes
+            }
+        }
+    }
+
     /// 写成角色文件的内容，能用 [`Character::parse`] 原样读回。图片角色的图片要另外保存。
     pub fn to_json(&self) -> Value {
         let mut v = json!({

@@ -27,19 +27,22 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
     ),
     ("声音", &[(Audio, "音效"), (Volume, "音量"), (ClickSound, "点击声")]),
     ("启动", &[(Startup, "启动时打开设置")]),
-    ("更新", &[(AutoUpdate, "自动更新"), (Version, "当前版本")]),
+    ("更新", &[(AutoUpdate, "自动更新"), (Version, "版本与状态")]),
 ];
-pub fn overflow() -> i32 {
-    let rows: i32 = GROUPS
-        .iter()
-        .map(|(_, fields)| 1 + fields.iter().map(|&(f, _)| if f == Tracks { 2 } else { 1 }).sum::<i32>())
-        .sum();
-    (rows - 10).max(0)
+fn row_span(f: Field) -> i32 {
+    if matches!(f, Tracks | Version) { 2 } else { 1 }
 }
-pub fn field_enabled(f: Field, c: &Character, s: &Settings, status: &crate::update::Status) -> bool {
+pub fn overflow() -> i32 {
+    let total: i32 = GROUPS
+        .iter()
+        .map(|(_, rows)| 1 + rows.iter().map(|(f, _)| row_span(*f)).sum::<i32>())
+        .sum();
+    (total - 10).max(0)
+}
+pub fn field_enabled(f: Field, c: &Character, s: &Settings, info: &crate::update::UpdateInfo) -> bool {
     let dressable = !matches!(c.look, Look::Picture(_));
     match f {
-        AutoUpdate => *status != crate::update::Status::Off,
+        AutoUpdate => info.enabled(),
         Dot => s.hide_pointer,
         TrackTime => s.track_seconds().is_some(),
         Volume | ClickSound => s.sounds,
@@ -57,17 +60,17 @@ pub fn field_row(target: Field) -> Option<i32> {
             if f == target {
                 return Some(row);
             }
-            row += if f == Tracks { 2 } else { 1 };
+            row += row_span(f);
         }
     }
     None
 }
 /// 按界面显示顺序返回所有当前可用的数值输入项（滑动条与步进器）。
-pub fn numeric_fields(c: &Character, s: &Settings, status: &crate::update::Status) -> Vec<Field> {
+pub fn numeric_fields(c: &Character, s: &Settings, info: &crate::update::UpdateInfo) -> Vec<Field> {
     GROUPS
         .iter()
         .flat_map(|(_, fields)| fields.iter().map(|(f, _)| *f))
-        .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, status))
+        .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, info))
         .collect()
 }
 pub const CHAR_TOP: i32 = 286;
@@ -212,7 +215,7 @@ impl Studio {
                     p.hit(x, y, 108, hit_h, Pick(j));
                 }
                 let ch_coat = s.coat_colors(&ch.id);
-                p.icon(ch, &ch.outfit, &ch_coat, x + 54, y + 51, 85, 73);
+                p.icon(ch, &ch.outfit, &self.wardrobe, &ch_coat, x + 54, y + 51, 85, 73);
                 p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
                 if i == j {
                     p.check(x + 93, y + 15)
@@ -222,7 +225,7 @@ impl Studio {
             wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
         } else if self.page == PAGE_WARDROBE && dressable {
             // 滚动的内容先画，再用标题栏盖住
-            let max = wardrobe::paint(p, c, s, o, self.slot, self.head_group, &mut self.scroll);
+            let max = wardrobe::paint(p, c, &self.wardrobe, s, o, self.slot, self.head_group, &mut self.scroll);
             p.cover(320, wardrobe::TOP);
             wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
         } else if self.page == PAGE_ACTIONS {
@@ -231,6 +234,7 @@ impl Studio {
             let (max, stage, cards) = actions::paint(
                 p,
                 c,
+                &self.wardrobe,
                 s,
                 o,
                 &coat,
@@ -340,7 +344,7 @@ impl Studio {
             }
             PAGE_WARDROBE => {
                 p.panel(344, 150, 592, 300, false);
-                p.icon(c, o, &[], 640, 265, 120, 112);
+                p.icon(c, o, &self.wardrobe, &[], 640, 265, 120, 112);
                 p.text(-640, 356, &format!("{}是图片角色，没有可穿戴服饰的部位。", name(c)), 16, MUTED, false);
                 p.button(580, 388, 120, "选择角色", Page(PAGE_CHARACTERS), true);
             }
@@ -356,10 +360,20 @@ impl Studio {
                 };
                 p.text_fit(408, 115, 520, &summary, 14, MUTED, false);
             }
-            _ => preferences(p, c, s, self.scroll, &self.status, self.numeric_edit.as_mut()),
+            _ => preferences(p, c, s, self.scroll, &self.update, self.numeric_edit.as_mut()),
         }
         match self.popup {
-            Some(a) => wardrobe::popup(p, c, s, o, a, self.hsv, (&self.typing, self.fresh), self.color_edit.as_ref()),
+            Some(a) => wardrobe::popup(
+                p,
+                c,
+                &self.wardrobe,
+                s,
+                o,
+                a,
+                self.hsv,
+                (&self.typing, self.fresh),
+                self.color_edit.as_ref(),
+            ),
             None => (),
         }
     }
@@ -418,7 +432,7 @@ fn preferences(
     c: &Character,
     s: &Settings,
     scroll: i32,
-    status: &crate::update::Status,
+    info: &crate::update::UpdateInfo,
     mut active: Option<&mut input::NumericEdit>,
 ) {
     p.rect(683, 93, 253, 42, 12, EDGE);
@@ -440,33 +454,23 @@ fn preferences(
         row += 1;
         for &(f, label) in fields {
             let y = 172 + row * 46;
-            // 脚印卡片占两行，只在完整可见时接受点击。
-            row += if f == Tracks { 2 } else { 1 };
-            if f == Tracks && y > 563 {
+            let tall = row_span(f) == 2;
+            // 两行高的卡片只在完整可见时接受点击。
+            row += row_span(f);
+            if tall && y > 563 {
                 continue;
             }
             if !(150..610).contains(&y) {
                 continue;
             }
-            let enabled = field_enabled(f, c, s, status);
-            let fail_reason = (f == Version).then(|| status.short_reason()).flatten();
+            let enabled = field_enabled(f, c, s, info);
             let col = if enabled { INK } else { 0xb6aca5 };
-            let card_h = if f == Tracks {
-                90
-            } else if fail_reason.is_some() {
-                60
-            } else {
-                44
-            };
-            let label_y = if f == Tracks {
-                y + 23
-            } else if fail_reason.is_some() {
-                y - 2
-            } else {
-                y
-            };
+            let card_h = if tall { 90 } else { 44 };
+            let label_y = if tall { y + 23 } else { y };
             p.rect(344, y - 22, 592, card_h, 10, WHITE);
-            p.text(365, label_y, label, 15, col, false);
+            if f != Version {
+                p.text(365, label_y, label, 15, col, false);
+            }
             match f {
                 Size | Opacity | OutlineWidth | Volume | TrackTime => {
                     input::slider_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
@@ -550,24 +554,37 @@ fn preferences(
                     }
                 }
                 Version => {
-                    let vy = if fail_reason.is_some() { y - 2 } else { y };
-                    p.text(446, vy, crate::update::VERSION, 15, MUTED, false);
-                    let (text, active) = status.menu();
+                    use crate::update::Tone;
+                    let tone_color = |tone: Tone| match tone {
+                        Tone::Muted => MUTED,
+                        Tone::Normal => INK,
+                        Tone::Ok => input::OK_GREEN,
+                        Tone::Error => input::ERROR,
+                    };
+                    let (sw_text, sw_tone) = info.software.row_label();
+                    let (ct_text, ct_tone) = info.content.row_label();
+                    let content_ver = info.content_version.to_string();
+                    p.text(365, y + 2, "软件", 15, INK, false);
+                    p.text(456, y + 2, crate::update::VERSION, 14, MUTED, false);
+                    p.text_fit(510, y + 2, 234, &sw_text, 13, tone_color(sw_tone), false);
+                    p.rect(365, y + 23, 378, 1, 0, EDGE);
+                    p.text(365, y + 44, "衣服与动物", 15, INK, false);
+                    p.text(456, y + 44, &content_ver, 14, MUTED, false);
+                    p.text_fit(510, y + 44, 234, &ct_text, 13, tone_color(ct_tone), false);
+                    let (btn_text, active, is_install) = info.button();
                     if active {
-                        let action =
-                            if matches!(status, crate::update::Status::Ready(_)) { InstallUpdate } else { CheckUpdate };
-                        p.button(609, vy - 17, 307, &text, action, true)
+                        let action = if is_install { InstallUpdate } else { CheckUpdate };
+                        p.button(758, y + 6, 160, &btn_text, action, true);
                     } else {
-                        p.text(-762, vy, &text, 14, MUTED, false)
-                    }
-                    if let Some(why) = fail_reason {
-                        p.dot(369, y + 26, 3, input::ERROR);
-                        p.text_fit(379, y + 26, 536, &format!("原因：{why}"), 12, input::ERROR, false);
+                        p.rect(758, y + 6, 160, 34, 11, TILE);
+                        p.text(-838, y + 23, &btn_text, 13, MUTED, false);
                     }
                 }
                 _ => {
                     if f == Keys {
                         p.text(565, y, "只看大致区域，不记录按了什么键。", 14, MUTED, false);
+                    } else if f == AutoUpdate {
+                        p.text(565, y, "同时检查软件与衣服和动物", 14, MUTED, false);
                     }
                     let on = match f {
                         AutoUpdate => s.auto_update,

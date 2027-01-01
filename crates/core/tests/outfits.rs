@@ -62,6 +62,14 @@ fn six_garments_fit_the_limit_in_every_move() {
         }
     }
     assert!(most <= MAX_PRIMS && most > 100, "最多 {most} 个形状");
+    let state = State::still(Act::Idle, 0.5, 0.0, 1.6);
+    for c in animals() {
+        let bare = frame(&c, &Outfit::default(), &state).prims.len();
+        let full = frame(&c, &outfit, &state).prims.len();
+        let Look::Quadruped(spec) = &c.look else { unreachable!() };
+        assert_eq!(spec.bare_prims(), bare, "{} bare_prims 应与实际绘制一致", c.id);
+        assert_eq!(c.max_prims(Wardrobe::builtin()), full, "{} max_prims 应与穿满一致", c.id);
+    }
 }
 
 /// 部位编号，与着色器一致。

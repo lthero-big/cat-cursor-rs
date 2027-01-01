@@ -288,6 +288,16 @@ impl Quadruped {
         self.spec.outline_width = self.base_outline_width * width_scale.clamp(0.0, 2.0);
         self.spec.outline = color.unwrap_or(self.base_outline);
     }
+    /// 保留当前姿势和弹簧速度，只替换外形参数，避免内容包更新时跳回目标姿势。
+    pub(crate) fn update_spec(&mut self, spec: QuadrupedSpec, width_scale: f32, color: Option<Rgb>) {
+        self.base_coat = BaseCoat::from_spec(&spec);
+        self.coat_customized = false;
+        self.nose_customized = false;
+        self.base_outline = spec.outline;
+        self.base_outline_width = spec.outline_width;
+        self.spec = spec;
+        self.set_outline(width_scale, color);
+    }
     pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
         self.worn = Dressed::new(on);
         self.footwear = on.iter().find(|(g, _)| g.slot == crate::Slot::Feet).map(|(g, _)| g.id.clone());

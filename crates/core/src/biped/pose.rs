@@ -311,6 +311,15 @@ impl Biped {
         self.spec.outline_width = self.base_outline.0 * width_scale.clamp(0.0, 2.0);
         self.spec.outline = color.unwrap_or(self.base_outline.1);
     }
+    /// 保留当前姿势和弹簧速度，只替换外形参数，避免内容包更新时跳回目标姿势。
+    pub(crate) fn update_spec(&mut self, spec: BipedSpec, width_scale: f32, color: Option<Rgb>) {
+        self.base_coat = BaseCoat::from_spec(&spec);
+        self.coat_customized = false;
+        self.nose_customized = false;
+        self.base_outline = (spec.outline_width, spec.outline);
+        self.spec = spec;
+        self.set_outline(width_scale, color);
+    }
     pub(crate) fn snap(&mut self, s: &State) {
         self.pose = target(s);
         bat(&mut self.pose, s);
