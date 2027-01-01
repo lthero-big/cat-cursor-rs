@@ -261,6 +261,8 @@ let activeUntilMs = 0;
 let idleIntervalId = 0;
 let scrollDirty = false;
 let pendingScrollRaf = 0;
+let lastScrollTs = 0;
+let pgPrefetchTimer = 0;
 
 // ── Layout & Geometry Measurement (never called inside idle!) ────────────────
 function measureLayout(): void {
@@ -1348,6 +1350,7 @@ function setupEvents(): void {
   window.addEventListener(
     'scroll',
     () => {
+      lastScrollTs = performance.now();
       scrollDirty = true;
       if (!pendingScrollRaf) {
         pendingScrollRaf = requestAnimationFrame(() => {
@@ -1528,7 +1531,20 @@ function setupEvents(): void {
   pgArena.addEventListener('pointerup', releaseBall);
   pgArena.addEventListener('pointercancel', releaseBall);
 
-  // Pause Playground completely when scrolled out of view!
+  // Pause Playground completely when scrolled out of view; never prefetch sheets mid-scroll!
+  const schedulePgPrefetch = () => {
+    if (pgPrefetchTimer) window.clearTimeout(pgPrefetchTimer);
+    pgPrefetchTimer = window.setTimeout(() => {
+      pgPrefetchTimer = 0;
+      if (!pgVisible) return;
+      if (performance.now() - lastScrollTs < 420) {
+        schedulePgPrefetch();
+        return;
+      }
+      prefetchPlaygroundSheets();
+    }, 450);
+  };
+
   if ('IntersectionObserver' in window) {
     const io = new IntersectionObserver(
       (entries) => {
@@ -1536,10 +1552,7 @@ function setupEvents(): void {
           pgVisible = entry.isIntersecting;
           if (pgVisible) {
             ensureThumbAtlas();
-            window.setTimeout(() => {
-              if (pgVisible) prefetchPlaygroundSheets();
-            }, 350);
-            stepPlayground(0.016);
+            schedulePgPrefetch();
           }
         }
       },

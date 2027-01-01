@@ -229,6 +229,7 @@ export class PlaygroundFx {
     if (!this.dirty) return;
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.canvas.style.display = 'none';
     this.dirty = false;
   }
 
@@ -237,6 +238,9 @@ export class PlaygroundFx {
     if (!active) {
       this.clear();
       return;
+    }
+    if (!this.dirty) {
+      this.canvas.style.display = 'block';
     }
     this.dirty = true;
     const ctx = this.ctx;

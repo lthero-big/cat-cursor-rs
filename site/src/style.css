@@ -932,7 +932,6 @@ html[data-lang='en'] .showcase-display {
   color: #141923;
   padding: clamp(76px, 9vh, 108px) clamp(16px, 3.5vw, 48px) clamp(64px, 8vh, 96px);
   border-top: 3px solid #141923;
-  contain: layout paint style;
 }
 
 .playground-grid {
@@ -972,7 +971,7 @@ html[data-lang='en'] .showcase-display {
   height: 100%;
   z-index: 3;
   pointer-events: none;
-  display: block;
+  display: none;
 }
 
 .pg-pet {
@@ -1199,7 +1198,7 @@ html[data-lang='en'] .showcase-display {
   width: 84px;
   height: 84px;
   border-radius: 12px;
-  background: radial-gradient(circle at 50% 60%, rgba(255, 255, 255, 0.92), #F1ECE3);
+  background: #F6F2EA;
   border: 1.5px solid rgba(20, 25, 35, 0.12);
   display: flex;
   align-items: center;
@@ -1214,7 +1213,6 @@ html[data-lang='en'] .showcase-display {
   height: 100%;
   background-repeat: no-repeat;
   opacity: 0;
-  transition: opacity 140ms ease;
 }
 
 .thumb-sprite.is-loaded {
