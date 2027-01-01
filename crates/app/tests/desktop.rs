@@ -1451,8 +1451,9 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     wait_for("滚到角色页底部", 60, || differs(&studio_page("content-chars-bottom"), &chars_top) > 2);
     pump(Duration::from_millis(400));
     Shot::take(studio().unwrap(), "content-new-character");
-    // 第 21 个角色（索引 20）在滚到底后的第 5 行第 1 列：中心 (398, 560)
-    click_studio(398, 560);
+    // 新增内容包角色位于内置角色末尾（按 5 列网格滚动到底部后落在最后一行第 builtins.len()%5 列，中心 y=560）
+    let pack_x = 344 + (cat_core::builtins().len() % 5) as i32 * 121 + 54;
+    click_studio(pack_x, 560);
     wait_for("不重启选中新角色", 15, || {
         std::fs::read_to_string(settings_dir.join("settings.json"))
             .is_ok_and(|s| s.contains("\"pack-cat\""))
