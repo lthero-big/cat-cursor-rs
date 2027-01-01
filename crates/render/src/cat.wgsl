@@ -17,9 +17,10 @@ struct U {
 // 跳过离得远、不影响这个像素的骨头。测试里关掉它来核对画面。
 override CULL: bool = true;
 
-const BODY = 0; const NECK = 1; const HEAD = 2; const FORELOW = 4; const HINDLEG = 5; const HINDLOW = 6;
+const BODY = 0; const NECK = 1; const HEAD = 2; const FORELEG = 3; const FORELOW = 4; const HINDLEG = 5; const HINDLOW = 6;
 const PAW = 7; const EAR = 8; const TAIL = 9; const CLOTH = 10; const TRIM = 11; const MUZZLE = 12;
 const TABBY = 1; const TUXEDO = 2; const PATCHES = 3; const POINTS = 4; const SPOTS = 5;
+const URAJIRO = 6; const HUSKY = 7; const MASK = 8; const FEATHER = 9;
 const TURN = 6.28318;
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -103,6 +104,43 @@ fn marking(part: i32, ear_side: f32, t: f32, dorsal: f32, face: vec3f, on_face: 
             if r > 0.3 { m = 1 - ramp(0.2, 0.28, length(fract(g) - 0.5 - (r - 0.5) * 0.3)); }
             if part == PAW || (part == HEAD && f > 0.3 && up < 0.25) { m = 0.0; }
         }
+        case URAJIRO, HUSKY: {
+            let husky = i32(u.p1.x) == HUSKY;
+            let blaze = u.p3.z > 0.5;
+            if part == BODY { m = ramp(-0.04, 0.18, -dorsal); }
+            if part == NECK {
+                let collar = select(0.0, ramp(0.08, 0.26, 1.0 - abs(t - 0.50) * 1.6), blaze);
+                m = max(ramp(-0.05, 0.20, -dorsal + 0.18), collar);
+            }
+            if part == PAW { m = 1.0; }
+            if part == FORELOW || part == HINDLOW { m = ramp(0.24, 0.60, t); }
+            if (part == FORELEG || part == HINDLEG) && husky != blaze { m = ramp(0.36, 0.78, t); }
+            if part == TAIL { m = select(ramp(-0.05, 0.26, -dorsal), ramp(0.68, 0.78, t), husky && blaze); }
+            if part == MUZZLE { m = select(1.0, ramp(-0.1, 0.2, -dorsal + 0.35), husky && blaze); }
+            if on_face && f > 0 {
+                let al = abs(l);
+                let c0 = max(1.0 - l * l * 14.0, 0.0);
+                let c1 = max(1.0 - (al - 0.38) * (al - 0.38) * 15.0, 0.0);
+                let e = max(al - 0.60, 0.0);
+                let mask_h = ramp(0.05, -0.05, up - (0.26 - 0.21 * c0 * c0 + 0.17 * c1 * c1 - 0.55 * e * (e + 0.25)));
+                let cheek = ramp(0.0, 0.08, select(0.56, 0.48, husky) - length(vec2f(l * select(0.84, 1.0, husky), up + 0.46)));
+                let top = select(
+                    1.0 - ramp(0.085, 0.135, length(vec2f((al - 0.32) * 0.9, (up - 0.34) * 1.25))),
+                    ramp(0.0, 0.04, 0.125 - al - max(0.0, up) * 0.08) * step(up, 0.74) * step(-0.5, up),
+                    blaze,
+                );
+                m = select(max(cheek, top), mask_h, husky && !blaze);
+            }
+        }
+        case MASK: {
+            if part == EAR || part == MUZZLE { m = 1.0; }
+            if on_face && f > 0 { m = 1.0 - ramp(0.24, 0.40, length(vec2f(l * 1.05, up + 0.34))); }
+        }
+        case FEATHER: {
+            if part == BODY || part == NECK || part == TAIL { m = ramp(-0.2, 0.45, -dorsal + 0.12) * 0.75; }
+            if part == FORELOW || part == HINDLOW || part == PAW { m = 0.45; }
+            if part == MUZZLE { m = 0.30; }
+        }
         default: {}
     }
     return clamp(m, 0.0, 1.0);
@@ -146,6 +184,11 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, aa: f32) -> vec3f {
         col = mix(col, vec3f(0.95, 0.50, 0.52), cover(max(mouth, tongue), fa));
         let tooth = max(abs(abs(l) - 0.09) - 0.035 * clamp((g.y + 0.02) / (0.12 * k), 0.0, 1.0), -g.y - 0.02);
         col = mix(col, vec3f(1), cover(max(tooth, mouth), fa) * step(0.4, k));
+    } else if u.p4.w > 0.5 { // 微笑嘴角：转到侧面时平滑淡出，避免边缘碎成黑点
+        let sg = vec2f(abs(l) - 0.125, up + 0.43);
+        let arc = max(abs(length(sg) - 0.13) - 0.022, sg.y - 0.03);
+        let show = ramp(0.30, 0.60, u.head_f.z) * step(abs(l), 0.28);
+        col = mix(col, u.nose.rgb, cover(arc, fa * 1.15) * show);
     }
     if u.p2.y >= 0 { // 额头上的等待圆圈
         let g = vec2f(l, up - 0.52);
@@ -230,10 +273,11 @@ fn shade(at: vec2f) -> vec4f {
         col = mix(col, u.fur2.rgb, m);
         if part == PAW { col = mix(col, u.socks.rgb, u.socks.w); }
         if part == MUZZLE { col = mix(col, u.muzzle.rgb, u.muzzle.w); }
-        if part == EAR { // 耳朵内侧
+        if part == EAR { // 耳朵内侧；FEATHER/MASK 且 both_marked 时染整只耳面以与头部区分
             let d = select(ear_b, ear_a, w.info.w > 0);
             let low = max(u.p3.y, ramp(0.12, 0.5, T));
-            col = mix(col, u.inner.rgb, cover(d + 2.9, aa * 2) * ramp(0.15, 0.4, F.z) * low * u.inner.w);
+            let k = select(cover(d + 2.9, aa * 2) * ramp(0.15, 0.4, F.z) * low, 1.0, u.p3.w > 0.5 && u.p1.x >= 8.0);
+            col = mix(col, u.inner.rgb, k * u.inner.w);
         }
         if (part == BODY || part == HINDLEG) && u.butt.w > 0.0 { // 屁股上的小「x」，画在衣服染色之前，穿背带裤时会被盖住
             let b = pr[0]; let bq = (p - b.a.xy) / b.a.w; let bh = 1.0 - dot(bq, bq);

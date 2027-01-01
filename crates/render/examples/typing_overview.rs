@@ -1,5 +1,5 @@
 //! 输出键盘互动效果图：
-//! 1) `typing_overview.png`：开始、左爪、右爪、收起四阶段 × 4 角色（午夜黑猫、穿服装橘猫、兔子、青蛙）；
+//! 1) `typing_overview.png`：开始、左爪、右爪、收起四阶段 × 4 角色（午夜黑猫、穿服装橘猫、兔子、柯基）；
 //! 2) `typing_orientations.png`：朝左、朝右、正面、背面四朝向检查（前爪压在键盘上、无遮挡穿帮）。
 //!
 //! 用法：`cargo run -p cat-render --example typing_overview -- [主图.png] [朝向图.png] [分区图.png]`
@@ -119,7 +119,7 @@ fn main() {
     let midnight = find(&all, "midnight");
     let marmalade = find(&all, "marmalade");
     let bunny = find(&all, "bunny");
-    let frog = find(&all, "frog");
+    let corgi = find(&all, "corgi");
 
     // 1. 主效果图：开始、左爪、右爪、收起
     let stages: [(&str, State); 4] = [
@@ -132,7 +132,7 @@ fn main() {
         ("CAT", midnight, None),
         ("DRESSED CAT", marmalade, Some(&outfit)),
         ("BUNNY", bunny, None),
-        ("FROG", frog, None),
+        ("CORGI", corgi, None),
     ];
     let rows = subjects
         .iter()
@@ -151,7 +151,7 @@ fn main() {
     // 2. 四朝向核验图：朝左、朝右、正面、背面
     let orientations: [(&str, f32); 4] = [("LEFT", -2.35), ("RIGHT", -0.80), ("FRONT", -PI / 2.0), ("BACK", PI / 2.0)];
     let orient_subjects: [(&str, &Character, Option<&Outfit>); 3] =
-        [("CAT", midnight, None), ("DRESSED BUNNY", bunny, Some(&outfit)), ("FROG", frog, None)];
+        [("CAT", midnight, None), ("DRESSED BUNNY", bunny, Some(&outfit)), ("CORGI", corgi, None)];
     let orient_rows = orient_subjects
         .iter()
         .map(|(name, c, o)| {
@@ -169,7 +169,7 @@ fn main() {
     orient_sheet.save(&orient_out).unwrap();
     println!("已写入 {orient_out}（{}×{}）", orient_sheet.width(), orient_sheet.height());
     if let Some(path) = std::env::args().nth(3) {
-        let subjects = [("CAT", midnight), ("BUNNY", bunny), ("PUPPY", find(&all, "puppy")), ("FROG", frog)];
+        let subjects = [("CAT", midnight), ("BUNNY", bunny), ("PUPPY", find(&all, "puppy")), ("CORGI", corgi)];
         let mut rows = vec![];
         for (i, zone) in cat_core::KeyZone::ALL.into_iter().enumerate() {
             let mut cells = vec![];

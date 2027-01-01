@@ -61,7 +61,25 @@ fn mixed_typed_sample(i: usize, desktop: bool) -> MouseSample {
 }
 
 fn run_disabled_trace(char_id: &str, desktop: bool, frames: usize) -> (u64, u32, u32, f64) {
-    let c = builtins().into_iter().find(|c| c.id == char_id).unwrap();
+    let c = if char_id == "picture" {
+        Character {
+            id: "picture".into(),
+            name: "Picture".into(),
+            word: "POP!".into(),
+            accent: [0.9, 0.7, 0.2],
+            anchor: Anchor { reach: 33.0, scale: 1.0 },
+            look: Look::Picture(PictureSpec {
+                file: "sticker.png".into(),
+                png: Vec::new(),
+                placement: Placement::Centered,
+                outline: [0.98, 0.98, 0.97],
+                outline_width: 1.0,
+            }),
+            outfit: Outfit::default(),
+        }
+    } else {
+        builtins().into_iter().find(|c| c.id == char_id).unwrap()
+    };
     let mut f = Follower::new(c.anchor, 7);
     assert!(!f.keyboard_interact, "键盘互动必须默认关闭");
     f.bat_cursor = false; // 复现引入闲时扒拉前的逐帧基线。
@@ -134,7 +152,7 @@ fn run_disabled_trace(char_id: &str, desktop: bool, frames: usize) -> (u64, u32,
 fn disabled_matches_pre_change_baseline_frame_by_frame() {
     let cases = [
         ("midnight", false, 5400usize, 0x0724dd0a7c797f87u64, 1979u32, 450u32),
-        ("frog", false, 5400, 0x6958ffb6aaa2951a, 1979, 450),
+        ("picture", false, 5400, 0x6958ffb6aaa2951a, 1979, 450),
         // 桌宠停稳后改为正面或侧面朝外，这一条随之更新；上面两条跟随模式的不变。
         ("midnight", true, 1800, 0x551bd5693c746d82, 901, 0),
     ];
@@ -423,7 +441,7 @@ fn desktop_pet_mode_types_in_place_and_wakes_from_sleep() {
 #[test]
 fn all_characters_and_dressed_outfits_support_typing_without_overflow() {
     let all = builtins();
-    assert_eq!(all.len(), 13);
+    assert_eq!(all.len(), 20);
     let w = Wardrobe::builtin();
     let mut full = Outfit::default();
     for s in Slot::ALL {

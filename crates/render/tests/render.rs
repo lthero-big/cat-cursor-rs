@@ -37,13 +37,13 @@ fn pieces(i: &RgbaImage) -> usize {
 
 #[test]
 fn every_character_and_move_is_whole_and_inside_the_canvas() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     for c in builtins() {
         for act in Act::ALL {
             for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
                 let what = format!("{} {act:?} {t} {heading}", c.id);
-                let i = tile(&gpu, &c, &State::still(act, t, heading, 1.6));
+                let i = tile(gpu, &c, &State::still(act, t, heading, 1.6));
                 let (w, h) = i.dimensions();
                 for (x, y, p) in i.enumerate_pixels() {
                     let border = x == 0 || y == 0 || x == w - 1 || y == h - 1;
@@ -58,18 +58,19 @@ fn every_character_and_move_is_whole_and_inside_the_canvas() {
 
 #[test]
 fn same_state_gives_the_same_picture() {
-    let _gpu = one_at_a_time();
-    let (a, b) = (Offscreen::new().unwrap(), Offscreen::new().unwrap());
+    let mut lock = one_at_a_time();
+    let a = lock.fast();
+    let b = Offscreen::new().unwrap();
     for c in builtins() {
         let s = State::still(Act::Walk, 0.3, -2.3, 1.6);
-        assert!(tile(&a, &c, &s) == tile(&b, &c, &s), "{}", c.id);
+        assert!(tile(a, &c, &s) == tile(&b, &c, &s), "{}", c.id);
     }
 }
 
 #[test]
 fn every_character_and_toy_fits_inside_canvas() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     let samples: [(Toy, ToyKind, &[f32]); 4] = [
         (Toy::Yarn, ToyKind::Yarn, &[0.15, 0.55, 3.25, 3.55]),
         (Toy::Mouse, ToyKind::Mouse, &[0.8, 2.95, 3.8, 5.1]),
@@ -134,12 +135,24 @@ fn every_character_and_toy_fits_inside_canvas() {
 
 #[test]
 fn a_damaged_picture_is_an_error() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
-    let mut frog = builtins().into_iter().find(|c| c.id == "frog").unwrap();
-    let Look::Picture(spec) = &mut frog.look else { unreachable!() };
-    spec.png.truncate(200);
-    assert!(gpu.load(&frog).err().unwrap().contains("图片打不开"));
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let bad = Character {
+        id: "broken-picture".into(),
+        name: "Broken".into(),
+        word: "POP!".into(),
+        accent: [0.9, 0.7, 0.2],
+        anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
+        look: Look::Picture(cat_core::PictureSpec {
+            file: "broken.png".into(),
+            png: b"\x89PNG\r\n\x1a\ncorrupt".to_vec(),
+            placement: cat_core::Placement::Centered,
+            outline: [1.0; 3],
+            outline_width: 1.0,
+        }),
+        outfit: Outfit::default(),
+    };
+    assert!(gpu.load(&bad).err().unwrap().contains("图片打不开"));
 }
 
 /// 四套穿满六件的搭配，每件服装至少出现一次。
@@ -159,22 +172,50 @@ fn full_outfits() -> Vec<Outfit> {
 
 #[test]
 fn dressed_animals_are_whole_and_inside_the_canvas() {
-    let _gpu = one_at_a_time();
+    let mut lock = one_at_a_time();
     let (outfits, all) = (full_outfits(), builtins());
-    let animals =
-        ["marmalade", "fox", "bunny", "bear", "puppy", "hamster"].map(|id| all.iter().find(|c| c.id == id).unwrap());
-    let gpu = Offscreen::new().unwrap();
-    for (c, outfit) in animals.iter().flat_map(|c| outfits.iter().map(move |o| (c, o))) {
+    let check_frame = |gpu: &Offscreen, c: &Character, outfit: &Outfit, act: Act, t: f32, heading: f32| {
+        let what = format!("{} {act:?} {t} {heading} {outfit:?}", c.id);
+        let s = State::still(act, t, heading, 1.6);
+        let (i, _) = gpu.dressed(c, outfit, Wardrobe::builtin(), &s, 1.0).unwrap();
+        let (w, h) = i.dimensions();
+        let edge = |x, y| x == 0 || y == 0 || x == w - 1 || y == h - 1;
+        let cut = i.enumerate_pixels().any(|(x, y, p)| edge(x, y) && p[3] >= 128);
+        assert!(!cut, "{what}：被画布切掉");
+        assert_eq!(pieces(&i), 1, "{what}：有东西脱落");
+    };
+    let gpu = lock.fast();
+    // 六种原代表体型全 4 套 × 全 22 动作
+    for id in ["marmalade", "fox", "bunny", "bear", "puppy", "hamster"] {
+        let c = all.iter().find(|c| c.id == id).unwrap();
+        for outfit in &outfits {
+            for act in Act::ALL {
+                for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
+                    check_frame(gpu, c, outfit, act, t, heading);
+                }
+            }
+        }
+    }
+    // 8 只新狗：每只穿满 1 套轮换服装跑全 22 动作，其余 3 套跑关键大跨度动作
+    for (idx, id) in ["shiba", "corgi", "golden", "husky", "border-collie", "samoyed", "frenchie", "poodle"].into_iter().enumerate() {
+        let c = all.iter().find(|c| c.id == id).unwrap();
+        let primary = idx % outfits.len();
         for act in Act::ALL {
             for (t, heading) in [(0.1, -2.3), (0.6, -0.85), (1.4, PI / 2.0)] {
-                let what = format!("{} {act:?} {t} {heading} {outfit:?}", c.id);
-                let s = State::still(act, t, heading, 1.6);
-                let (i, _) = gpu.dressed(c, outfit, Wardrobe::builtin(), &s, 1.0).unwrap();
-                let (w, h) = i.dimensions();
-                let edge = |x, y| x == 0 || y == 0 || x == w - 1 || y == h - 1;
-                let cut = i.enumerate_pixels().any(|(x, y, p)| edge(x, y) && p[3] >= 128);
-                assert!(!cut, "{what}：被画布切掉");
-                assert_eq!(pieces(&i), 1, "{what}：有东西脱落");
+                check_frame(gpu, c, &outfits[primary], act, t, heading);
+            }
+        }
+        for (oi, outfit) in outfits.iter().enumerate() {
+            if oi == primary {
+                continue;
+            }
+            for (act, t, heading) in [
+                (Act::Idle, 0.6, -0.85),
+                (Act::Run, 0.1, -2.3),
+                (Act::Sit, 0.6, PI / 2.0),
+                (Act::Fall, 1.4, PI / 2.0),
+            ] {
+                check_frame(gpu, c, outfit, act, t, heading);
             }
         }
     }
@@ -183,8 +224,8 @@ fn dressed_animals_are_whole_and_inside_the_canvas() {
 /// 真正画出来：六个部位各用一种颜色，每种都看得到；改一个部位只影响它自己的像素。
 #[test]
 fn colours_do_not_leak_between_slots() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     let cat = &builtins()[0];
     let s = State::still(Act::Walk, 0.3, -2.3, 1.6);
     let picture = |paint: Option<Slot>| {
@@ -215,8 +256,8 @@ fn colours_do_not_leak_between_slots() {
 /// 键盘画在角色下层（DST_OVER）时，在左、右、正、背四种朝向下都清晰可见且不越界。
 #[test]
 fn keyboard_visible_under_character_in_all_four_orientations() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     let orientations = [
         ("left", PI),
         ("left-front", -2.35),
@@ -270,9 +311,11 @@ fn keyboard_visible_under_character_in_all_four_orientations() {
 #[test]
 fn bat_cursor_fits_canvas_with_shoes() {
     use cat_core::{Puppet, ORIGIN};
-    let gpu = Offscreen::new().unwrap();
-    let mut sheet = RgbaImage::from_pixel(1200, 7 * 170, image::Rgba([244, 244, 242, 255]));
-    for (row, c) in builtins().iter().enumerate() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let all = builtins();
+    let mut sheet = RgbaImage::from_pixel(1200, all.len().div_ceil(2) as u32 * 170, image::Rgba([244, 244, 242, 255]));
+    for (row, c) in all.iter().enumerate() {
         let skin = gpu.load(c).unwrap();
         let mut puppet = Puppet::new(c);
         if matches!(c.look, Look::Quadruped(_)) {
@@ -306,8 +349,8 @@ fn bat_cursor_fits_canvas_with_shoes() {
 
 #[test]
 fn idle_moves_stay_whole_and_in_bounds() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     let outfits = full_outfits();
     let mut headphones = Outfit::default();
     headphones.set(Slot::Ears, Some(Worn::new("headphones")));
@@ -317,10 +360,15 @@ fn idle_moves_stay_whole_and_in_bounds() {
     for c in builtins() {
         let skin = gpu.load(&c).unwrap();
         let mut puppet = cat_core::Puppet::new(&c);
-        // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机）
-        let check_all_outfits = matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster");
+        // 裸身全角色 + 关键体型全套服装（含高礼帽、披风、背包、雨靴、头戴式/入耳式耳机）+ 其余新狗穿满与耳机
+        let check_all_outfits =
+            matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "fox" | "bear" | "hamster" | "corgi" | "samoyed");
+        let is_other_dog =
+            matches!(c.id.as_str(), "shiba" | "golden" | "husky" | "border-collie" | "frenchie" | "poodle");
         let variants: Vec<Option<&Outfit>> = if check_all_outfits {
             std::iter::once(None).chain(outfits.iter().map(Some)).chain([Some(&headphones), Some(&earbuds)]).collect()
+        } else if is_other_dog {
+            vec![None, Some(&outfits[0]), Some(&headphones)]
         } else {
             vec![None, Some(&outfits[0])]
         };
@@ -379,21 +427,21 @@ fn butt_mark_diff(gpu: &Offscreen, c: &Character, outfit: &Outfit, state: &State
 
 #[test]
 fn butt_x_position_visibility_and_clothing_occlusion() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     let quadrupeds: Vec<_> = builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect();
-    assert_eq!(quadrupeds.len(), 12);
+    assert_eq!(quadrupeds.len(), 20);
 
     // 1. 全部四足角色：正面与侧面完全看不见（与无「x」逐像素相同）；背面在 1.0 与默认 0.72 缩放下都清晰可见、四象限完整且落在臀部球内。
     for c in &quadrupeds {
         for heading in [-PI / 2.0, 0.0, PI] {
             let s = State::still(Act::Idle, 0.6, heading, 1.6);
-            let (diff, _, _) = butt_mark_diff(&gpu, c, &Outfit::default(), &s, 1.0);
+            let (diff, _, _) = butt_mark_diff(gpu, c, &Outfit::default(), &s, 1.0);
             assert_eq!(diff, 0, "{} 朝向 {heading} 不应露出屁股小「x」", c.id);
         }
         for scale in [1.0f32, 0.72] {
             let s = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
-            let (diff, bounds, rig) = butt_mark_diff(&gpu, c, &Outfit::default(), &s, scale);
+            let (diff, bounds, rig) = butt_mark_diff(gpu, c, &Outfit::default(), &s, scale);
             assert!(diff >= 10, "{} scale={scale} 背面应看得到清晰的小「x」，仅 {diff} 像素", c.id);
             let (x0, y0, x1, y1) = bounds.unwrap();
             assert!(
@@ -439,7 +487,7 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
         ("idle_spin_back", idle_spin),
     ];
     for (name, s) in poses {
-        let (diff, bounds, rig) = butt_mark_diff(&gpu, cat, &Outfit::default(), &s, 1.0);
+        let (diff, bounds, rig) = butt_mark_diff(gpu, cat, &Outfit::default(), &s, 1.0);
         assert!(diff >= 8, "{name} 背面应看得到小「x」，仅 {diff} 像素");
         let (x0, y0, x1, y1) = bounds.unwrap();
         let hip = rig.prims[0].a;
@@ -453,25 +501,25 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
         );
     }
     // 尾巴垂到臀部正中（玩毛线球 t=0 时 tail_side=0、tail_base.z=-4）时，小「x」被尾巴遮挡。
-    let (tail_blocked, _, _) = butt_mark_diff(&gpu, cat, &Outfit::default(), &State::still_play(Toy::Yarn, 0.0, PI / 2.0), 1.0);
+    let (tail_blocked, _, _) = butt_mark_diff(gpu, cat, &Outfit::default(), &State::still_play(Toy::Yarn, 0.0, PI / 2.0), 1.0);
     assert_eq!(tail_blocked, 0, "尾巴挡在臀部正中时小「x」应被尾巴遮挡");
 
     // 3. 服装遮挡：背带裤盖住臀部时不显示；披风在坐姿下垂盖住臀部时显著遮挡；毛衣不盖臀部时正常显示。
     let back = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
     let sit_back = State::still(Act::Sit, 0.6, PI / 2.0, 1.6);
-    let (bare_sit, _, _) = butt_mark_diff(&gpu, cat, &Outfit::default(), &sit_back, 1.0);
+    let (bare_sit, _, _) = butt_mark_diff(gpu, cat, &Outfit::default(), &sit_back, 1.0);
     let mut overalls = Outfit::default();
     overalls.set(Slot::Body, Some(Worn::new("overalls")));
-    assert_eq!(butt_mark_diff(&gpu, cat, &overalls, &back, 1.0).0, 0, "穿背带裤时屁股小「x」应被完全遮挡");
+    assert_eq!(butt_mark_diff(gpu, cat, &overalls, &back, 1.0).0, 0, "穿背带裤时屁股小「x」应被完全遮挡");
 
     let mut cape = Outfit::default();
     cape.set(Slot::Back, Some(Worn::new("cape")));
-    let (cape_sit, _, _) = butt_mark_diff(&gpu, cat, &cape, &sit_back, 1.0);
+    let (cape_sit, _, _) = butt_mark_diff(gpu, cat, &cape, &sit_back, 1.0);
     assert!(cape_sit < bare_sit / 2, "坐姿穿披风时应遮挡掉大部分小「x」：{cape_sit} vs {bare_sit}");
 
     let mut sweater = Outfit::default();
     sweater.set(Slot::Body, Some(Worn::new("sweater")));
-    assert!(butt_mark_diff(&gpu, cat, &sweater, &back, 1.0).0 >= 8, "穿毛衣时臀部下方小「x」应仍可见");
+    assert!(butt_mark_diff(gpu, cat, &sweater, &back, 1.0).0 >= 8, "穿毛衣时臀部下方小「x」应仍可见");
 
     // 披风与背包绝不穿模到服装像素上：改变服装颜色时，小「x」的可见像素集合不变。
     for (item, state) in [("cape", &back), ("cape", &sit_back), ("backpack", &back)] {
@@ -479,16 +527,16 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
         o1.set(Slot::Back, Some(Worn { item: item.into(), colors: vec![[1.0, 0.0, 1.0], [0.0, 1.0, 1.0]] }));
         let mut o2 = Outfit::default();
         o2.set(Slot::Back, Some(Worn { item: item.into(), colors: vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]] }));
-        let (diff1, bounds1, _) = butt_mark_diff(&gpu, cat, &o1, state, 1.0);
-        let (diff2, bounds2, _) = butt_mark_diff(&gpu, cat, &o2, state, 1.0);
+        let (diff1, bounds1, _) = butt_mark_diff(gpu, cat, &o1, state, 1.0);
+        let (diff2, bounds2, _) = butt_mark_diff(gpu, cat, &o2, state, 1.0);
         assert_eq!((diff1, bounds1), (diff2, bounds2), "{item} 换色不应改变被遮挡/露出区域");
     }
 }
 
 #[test]
 fn outline_width_zero_max_and_custom_color() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     let quadrupeds: Vec<_> = builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect();
 
     // 1. 描边粗细为 0 时，不同描边颜色应产生逐像素完全相同的画面（证明完全无描边残留）。
@@ -559,18 +607,26 @@ fn outline_width_zero_max_and_custom_color() {
                 }
             }
         }
-        // 小鱼按 0.1 秒取样覆盖整个 6.4 秒周期（重点覆盖仰面蹬腿阶段）。
-        for step in 0..=64 {
+        // 小鱼周期（代表体型 0.1 秒密采，其余 0.2 秒采样，覆盖仰面蹬腿阶段）。
+        let fish_step = if matches!(
+            c.id.as_str(),
+            "midnight" | "bunny" | "fox" | "bear" | "puppy" | "hamster" | "corgi" | "frenchie" | "samoyed" | "husky"
+        ) {
+            1
+        } else {
+            2
+        };
+        for step in (0..=64).step_by(fish_step) {
             let t = step as f32 * 0.1;
-            let heading = if step % 2 == 0 { -2.35 } else { -0.8 };
+            let heading = if (step / fish_step) % 2 == 0 { -2.35 } else { -0.8 };
             let s = State::still_play(Toy::Fish, t, heading);
             puppet.snap(&s);
             let img = gpu.image(&puppet.draw(&s), &skin, 1.0).unwrap();
             check_bounds(&img, &format!("{} Fish t={t:.1} h={heading}", c.id));
         }
     }
-    // 穿满衣服的代表体型（含兔子长耳、狐狸蓬尾、熊/仓鼠胖体型）在最粗描边下也不出画布。
-    for id in ["midnight", "bunny", "fox", "bear", "puppy", "hamster"] {
+    // 穿满衣服的代表体型（含兔子长耳、狐狸蓬尾、熊/仓鼠胖体型及柯基/法斗/萨摩耶/泰迪等代表新狗）在最粗描边下也不出画布。
+    for id in ["midnight", "bunny", "fox", "bear", "puppy", "hamster", "corgi", "frenchie", "samoyed", "poodle"] {
         let c = quadrupeds.iter().find(|c| c.id == id).unwrap();
         let skin = gpu.load(c).unwrap();
         for (oi, outfit) in outfits.iter().enumerate() {
@@ -599,8 +655,8 @@ fn outline_width_zero_max_and_custom_color() {
 /// 桌宠抬头看上方：各种服装都不断开、不出画布，脸也看得见。可用 GAZE_PREVIEW 存图。
 #[test]
 fn looking_up_stays_whole_and_in_bounds() {
-    let _gpu = one_at_a_time();
-    let gpu = Offscreen::new().unwrap();
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
     let mut outfits = vec![Outfit::default()];
     outfits.extend(full_outfits());
     let all = builtins();

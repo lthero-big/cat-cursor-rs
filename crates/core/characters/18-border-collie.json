@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "border-collie",
+  "name": "Border Collie",
+  "word": "WOOF!",
+  "accent": "62B388",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 0.96, "head": 0.98, "body_length": 1.04, "leg_length": 1.04, "fluff": 0.25 },
+  "coat": { "pattern": "husky", "fur": "1D2026", "fur2": "FAFBF8", "blaze": true },
+  "eyes": { "color": "B67B34", "pupil": "140D08", "pupil_size": 0.64, "size": 0.95 },
+  "ears": { "shape": "semi_flop", "size": 1.02, "inner": "52494B" },
+  "muzzle": { "base_radius": 9.2, "length": 20.5, "tip_radius": 5.2, "drop": 6.5, "blend": 5 },
+  "nose": { "reach": 1.32, "drop": 0.24, "width": 0.14, "height": 0.1, "color": "121316" },
+  "tail": { "shape": "long", "length": 1.1, "fluff": 1.85 },
+  "outline": { "color": "D9DCE3", "width": 1 }
+}

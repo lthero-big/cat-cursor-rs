@@ -135,10 +135,30 @@ fn outfits_survive_saving() {
     assert_eq!(Outfit::parse("x", empty.to_json().to_string().as_bytes()).unwrap(), empty);
 }
 
+fn test_picture() -> Character {
+    Character {
+        id: "sticker".into(),
+        name: "Sticker".into(),
+        word: "POP!".into(),
+        accent: [230.0 / 255.0, 179.0 / 255.0, 51.0 / 255.0],
+        anchor: Anchor { reach: 33.0, scale: 1.0 },
+        look: Look::Picture(PictureSpec {
+            file: "sticker.png".into(),
+            png: b"\x89PNG\r\n\x1a\nfake".to_vec(),
+            placement: Placement::Centered,
+            outline: [250.0 / 255.0, 250.0 / 255.0, 247.0 / 255.0],
+            outline_width: 1.0,
+        }),
+        outfit: Outfit::default(),
+    }
+}
+
 #[test]
 fn characters_survive_saving() {
-    let png = include_bytes!("../characters/frog.png");
-    for (i, mut c) in builtins().into_iter().enumerate() {
+    let png = b"\x89PNG\r\n\x1a\nfake";
+    let mut all = builtins();
+    all.push(test_picture());
+    for (i, mut c) in all.into_iter().enumerate() {
         for changed in [false, true] {
             if changed {
                 c.outfit = Outfit::random(Wardrobe::builtin(), i as u64);
@@ -187,8 +207,7 @@ fn unknown_or_misplaced_items_are_reported_and_skipped() {
     let Drawing::Rig(f) = p.draw(&State::default()) else { panic!() };
     assert_eq!(f.prims.iter().filter(|p| p.info[0] >= CLOTH).count(), 11, "项圈仍应穿上");
     // 图片角色不能换装，也不出错
-    let frog = builtins().into_iter().find(|c| c.id == "frog").unwrap();
-    assert!(Puppet::new(&frog).wear(&o, Wardrobe::builtin()).is_empty());
+    assert!(Puppet::new(&test_picture()).wear(&o, Wardrobe::builtin()).is_empty());
 }
 
 #[test]
@@ -374,6 +393,46 @@ fn headphone_band_stays_outside_head_and_ears_for_every_character() {
                 for (ei, ear) in ears.iter().enumerate() {
                     let de = capsule_sdf(pt, ear.a, ear.b);
                     assert!(de > 0.0, "{} 头梁第 {idx} 段 t={t:.2} 埋入耳朵 {ei}（距表面 {de:.2}）", c.id);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn glasses_temples_stay_outside_head_for_every_character() {
+    const HEAD: f32 = 2.0;
+    let s = State::still(Act::Idle, 0.6, -2.35, 1.6);
+    for item in ["round-glasses", "sunglasses", "heart-glasses"] {
+        let mut o = Outfit::default();
+        o.set(Slot::Eyes, Some(Worn::new(item)));
+        for mut c in animals() {
+            c.outfit = Outfit::default();
+            let f = frame(&c, &o, &s);
+            let head = f.prims.iter().find(|p| p.info[0] == HEAD).expect("应有头部图元");
+            // 两侧眼镜腿：细胶囊且长度显著大于鼻梁/镜圈分段
+            let temples: Vec<_> = f
+                .prims
+                .iter()
+                .filter(|p| {
+                    p.info[0] == CLOTH
+                        && p.a[3] < 1.5
+                        && p.b[3] < 1.5
+                        && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt()
+                            > 8.0
+                })
+                .collect();
+            assert_eq!(temples.len(), 2, "{} 戴 {item} 应有 2 条眼镜腿", c.id);
+            for (ti, seg) in temples.iter().enumerate() {
+                for k in 0..=16 {
+                    let t = k as f32 / 16.0;
+                    let pt = [
+                        seg.a[0] + (seg.b[0] - seg.a[0]) * t,
+                        seg.a[1] + (seg.b[1] - seg.a[1]) * t,
+                        seg.a[2] + (seg.b[2] - seg.a[2]) * t,
+                    ];
+                    let dh = capsule_sdf(pt, head.a, head.b);
+                    assert!(dh > 0.0, "{} 戴 {item} 眼镜腿 {ti} t={t:.2} 埋入头部（距表面 {dh:.2}）", c.id);
                 }
             }
         }

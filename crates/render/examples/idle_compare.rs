@@ -1,4 +1,4 @@
-//! 渲染「扑」与「点头」加大前后的对比帧（黑猫、小狗、青蛙），以及耳机在点头/转圈/蹦跳下的穿模检查图。
+//! 渲染「扑」与「点头」加大前后的对比帧（黑猫、小狗、柯基），以及耳机在点头/转圈/蹦跳下的穿模检查图。
 //! 用法：`cargo run -p cat-render --example idle_compare -- before|after`
 use cat_core::{builtins, Act, Body, IdleMove, Outfit, Puppet, Rng, Slot, State, Wardrobe, Worn};
 use cat_render::Offscreen;
@@ -18,7 +18,7 @@ fn main() {
     let total_steps = 168usize;
     let frame_count = total_steps / 3;
 
-    for id in ["midnight", "puppy", "frog"] {
+    for id in ["midnight", "puppy", "corgi"] {
         let c = all.iter().find(|c| c.id == id).unwrap();
         let skin = gpu.load(c).unwrap();
         for m in [IdleMove::Pounce, IdleMove::Nod] {

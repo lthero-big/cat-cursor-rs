@@ -1,7 +1,7 @@
 //! 输出闲置玩具总览图：
 //! - 顶部对照行：与上游 `docs/toys.png` 同款角色与时刻（毛线球、发条老鼠、羽毛、毛绒小鱼）；
 //! - 4 行 × 6 个关键时间点：真实弹簧推进下四种玩具的完整动作弧线；
-//! - 底部扩展行：青蛙图片角色玩耍 + 玩具缩放消失过渡。
+//! - 底部扩展行：多物种玩耍 + 玩具缩放消失过渡。
 //!
 //! 用法：`cargo run -p cat-render --example toys_overview -- [输出.png]`
 
@@ -106,7 +106,7 @@ fn main() {
     let siamese = find(&all, "siamese");
     let bear = find(&all, "bear");
     let bunny = find(&all, "bunny");
-    let frog = find(&all, "frog");
+    let corgi = find(&all, "corgi");
 
     // 4 行主力：四种玩具 × 6 个关键时间点（覆盖完整动作周期）
     let toy_rows: Vec<(&Character, Toy, f32, &str, [f32; 6])> = vec![
@@ -116,12 +116,12 @@ fn main() {
         (siamese, Toy::Fish, -2.35, "FISH", [0.35, 1.05, 2.35, 3.20, 4.50, 5.75]),
     ];
 
-    // 第 5 行：多物种（兔子、熊、青蛙）+ 缩放消失过渡
+    // 第 5 行：多物种（兔子、熊、柯基）+ 缩放消失过渡
     let mut extra_cells: Vec<(String, RgbaImage)> = vec![
         ("BUNNY FEATHER".into(), render_live_at(&gpu, bunny, Toy::Feather, -0.80, 2.35)),
         ("BEAR FISH".into(), render_live_at(&gpu, bear, Toy::Fish, -2.35, 3.50)),
-        ("FROG YARN".into(), render_live_at(&gpu, frog, Toy::Yarn, -2.35, 0.55)),
-        ("FROG FEATHER".into(), render_live_at(&gpu, frog, Toy::Feather, -0.80, 1.20)),
+        ("CORGI YARN".into(), render_live_at(&gpu, corgi, Toy::Yarn, -2.35, 0.55)),
+        ("CORGI FEATHER".into(), render_live_at(&gpu, corgi, Toy::Feather, -0.80, 1.20)),
     ];
     // 缩放消失对比（show = 0.65 与 show = 0.25）
     for (label, show) in [("SHRINK 0.65", 0.65f32), ("SHRINK 0.25", 0.25f32)] {

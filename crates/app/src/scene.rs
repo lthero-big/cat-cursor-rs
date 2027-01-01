@@ -221,6 +221,8 @@ impl<'a> Scene<'a> {
                 "puppy" => Sound::SmallDog,
                 "duck" => Sound::Duck,
                 "frog" => return None,
+                "shiba" | "corgi" | "frenchie" | "poodle" => Sound::SmallDog,
+                "golden" | "husky" | "border-collie" | "samoyed" => Sound::LargeDog,
                 _ => Sound::Cat,
             },
             _ => return None,
@@ -329,7 +331,7 @@ mod tests {
     #[test]
     fn cues_are_edges_for_every_character() {
         let all = cat_core::builtins();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 20);
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
         for c in &all {
             for input in [
@@ -597,8 +599,26 @@ mod tests {
     #[test]
     fn paws_meet_the_ball_at_every_scale() {
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
-        let all = cat_core::builtins();
-        for c in all.iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+        let mut cases: Vec<Character> = cat_core::builtins()
+            .into_iter()
+            .filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "corgi" | "frenchie"))
+            .collect();
+        cases.push(Character {
+            id: "custom-picture".into(),
+            name: "Sticker".into(),
+            word: "POP!".into(),
+            accent: [0.9, 0.7, 0.2],
+            anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
+            look: cat_core::Look::Picture(cat_core::PictureSpec {
+                file: "sticker.png".into(),
+                png: Vec::new(),
+                placement: cat_core::Placement::Centered,
+                outline: [1.0; 3],
+                outline_width: 1.0,
+            }),
+            outfit: Outfit::default(),
+        });
+        for c in &cases {
             for (dpi, pet, size) in
                 [(1., false, 72.), (1.25, true, 72.), (1.5, false, 72.), (2., true, 72.), (1.5, false, 110.)]
             {

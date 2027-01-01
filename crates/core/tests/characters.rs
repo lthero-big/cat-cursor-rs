@@ -2,7 +2,17 @@ use cat_core::*;
 use serde_json::{json, Value};
 
 const FOX: &str = include_str!("../characters/07-fox.json");
-const FROG: &str = include_str!("../characters/12-frog.json");
+const PICTURE: &str = r#"{
+  "schema_version": 1,
+  "kind": "picture",
+  "id": "sticker",
+  "name": "Sticker",
+  "word": "POP!",
+  "accent": "E5B437",
+  "anchor": { "reach": 33, "scale": 1 },
+  "picture": { "file": "sticker.png", "placement": "centered" },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}"#;
 
 fn load(json: &str) -> Result<Character, String> {
     Character::parse("test.json", json.as_bytes(), |_| Err("没有这个文件".into())).map_err(|e| e.to_string())
@@ -18,7 +28,7 @@ fn broken(change: impl FnOnce(&mut Value)) -> String {
 fn builtins_load() {
     let all = builtins();
     let ids: Vec<_> = all.iter().map(|c| c.id.as_str()).collect();
-    let upstream = [
+    let expected = [
         "midnight",
         "marmalade",
         "tuxedo",
@@ -30,9 +40,18 @@ fn builtins_load() {
         "bear",
         "puppy",
         "santa",
-        "frog",
+        "hamster",
+        "shiba",
+        "corgi",
+        "golden",
+        "husky",
+        "border-collie",
+        "samoyed",
+        "frenchie",
+        "poodle",
     ];
-    assert_eq!(ids[..12], upstream);
+    assert_eq!(ids, expected);
+    assert!(!ids.contains(&"frog"), "内置青蛙应已移除");
     let mut unique = ids.clone();
     unique.sort();
     unique.dedup();
@@ -55,7 +74,7 @@ fn errors_name_the_field_and_what_is_expected() {
         (broken(|v| drop(v.as_object_mut().unwrap().remove("tail"))), &["tail 缺少这个字段"]),
         (broken(|v| v["ears"]["size"] = json!("big")), &["ears.size", "0.2 到 2", "\"big\""]),
         (broken(|v| v["body"]["chub"] = json!(99)), &["body.chub", "0.5 到 2", "99"]),
-        (broken(|v| v["ears"]["shape"] = json!("square")), &["ears.shape", "pointed、long、round、floppy"]),
+        (broken(|v| v["ears"]["shape"] = json!("square")), &["ears.shape", "pointed、long、round、floppy、bat、semi_flop"]),
         (broken(|v| v["coat"]["fur"] = json!("#E2642B")), &["coat.fur", "六位颜色"]),
         (broken(|v| v["eyes"] = json!(3)), &["eyes 应为一组字段"]),
         (broken(|v| v["ears"]["colour"] = json!("000000")), &["ears.colour 是不认识的字段"]),
@@ -103,10 +122,12 @@ fn garbage_never_panics() {
 
 #[test]
 fn picture_problems_are_explained() {
-    assert!(load(FROG).unwrap_err().contains("picture.file 读不到图片 frog.png"));
-    let not_png = Character::parse("test.json", FROG.as_bytes(), |_| Ok(b"GIF89a".to_vec()));
+    assert!(load(PICTURE).unwrap_err().contains("picture.file 读不到图片 sticker.png"));
+    let not_png = Character::parse("test.json", PICTURE.as_bytes(), |_| Ok(b"GIF89a".to_vec()));
     assert!(not_png.unwrap_err().to_string().contains("应为 PNG 图片"));
-    assert!(load(&FROG.replace("frog.png", "../frog.png")).unwrap_err().contains("只能写文件名"));
+    assert!(load(&PICTURE.replace("sticker.png", "../sticker.png")).unwrap_err().contains("只能写文件名"));
+    let ok = Character::parse("test.json", PICTURE.as_bytes(), |_| Ok(b"\x89PNG\r\n\x1a\nfake".to_vec())).unwrap();
+    assert!(matches!(ok.look, Look::Picture(_)));
 }
 
 #[test]
