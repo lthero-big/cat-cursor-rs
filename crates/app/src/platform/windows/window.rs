@@ -19,6 +19,7 @@ pub const CLASS: PCWSTR = w!("DeskPawOverlay");
 /// 窗口过程收到、等待主循环处理的消息。
 #[derive(Clone, Copy, Default)]
 pub struct Inbox {
+    pub notice: Option<(i32, i32)>,
     /// 物理按键新按下的次数：左、右、中。
     pub mouse_event: bool,
     pub zone: Option<cat_core::KeyZone>,
@@ -40,6 +41,7 @@ thread_local! {
     pub static RESTART: Cell<u32> = const { Cell::new(0) };
     /// 再次打开程序时发来的消息，见 [`open_message`]。为 0 时不接受。
     pub static OPEN: Cell<u32> = const { Cell::new(0) };
+    static NOTICE: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     pub static INBOX: Cell<Inbox> = Cell::new(Inbox::default());
 }
 
@@ -66,6 +68,9 @@ impl Overlay {
     /// 创建窗口，但不显示。
     pub fn new(display: Display, (width, height): (u32, u32)) -> Result<Self> {
         Self::create(display, width, height, CLASS, false)
+    }
+    pub fn notice() -> Result<Self> {
+        Self::create(Display::Layered, 1, 1, w!("DeskPawNotice"), true).inspect(|w| NOTICE.set(w.hwnd))
     }
     pub fn stamp() -> Result<Self> {
         Self::create(Display::Layered, 1, 1, w!("DeskPawTrack"), false)
@@ -177,6 +182,9 @@ impl Overlay {
 
 impl Drop for Overlay {
     fn drop(&mut self) {
+        if NOTICE.get() == self.hwnd {
+            NOTICE.set(HWND::default());
+        }
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }
 }
@@ -191,6 +199,9 @@ extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
             note(|i| i.studio = true);
             return LRESULT(OPENED);
         }
+        WM_LBUTTONUP if NOTICE.get() == hwnd => {
+            note(|i| i.notice = Some(((lparam.0 as i16) as i32, ((lparam.0 >> 16) as i16) as i32)))
+        }
         WM_INPUT => read_input(lparam),
         WM_HOTKEY => note(|i| i.toggles += 1),
         WM_DISPLAYCHANGE => note(|i| i.display_changed = true),
@@ -202,6 +213,10 @@ extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         // 大小由主循环按猫所在的屏幕计算，不用系统建议的大小。
         WM_DPICHANGED => {
             note(|i| i.display_changed = true);
+            return LRESULT(0);
+        }
+        WM_CLOSE if NOTICE.get() == hwnd => {
+            note(|i| i.notice = Some((-1, -1)));
             return LRESULT(0);
         }
         WM_CLOSE => {

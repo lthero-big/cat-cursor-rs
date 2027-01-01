@@ -37,6 +37,7 @@ use cat_update::content::Catalog;
 use std::sync::Arc;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 enum Request {
+    Jump(usize),
     Info(UpdateInfo),
     Catalog(Arc<Catalog>),
     Focus,
@@ -84,6 +85,11 @@ impl Host {
         });
         if let Err(e) = thread {
             step(&format!("线程无法启动（{e}）"));
+        }
+    }
+    pub fn jump(&self, page: usize) {
+        if let Some(session) = &self.session {
+            let _ = session.send.send(Request::Jump(page));
         }
     }
     pub fn info(&mut self, info: &UpdateInfo) {
@@ -366,6 +372,7 @@ fn run(
                             let _ = SetForegroundWindow(hwnd);
                             ui.set_autostart(super::autostart::read_state());
                         }
+                        Request::Jump(page) => ui.jump_to(page),
                         Request::Info(info) => ui.update_info(info),
                         Request::Catalog(catalog) => ui.set_catalog(&catalog),
                         Request::Sync(s) => ui.sync(s),
