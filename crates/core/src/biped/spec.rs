@@ -86,9 +86,14 @@ impl BipedSpec {
         slots.push(ColorSlot { key: "fur", label: if feathered { "羽毛" } else { "主毛色" }, default: self.coat.fur });
         if self.coat.pattern != Pattern::Solid {
             let label = match self.coat.pattern {
-                Pattern::Feather => "肚子",
+                Pattern::Feather | Pattern::Belly => "肚子",
                 Pattern::Tuxedo | Pattern::Urajiro | Pattern::Husky => "浅色毛",
-                Pattern::Tabby | Pattern::Patches | Pattern::Points | Pattern::Spots | Pattern::Mask => "花纹",
+                Pattern::Tabby
+                | Pattern::Patches
+                | Pattern::Points
+                | Pattern::Spots
+                | Pattern::Mask
+                | Pattern::Panda => "花纹",
                 Pattern::Solid => unreachable!(),
             };
             slots.push(ColorSlot { key: "fur2", label, default: self.coat.fur2 });
