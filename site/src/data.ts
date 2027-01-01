@@ -1,3 +1,5 @@
+import { GENERATED_COUNTS } from './pkg/catalog-counts';
+
 export type Lang = 'zh' | 'en';
 
 export interface AnimalChapter {
@@ -228,14 +230,14 @@ export const ANIMALS: AnimalChapter[] = [
       poster: '奶牛猫',
       name: '奶牛猫',
       species: '猫 · 默认配红蝴蝶结',
-      blurb: '黑白燕尾服自带红色领结，20 件服饰部件之后还能随心换着穿。',
+      blurb: `黑白燕尾服自带红色领结，${GENERATED_COUNTS.outfits} 件服饰部件之后还能随心换着穿。`,
       moveLabel: '左右扭动',
     },
     en: {
       poster: 'TUXEDO',
       name: 'Tuxedo',
       species: 'Cat · Red Bow Included',
-      blurb: 'Crisp black-and-white coat with its built-in red bow—one of 20 mix-and-match pieces.',
+      blurb: `Crisp black-and-white coat with its built-in red bow—one of ${GENERATED_COUNTS.outfits} mix-and-match pieces.`,
       moveLabel: 'Gentle Sway',
     },
   },
@@ -282,12 +284,7 @@ export interface CatalogCounts {
   acts: number;
 }
 
-export const DEFAULT_COUNTS: CatalogCounts = {
-  characters: 20,
-  outfits: 20,
-  idleMoves: 6,
-  acts: 22,
-};
+export const DEFAULT_COUNTS: CatalogCounts = { ...GENERATED_COUNTS };
 
 export const COPY: Record<Lang, CopyBundle> = {
   zh: {

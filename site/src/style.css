@@ -371,6 +371,18 @@ body.pet-cursor-active.pointer-visible #pointer-dot {
   transition: opacity 140ms ease;
 }
 
+/* Before live WebGL boots, keep the static pet locked to the exact same viewport
+   coordinates as the live stage character when scrolling so it never disappears or jumps. */
+.hero-still-pet.still-stage-tracked {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 59;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+}
+
 /* Once live WebGL Frame 1 has painted on #pet-canvas right on top of the still, hide the still cleanly with zero flash. */
 body.live-engine-ready .hero-still-pet {
   opacity: 0;

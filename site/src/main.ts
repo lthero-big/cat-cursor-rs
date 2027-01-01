@@ -118,6 +118,12 @@ function fallbackUrl(id: string): string {
   return `./fallbacks/${id}.png`;
 }
 
+function setTextIfChanged(el: Element | null, text: string): void {
+  if (el && el.textContent !== text) {
+    el.textContent = text;
+  }
+}
+
 /** Nearest lively side-profile heading in the front hemisphere (never turns back-facing). */
 function sideProfileHeading(baseHeading: number): number {
   return baseHeading > -Math.PI * 0.5 ? -0.38 : -Math.PI + 0.38;
@@ -128,6 +134,7 @@ class LandingApp {
   private counts: CatalogCounts = { ...DEFAULT_COUNTS };
   private engine: DeskPawEngine | null = null;
   private webglFailed = false;
+  private liveEngineReady = false;
   private cursorEnabled = true;
   private isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
   private reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -138,6 +145,12 @@ class LandingApp {
   private activeIndex = 0;
   private lastScrollY = -1;
   private lastScrollChangeMs = 0;
+  private stageWalking = false;
+  private stillTracked = false;
+  private stillAnimalId = ANIMALS[0].id;
+  private lastStillStyleKey = '';
+  private lastUiStateKey = '';
+  private lastWipeStateKey = '';
   private currentStage: StageLayout = {
     visible: true,
     cx: window.innerWidth * 0.5,
@@ -244,12 +257,13 @@ class LandingApp {
   async start(): Promise<void> {
     this.buildAnimalPills();
     this.applyLanguage();
-    this.applyWipeState(0, 0, 0, 0);
     this.applyCursorClass();
     this.applyReducedMotionState();
     this.bindEvents();
     this.exposeDebug();
     this.trackStaticHeroCatPaint();
+    this.lastScrollY = window.scrollY;
+    this.updateShowcaseFromScroll();
     if (this.debugOverlayEnabled) {
       this.createDebugPanel();
     }
@@ -284,13 +298,21 @@ class LandingApp {
         idle_move_count: number;
         act_count: number;
       };
-      this.counts = {
+      const nextCounts: CatalogCounts = {
         characters: rawCatalog.character_count,
         outfits: rawCatalog.outfit_count,
         idleMoves: rawCatalog.idle_move_count,
         acts: rawCatalog.act_count,
       };
-      this.applyLanguage();
+      const countsChanged =
+        nextCounts.characters !== this.counts.characters ||
+        nextCounts.outfits !== this.counts.outfits ||
+        nextCounts.idleMoves !== this.counts.idleMoves ||
+        nextCounts.acts !== this.counts.acts;
+      this.counts = nextCounts;
+      if (countsChanged) {
+        this.applyLanguage();
+      }
 
       // Yield a macrotask before WebGL device + shader compilation so pending scrolls/clicks run first.
       await nextTask();
@@ -322,9 +344,76 @@ class LandingApp {
     }
   }
 
+  private restoreStaticStillToHeroAnchor(): void {
+    if (!this.stillTracked) return;
+    this.stillTracked = false;
+    this.lastStillStyleKey = '';
+    this.heroFallbackImg.classList.remove('still-stage-tracked');
+    this.heroFallbackImg.style.left = '';
+    this.heroFallbackImg.style.top = '';
+    this.heroFallbackImg.style.width = '';
+    this.heroFallbackImg.style.height = '';
+    this.heroFallbackImg.style.clipPath = '';
+    this.heroFallbackImg.style.display = '';
+    if (this.heroFallbackImg.parentElement !== this.heroAnchor) {
+      this.heroAnchor.appendChild(this.heroFallbackImg);
+    }
+    this.stillAnimalId = ANIMALS[0].id;
+    this.heroFallbackImg.src = fallbackUrl(ANIMALS[0].id);
+  }
+
+  private updateStaticStillPosition(stage: StageLayout, animalId: string, hop: number): void {
+    if (this.liveEngineReady || this.webglFailed) return;
+    if (this.reducedMotion) {
+      this.restoreStaticStillToHeroAnchor();
+      return;
+    }
+    if (!this.stillTracked && window.scrollY <= 0.5) {
+      return;
+    }
+
+    if (!this.stillTracked) {
+      this.stillTracked = true;
+      this.heroFallbackImg.classList.add('still-stage-tracked');
+      if (this.heroFallbackImg.parentElement !== document.body) {
+        document.body.insertBefore(this.heroFallbackImg, this.canvas);
+      }
+    }
+
+    const width = 240 * stage.scale;
+    const height = 220 * stage.scale;
+    const hopLiftPx = hop * 38 * stage.scale;
+    const left = stage.cx - 120 * stage.scale;
+    const top = stage.feetY - hopLiftPx - 162 * stage.scale;
+    const clipInset = stage.clipTop > top ? Math.max(0, stage.clipTop - top) : 0;
+    const clipPath = clipInset > 0.5 ? `inset(${clipInset.toFixed(1)}px 0 0 0)` : 'none';
+    const display = stage.visible ? 'block' : 'none';
+    const styleKey = `${display}|${left.toFixed(1)}|${top.toFixed(1)}|${width.toFixed(1)}|${height.toFixed(1)}|${clipPath}`;
+
+    if (styleKey !== this.lastStillStyleKey) {
+      this.lastStillStyleKey = styleKey;
+      this.heroFallbackImg.style.display = display;
+      this.heroFallbackImg.style.left = `${left.toFixed(2)}px`;
+      this.heroFallbackImg.style.top = `${top.toFixed(2)}px`;
+      this.heroFallbackImg.style.width = `${width.toFixed(2)}px`;
+      this.heroFallbackImg.style.height = `${height.toFixed(2)}px`;
+      this.heroFallbackImg.style.clipPath = clipPath;
+    }
+
+    if (animalId !== this.stillAnimalId) {
+      this.stillAnimalId = animalId;
+      this.heroFallbackImg.src = fallbackUrl(animalId);
+      const found = ANIMALS.find((a) => a.id === animalId);
+      if (found) {
+        this.heroFallbackImg.alt = found[this.lang].name;
+      }
+    }
+  }
+
   private activateFallback(): void {
     this.webglFailed = true;
     this.cursorEnabled = false;
+    this.restoreStaticStillToHeroAnchor();
     this.heroFallbackImg.src = fallbackUrl(ANIMALS[0].id);
     this.showcaseFallbackImg.src = fallbackUrl(ANIMALS[this.activeIndex]?.id ?? ANIMALS[0].id);
     document.body.classList.add('webgl-fallback');
@@ -520,8 +609,7 @@ class LandingApp {
     document.title = t.pageTitle;
 
     const setText = (id: string, text: string) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = text;
+      setTextIfChanged(document.getElementById(id), text);
     };
 
     setText('skip-link', this.lang === 'zh' ? '跳到主要内容' : 'Skip to main content');
@@ -568,13 +656,18 @@ class LandingApp {
 
   private syncActiveAnimalUi(index: number): void {
     this.activeIndex = index;
+    const uiKey = `${this.lang}|${index}|${this.counts.characters}|${this.webglFailed ? 1 : 0}`;
+    if (uiKey === this.lastUiStateKey) {
+      return;
+    }
+    this.lastUiStateKey = uiKey;
+
     const animal = ANIMALS[index] ?? ANIMALS[0];
     const loc = animal[this.lang];
     const t = COPY[this.lang];
 
     const setText = (id: string, text: string) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = text;
+      setTextIfChanged(document.getElementById(id), text);
     };
     setText('showcase-counter', t.showcaseCounter(index + 1, ANIMALS.length, this.counts.characters));
     setText('animal-species', loc.species);
@@ -582,13 +675,21 @@ class LandingApp {
     setText('animal-blurb', loc.blurb);
 
     if (this.webglFailed) {
-      this.showcaseFallbackImg.src = fallbackUrl(animal.id);
+      const nextSrc = fallbackUrl(animal.id);
+      if (this.showcaseFallbackImg.src !== nextSrc) {
+        this.showcaseFallbackImg.src = nextSrc;
+      }
     }
-    this.showcaseFallbackImg.alt = loc.name;
+    if (this.showcaseFallbackImg.alt !== loc.name) {
+      this.showcaseFallbackImg.alt = loc.name;
+    }
 
     this.animalPills.querySelectorAll<HTMLButtonElement>('.animal-pill').forEach((btn) => {
       const isCurrent = Number(btn.dataset.index) === index;
-      btn.setAttribute('aria-current', isCurrent ? 'true' : 'false');
+      const ariaVal = isCurrent ? 'true' : 'false';
+      if (btn.getAttribute('aria-current') !== ariaVal) {
+        btn.setAttribute('aria-current', ariaVal);
+      }
       btn.classList.toggle('is-active', isCurrent);
     });
   }
@@ -701,14 +802,31 @@ class LandingApp {
     const activeIdx = activeIdxOverride ?? (swapReached ? hiIdx : loIdx);
     const active: AnimalChapter = ANIMALS[activeIdx] ?? lo;
 
+    const topRect = this.showcaseTop.getBoundingClientRect();
+    const distToTopEdge = Math.hypot(
+      Math.max(cx - topRect.left, topRect.right - cx) * 0.72,
+      Math.max(0, cy - (topRect.top + topRect.height * 0.5)),
+    );
+    const topTheme = r >= distToTopEdge && loIdx !== hiIdx ? hi : lo;
+    const bottomTheme = swapReached ? hi : lo;
+
+    const wrapRect = r > 0.5 && loIdx !== hiIdx ? this.showcaseStageWrap.getBoundingClientRect() : null;
+    const localX = wrapRect ? cx - wrapRect.left : 0;
+    const localY = wrapRect ? cy - wrapRect.top : 0;
+    const wipeKey = `${this.lang}|${loIdx}|${hiIdx}|${activeIdx}|${r.toFixed(1)}|${cx.toFixed(1)}|${cy.toFixed(1)}|${localX.toFixed(1)}|${localY.toFixed(1)}|${topTheme.bg}|${bottomTheme.ink}|${this.counts.characters}`;
+    if (wipeKey === this.lastWipeStateKey) {
+      return { r, swapReached };
+    }
+    this.lastWipeStateKey = wipeKey;
+
     const root = document.documentElement.style;
     root.setProperty('--stage-bg', lo.bg);
     root.setProperty('--stage-wipe-bg', hi.bg);
     root.setProperty('--stage-display', lo.display);
     root.setProperty('--stage-wipe-display', hi.display);
 
-    this.showcaseTitle.textContent = lo[this.lang].poster;
-    this.showcaseTitleWipe.textContent = hi[this.lang].poster;
+    setTextIfChanged(this.showcaseTitle, lo[this.lang].poster);
+    setTextIfChanged(this.showcaseTitleWipe, hi[this.lang].poster);
 
     if (r <= 0.5 || loIdx === hiIdx) {
       this.backdropWipe.style.clipPath = `circle(0px at ${cx.toFixed(1)}px ${cy.toFixed(1)}px)`;
@@ -717,24 +835,14 @@ class LandingApp {
       this.showcaseTitle.style.webkitMaskImage = 'none';
     } else {
       this.backdropWipe.style.clipPath = `circle(${r.toFixed(1)}px at ${cx.toFixed(1)}px ${cy.toFixed(1)}px)`;
-      const wrapRect = this.showcaseStageWrap.getBoundingClientRect();
-      const localX = cx - wrapRect.left;
-      const localY = cy - wrapRect.top;
       this.showcaseTitleWipe.style.clipPath = `circle(${r.toFixed(1)}px at ${localX.toFixed(1)}px ${localY.toFixed(1)}px)`;
       const cutout = `radial-gradient(circle at ${localX.toFixed(1)}px ${localY.toFixed(1)}px, transparent ${r.toFixed(1)}px, #000 ${(r + 0.5).toFixed(1)}px)`;
       this.showcaseTitle.style.maskImage = cutout;
       this.showcaseTitle.style.webkitMaskImage = cutout;
     }
 
-    const topRect = this.showcaseTop.getBoundingClientRect();
-    const distToTopEdge = Math.hypot(
-      Math.max(cx - topRect.left, topRect.right - cx) * 0.72,
-      Math.max(0, cy - (topRect.top + topRect.height * 0.5)),
-    );
-    const topTheme = r >= distToTopEdge && loIdx !== hiIdx ? hi : lo;
     this.showcaseTop.style.setProperty('--stage-ink', topTheme.ink);
 
-    const bottomTheme = swapReached ? hi : lo;
     root.setProperty('--stage-ink', bottomTheme.ink);
     root.setProperty('--stage-ink-soft', bottomTheme.inkSoft);
     root.setProperty('--stage-pill-bg', active.pillBg);
@@ -743,7 +851,9 @@ class LandingApp {
     root.setProperty('--stage-chip-bg', bottomTheme.darkBg ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.34)');
     root.setProperty('--stage-chip-border', bottomTheme.darkBg ? 'rgba(255, 255, 255, 0.42)' : 'rgba(7, 32, 61, 0.28)');
 
-    this.themeMeta.content = topTheme.bg;
+    if (this.themeMeta.content !== topTheme.bg) {
+      this.themeMeta.content = topTheme.bg;
+    }
     this.syncActiveAnimalUi(activeIdx);
     return { r, swapReached };
   }
@@ -761,6 +871,8 @@ class LandingApp {
     if (this.reducedMotion) {
       const animal = ANIMALS[this.activeIndex];
       this.applyWipeState(this.activeIndex, this.activeIndex, 0, this.activeIndex);
+      this.stageWalking = false;
+      this.updateStaticStillPosition(this.currentStage, animal.id, 0);
       this.engine?.set_stage_walk(false, 0);
       this.engine?.set_showcase_state(animal.id, '', 0, 0, animal.heading);
       return;
@@ -772,14 +884,17 @@ class LandingApp {
       this.applyWipeState(0, 0, 0, 0);
       const recentlyScrolled = performance.now() - this.lastScrollChangeMs < 260;
       const midWalk = hT > 0.015 && hT < 0.985 && recentlyScrolled;
+      this.stageWalking = midWalk;
       // Gentle heading turn along the stroll curve (always stays in front 3/4 arc!).
       const walkYaw = Math.sin(hT * Math.PI) * 0.42;
       const walkHop = Math.sin(hT * Math.PI) * 0.06;
+      this.updateStaticStillPosition(this.currentStage, ANIMALS[0].id, walkHop);
       this.engine?.set_stage_walk(midWalk, hT * 2.8);
       this.engine?.set_showcase_state(ANIMALS[0].id, ANIMALS[0].idleMove, walkYaw, walkHop, ANIMALS[0].heading);
       return;
     }
 
+    this.stageWalking = false;
     this.engine?.set_stage_walk(false, 0);
 
     const vh = window.innerHeight || 1;
@@ -813,6 +928,7 @@ class LandingApp {
       hop = Math.cos(v * Math.PI * 0.5);
     }
 
+    this.updateStaticStillPosition(this.currentStage, active.id, hop);
     this.engine?.set_showcase_state(active.id, active.idleMove, transitionYaw, hop, active.heading);
   }
 
@@ -838,12 +954,16 @@ class LandingApp {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
     this.lastFrameMs = now;
 
-    // Continuously keep stage layout & Hero walk-settle state synchronized every frame.
+    // Only recompute scroll/DOM when scrollY actually changed; when stopped mid-stroll,
+    // settle walk -> idle directly in WASM with zero DOM reads/writes (preserves text selection!).
     if (window.scrollY !== this.lastScrollY) {
       this.lastScrollY = window.scrollY;
       this.lastScrollChangeMs = now;
+      this.updateShowcaseFromScroll();
+    } else if (this.stageWalking && now - this.lastScrollChangeMs >= 260) {
+      this.stageWalking = false;
+      this.engine.set_stage_walk(false, this.currentStage.heroT * 2.8);
     }
-    this.updateShowcaseFromScroll();
 
     const frameStart = performance.now();
     const ok = this.engine.frame(dt);
@@ -852,6 +972,7 @@ class LandingApp {
     if (this.frameTimes.length > 240) this.frameTimes.shift();
 
     if (ok && this.timings.liveCatMs === null) {
+      this.liveEngineReady = true;
       this.timings.liveCatMs = Math.round(performance.now());
       // Hide static hero still on the next rAF so WebGL Frame 1 is already composited => zero flash!
       requestAnimationFrame(() => {
