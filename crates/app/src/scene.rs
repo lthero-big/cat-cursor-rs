@@ -25,7 +25,7 @@ impl FoodCache {
 pub struct Scene<'a> {
     pub character: &'a Character,
     pub cat: Follower,
-    body: Puppet,
+    pub(crate) body: Puppet,
     pub alpha: u8,
     dpi: f64,
 }

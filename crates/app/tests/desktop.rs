@@ -483,6 +483,15 @@ fn choose_menu(owner: HWND, pet: bool, row: i32) {
 }
 
 fn quick_menus(own: &[[u8; 4]]) {
+    let mut store = cat_settings::Store::open(test_dir().join("DeskPaw")).unwrap();
+    store
+        .update(|s| {
+            s.track = cat_settings::Track::Snow;
+            s.set_track_seconds(30);
+        })
+        .unwrap();
+    store.flush().unwrap();
+    drop(store);
     let mut child = launch("wgpu", own);
     assert_follows(&mut child);
     let h = overlay().unwrap();
@@ -498,6 +507,7 @@ fn quick_menus(own: &[[u8; 4]]) {
     through(700, 500);
     tray(1);
     wait_for("关闭桌宠", 5, || overlay().is_none());
+    wait_for("隐藏后清空脚印", 5, || track_windows().is_empty());
     tray(1);
     wait_for("启用桌宠", 5, || overlay().is_some());
     tray(2);
@@ -537,6 +547,9 @@ fn quick_menus(own: &[[u8; 4]]) {
     tray(5);
     wait_for("菜单退出", 10, || child.try_wait().unwrap().is_some_and(|s| s.success()));
     assert_all_gone(own, "菜单退出");
+    let mut store = cat_settings::Store::open(test_dir().join("DeskPaw")).unwrap();
+    store.update(|s| s.track = cat_settings::Track::Off).unwrap();
+    store.flush().unwrap();
 }
 
 /// 设置窗口右边的内容，不含标题栏和会动的预览。
@@ -1218,6 +1231,7 @@ fn works_on_a_real_desktop() {
     migrates_legacy_settings_on_desktop(&own);
     takes_over_from_legacy_instance(&own);
     plays_back_and_logs(&own);
+    footprint_cost(&own);
     check("wgpu", &own);
     check("layered", &own);
     settings_window(&own);
@@ -1239,4 +1253,76 @@ fn works_on_a_real_desktop() {
     assert!(exe(&["--quit"]).wait().unwrap().success());
     assert!(second.wait().unwrap().success());
     assert_all_gone(&own, "接替后退出");
+}
+
+/// Sample live layered windows while the real cursor drives the normal follow loop.
+fn track_windows() -> Vec<HWND> {
+    let mut out = Vec::new();
+    while let Ok(w) = unsafe { FindWindowExW(None, out.last().copied(), w!("DeskPawTrack"), None) } {
+        out.push(w);
+        assert!(out.len() <= 320);
+    }
+    out
+}
+
+fn footprint_cost(own: &[[u8; 4]]) {
+    use cat_settings::{Store, Track};
+    for (label, style, seconds) in [("off", Track::Off, 0), ("default", Track::Wet, 4), ("long", Track::Wet, 30)] {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::open(root.path().join("DeskPaw")).unwrap();
+        store
+            .update(|s| {
+                s.auto_update = false;
+                s.open_settings_on_start = false;
+                s.track = style;
+                if seconds == 30 {
+                    s.set_track_seconds(30);
+                }
+            })
+            .unwrap();
+        store.flush().unwrap();
+        drop(store);
+        let file = root.path().join("timing.txt");
+        let child = exe_in(root.path(), &["--perf-log", file.to_str().unwrap()]);
+        wait_for("计时窗口", 30, || overlay().is_some() && arrow() != own);
+        let start = Instant::now();
+        let mut peak = 0;
+        let mut sample = 0;
+        while start.elapsed().as_secs() < 33 {
+            let t = start.elapsed().as_secs_f64();
+            // Continuous 450 px/s circle, avoiding sudden repositioning.
+            let (s, c) = (2.25 * t).sin_cos();
+            unsafe { SetCursorPos(410 + (200. * c) as i32, 330 + (200. * s) as i32) }.unwrap();
+            pump(Duration::from_millis(12));
+            if start.elapsed().as_secs() > sample {
+                sample += 1;
+                peak = peak.max(track_windows().len());
+            }
+        }
+        assert_eq!(peak == 0, style == Track::Off, "{label}: {peak}");
+        if style != Track::Off {
+            let w = *track_windows().first().expect("visible footprints");
+            let flags = unsafe { GetWindowLongW(w, GWL_EXSTYLE) } as u32;
+            for bit in [WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_EX_LAYERED] {
+                assert_ne!(flags & bit.0, 0);
+            }
+            let r = rect(w);
+            let p = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+            assert_ne!(unsafe { WindowFromPoint(p) }, w);
+            let pet = overlay().unwrap();
+            let mut top = w;
+            for _ in 0..4096 {
+                if top == pet {
+                    break;
+                }
+                top = unsafe { GetWindow(top, GW_HWNDPREV) }.unwrap();
+            }
+            assert_eq!(top, pet);
+        }
+        quit(child, own, label);
+        assert!(track_windows().is_empty());
+        let log = std::fs::read_to_string(file).unwrap();
+        assert!(log.contains("帧间隔毫秒") && log.contains("CPU 占整机"));
+        println!("footprints {label} peak={peak} software rendering\n{log}");
+    }
 }

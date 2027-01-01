@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "kind": "quadruped",
+  "footprint": "dog",
   "id": "border-collie",
   "name": "Border Collie",
   "word": "WOOF!",
