@@ -802,3 +802,172 @@ fn small_pictures_share_one_submit_and_upload_only_what_is_visible() {
         assert_eq!(b.0, if a[3] == 0 { [255, 0, 0, 255] } else { a.0 });
     }
 }
+
+fn generic_part_fixtures() -> Vec<Character> {
+    let raw = [
+        r#"{
+          "schema_version": 1, "kind": "quadruped", "id": "test-beaver", "name": "测试海狸",
+          "word": "GNAW!", "accent": "C47A3C", "anchor": { "reach": 33, "scale": 1 },
+          "body": { "chub": 1.24, "head": 1.04, "body_length": 0.96, "leg_length": 0.68, "head_width": 1.12 },
+          "coat": { "pattern": "belly", "fur": "7F4C2B", "fur2": "E8CEAE", "socks": "583520" },
+          "eyes": { "color": "24160F", "pupil": "140B07", "pupil_size": 0.88, "size": 0.92 },
+          "ears": { "shape": "round", "size": 0.66, "inner": "58351E" },
+          "muzzle": { "base_radius": 10.4, "length": 13.5, "tip_radius": 8.0, "drop": 6.0, "blend": 5.2, "color": "E8CEAE", "jowls": 0.42 },
+          "nose": { "reach": 1.12, "drop": 0.20, "width": 0.14, "height": 0.10, "color": "2B1A12" },
+          "tail": { "shape": "paddle", "length": 1.02, "width": 1.08, "thickness": 0.95, "color": "57463D" },
+          "outline": { "color": "FAFAF7", "width": 1 },
+          "extras": [
+            { "on": "head", "from": [19.4, -3.2, -6.3], "to": [19.4, 3.2, -6.3], "radii": [1.05, 1.05], "color": "3B2012" },
+            { "on": "head", "from": [20.0, 1.48, -6.5], "to": [19.8, 1.48, -11.4], "radii": [1.45, 1.40], "mirror": true, "color": "FFFFFF", "trim": true }
+          ]
+        }"#,
+        r#"{
+          "schema_version": 1, "kind": "quadruped", "id": "test-shark", "name": "测试鲨鱼",
+          "word": "CHOMP!", "accent": "6786A0", "anchor": { "reach": 33, "scale": 1 },
+          "body": { "chub": 1.28, "head": 1.06, "body_length": 1.04, "leg_length": 0.54, "head_width": 1.0 },
+          "coat": { "pattern": "belly", "fur": "6786A0", "fur2": "F0F4F8" },
+          "eyes": { "color": "1E2833", "pupil": "10161D", "pupil_size": 0.88, "size": 0.82 },
+          "ears": { "shape": "none", "size": 1 },
+          "muzzle": { "base_radius": 10.6, "length": 16.5, "tip_radius": 7.6, "drop": 4.6, "blend": 5.8 },
+          "tail": { "shape": "fin", "length": 0.84, "fin_size": 0.94 },
+          "outline": { "color": "FAFAF7", "width": 1 },
+          "extras": [
+            { "on": "body", "from": [2.8, 0.0, -5.2], "to": [-8.8, 0.0, 14.5], "radii": [5.6, 2.0], "blend": 5.5, "color": "6786A0" },
+            { "on": "head", "from": [22.4, 0.0, -10.2], "to": [15.4, 7.8, -8.0], "radii": [2.1, 1.35], "blend": 1.4, "mirror": true, "color": "2F4052" },
+            { "on": "head", "from": [22.2, 2.9, -7.6], "to": [21.9, 3.0, -9.2], "radii": [1.05, 0.62], "mirror": true, "color": "FFFFFF", "trim": true },
+            { "on": "head", "from": [23.3, 0.0, -7.5], "to": [23.0, 0.0, -9.2], "radii": [1.1, 0.62], "color": "FFFFFF", "trim": true }
+          ]
+        }"#,
+        r#"{
+          "schema_version": 1, "kind": "quadruped", "id": "test-croc", "name": "测试鳄鱼",
+          "word": "SNAP!", "accent": "487A62", "anchor": { "reach": 33, "scale": 1 },
+          "body": { "chub": 1.10, "head": 0.90, "body_length": 1.32, "leg_length": 0.46, "head_width": 1.04 },
+          "coat": { "pattern": "belly", "fur": "42725B", "fur2": "DDE6CC" },
+          "eyes": { "color": "F2E39C", "pupil": "1A2921", "pupil_size": 0.72, "size": 1.02 },
+          "ears": { "shape": "none", "size": 1 },
+          "muzzle": { "base_radius": 9.8, "length": 32.5, "tip_radius": 6.6, "drop": 7.2, "blend": 3.0, "color": "538A6F" },
+          "tail": { "shape": "thick", "length": 0.88, "base_radius": 10.4, "tip_radius": 3.4 },
+          "outline": { "color": "FAFAF7", "width": 1 },
+          "extras": [
+            { "on": "head", "from": [31.5, -5.8, -7.2], "to": [31.5, 5.8, -7.2], "radii": [6.5, 6.5], "blend": 4.2, "as_muzzle": true },
+            { "on": "head", "from": [32.8, 4.4, -1.6], "to": [34.0, 4.4, -1.0], "radii": [1.45, 1.2], "blend": 0.6, "mirror": true, "color": "244335" },
+            { "on": "head", "from": [30.2, 9.2, -10.0], "to": [29.9, 9.4, -13.0], "radii": [1.5, 0.95], "mirror": true, "color": "FFFFFF", "trim": true },
+            { "on": "body", "from": [11.0, 0.0, -1.5], "to": [10.4, 0.0, 2.5], "radii": [2.4, 1.5], "blend": 0.6, "color": "2A4E3E" },
+            { "on": "body", "from": [0.0, 0.0, -1.4], "to": [-0.6, 0.0, 3.0], "radii": [2.6, 1.6], "blend": 0.6, "color": "2A4E3E" },
+            { "on": "body", "from": [-11.0, 0.0, -1.5], "to": [-11.6, 0.0, 2.6], "radii": [2.4, 1.5], "blend": 0.6, "color": "2A4E3E" },
+            { "on": "tail", "from": [6.5, 0.0, 7.6], "to": [7.5, 0.0, 10.8], "radii": [2.2, 1.4], "blend": 0.6, "color": "2A4E3E" }
+          ]
+        }"#,
+        r#"{
+          "schema_version": 1, "kind": "quadruped", "id": "test-panda", "name": "测试熊猫",
+          "word": "MUNCH!", "accent": "67A85E", "anchor": { "reach": 33, "scale": 1 },
+          "body": { "chub": 1.26, "head": 1.08, "body_length": 0.94, "leg_length": 0.84, "head_width": 1.14 },
+          "coat": { "pattern": "panda", "fur": "FAF7F0", "fur2": "22242A" },
+          "eyes": { "color": "F6F8FC", "pupil": "121419", "pupil_size": 0.72, "size": 0.84 },
+          "ears": { "shape": "round", "size": 0.92 },
+          "muzzle": { "base_radius": 9.5, "length": 12.0, "tip_radius": 6.8, "drop": 5.8, "blend": 5.0, "color": "FAF7F0" },
+          "nose": { "reach": 1.08, "drop": 0.24, "width": 0.14, "height": 0.10, "color": "1E2026", "smile": true },
+          "tail": { "shape": "puff", "size": 0.72, "white": false },
+          "outline": { "color": "FAFAF7", "width": 1 }
+        }"#,
+        r#"{
+          "schema_version": 1, "kind": "quadruped", "id": "test-cabbage", "name": "测试菜叶",
+          "word": "WOOF!", "accent": "6EC44A", "anchor": { "reach": 33, "scale": 1 },
+          "body": { "chub": 1.14, "head": 1.04, "body_length": 0.96, "leg_length": 0.78, "head_width": 1.06 },
+          "coat": { "pattern": "solid", "fur": "FBF6EB", "fur2": "F7FBF0" },
+          "eyes": { "color": "2A1B12", "pupil": "180F09", "pupil_size": 0.88, "size": 0.98 },
+          "ears": { "shape": "floppy", "size": 0.86, "inner": "F3DEC6" },
+          "muzzle": { "base_radius": 9.4, "length": 13.8, "tip_radius": 6.6, "drop": 6.2, "blend": 5.0 },
+          "nose": { "reach": 1.12, "drop": 0.24, "width": 0.135, "height": 0.095, "color": "3A2820", "smile": true },
+          "tail": { "shape": "puff", "size": 0.72, "white": false },
+          "outline": { "color": "FAFAF7", "width": 1 },
+          "extras": [
+            { "on": "body", "from": [7.5, 12.6, -22.0], "to": [11.5, 18.6, 3.2], "radii": [8.2, 13.4], "blend": 0.4, "mirror": true, "color": "6EC84B", "style": "leaf", "t": [0.05, 1.0] },
+            { "on": "body", "from": [-2.0, 14.0, -22.5], "to": [-3.5, 17.0, 2.2], "radii": [8.6, 13.8], "blend": 0.4, "mirror": true, "color": "5CB83D", "style": "leaf", "t": [0.06, 1.0] },
+            { "on": "body", "from": [-11.5, 9.2, -20.0], "to": [-14.2, 12.6, 3.5], "radii": [8.2, 12.8], "blend": 0.4, "mirror": true, "color": "6BC449", "style": "leaf", "t": [0.08, 1.0] },
+            { "on": "body", "from": [-12.2, 0.0, -16.8], "to": [-9.2, 0.0, 8.2], "radii": [9.8, 14.0], "blend": 0.4, "color": "78CE54", "style": "leaf", "t": [0.10, 1.0] }
+          ]
+        }"#,
+    ];
+    raw.iter()
+        .map(|s| Character::parse("fixture.json", s.as_bytes(), |_| Err("no img".into())).unwrap())
+        .collect()
+}
+
+/// 通用身体部件（浅腹、熊猫、桨尾、尾鳍、粗尾、波浪菜叶）裁剪与无裁剪逐像素一致，且留在性能预算内。
+#[test]
+fn generic_body_parts_cull_pixel_identical_and_within_budget() {
+    let mut lock = one_at_a_time();
+    let (fast, slow) = lock.pair();
+    let fixtures = generic_part_fixtures();
+    let whole = 240.0 * 220.0;
+    let mut cloak = Outfit::default();
+    cloak.set(Slot::Back, Some(Worn::new("grand-cloak")));
+    let outfits = [Outfit::default(), heaviest(), cloak];
+    let states = [
+        State::still(Act::Idle, 0.6, -0.85, 1.6),
+        State::still(Act::Sit, 0.6, -0.85, 1.6),
+        State::still(Act::Sleep, 1.4, -0.85, 1.6),
+        State::still(Act::Run, 0.35, -2.3, 1.6),
+        State::still(Act::Fall, 1.2, 1.57, 1.6),
+    ];
+    let mut areas = Vec::new();
+    for ch in &fixtures {
+        let skin = fast.load(ch).unwrap();
+        for (oi, outfit) in outfits.iter().enumerate() {
+            for st in &states {
+                let drawing = posed(ch, outfit, st);
+                let Drawing::Rig(rig) = &drawing else { unreachable!() };
+                if oi == 0 {
+                    assert!(rig.prims.len() <= 44, "{} 裸身图元超预算：{}", ch.id, rig.prims.len());
+                } else {
+                    assert!(rig.prims.len() <= 128, "{} 穿戴图元超预算：{}", ch.id, rig.prims.len());
+                }
+                fast.renderer().counts();
+                let a = fast.image(&drawing, &skin, 1.0).unwrap();
+                let share = fast.renderer().counts().shaded as f64 / whole;
+                areas.push(share);
+                assert!(share <= 0.52, "{} outfit#{oi} {:?} 面积超标：{share:.3}", ch.id, st.act);
+                let b = slow.image(&drawing, &skin, 1.0).unwrap();
+                assert!(a == b, "{} outfit#{oi} {:?} 裁剪前后像素不一致", ch.id, st.act);
+            }
+        }
+    }
+    let mean = areas.iter().sum::<f64>() / areas.len() as f64;
+    assert!(mean <= 0.38, "通用部件平均计算面积超标：{mean:.3}");
+}
+
+/// 仅用纯胶囊类新部件（无耳、粗尾、solid extra）不触发扩展管线；用浅腹/熊猫/桨尾/波浪叶时才按需触发扩展管线。
+#[test]
+fn generic_body_parts_isolate_extras_pipeline() {
+    let _lock = one_at_a_time();
+    let gpu = cat_render::Offscreen::new().unwrap();
+    let solid_only = Character::parse(
+        "solid.json",
+        r#"{
+          "schema_version": 1, "kind": "quadruped", "id": "solid-extra", "name": "纯胶囊",
+          "word": "HI!", "accent": "487A62", "anchor": { "reach": 33, "scale": 1 },
+          "body": { "chub": 1.1, "head": 1.0 },
+          "coat": { "pattern": "solid", "fur": "42725B", "fur2": "DDE6CC" },
+          "eyes": { "color": "1A2921", "pupil": "1A2921", "pupil_size": 0.8, "size": 1.0 },
+          "ears": { "shape": "none", "size": 1 },
+          "tail": { "shape": "thick", "length": 0.88, "base_radius": 10.0, "tip_radius": 3.4 },
+          "outline": { "color": "FAFAF7", "width": 1 },
+          "extras": [{ "on": "body", "from": [0, 0, -1], "to": [0, 0, 3], "radii": [2.5, 1.5], "color": "2A4E3E" }]
+        }"#
+        .as_bytes(),
+        |_| Err("no img".into()),
+    )
+    .unwrap();
+    let skin = gpu.load(&solid_only).unwrap();
+    let st = State::still(Act::Idle, 0.6, -0.85, 1.6);
+    gpu.image(&posed(&solid_only, &Outfit::default(), &st), &skin, 1.0).unwrap();
+    assert!(!gpu.renderer().extras_pipeline_created(), "纯胶囊新部件不应创建扩展管线");
+
+    for ch in generic_part_fixtures() {
+        let g = cat_render::Offscreen::new().unwrap();
+        let sk = g.load(&ch).unwrap();
+        g.image(&posed(&ch, &Outfit::default(), &st), &sk, 1.0).unwrap();
+        assert!(g.renderer().extras_pipeline_created(), "{} 应按需创建扩展管线", ch.id);
+    }
+}

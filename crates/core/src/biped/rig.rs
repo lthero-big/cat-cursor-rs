@@ -222,6 +222,7 @@ impl Rig<'_> {
                     self.add((base, 10.0), (mid, 6.8), Part::Ear, 6.0, low);
                     self.add((mid, 6.8), (tip, 1.8), Part::Ear, 5.0, high);
                 }
+                EarShape::None => return,
             }
         }
     }
@@ -395,6 +396,7 @@ impl BipedSpec {
         }
         if let Some(ears) = &self.ears {
             n += match ears.shape {
+                EarShape::None => 0,
                 EarShape::Round => 2,
                 _ => 4,
             };
@@ -450,7 +452,10 @@ fn face_colors(
         return (eye_col, pupil_col, pupil_size, nose_col);
     }
     let coat = &spec.coat;
-    let eye_bgs = [coat.fur, coat.fur];
+    let eye_bgs = match coat.pattern {
+        crate::quadruped::Pattern::Panda => [coat.fur2, coat.fur2],
+        _ => [coat.fur, coat.fur],
+    };
     let min_dist = |c: Rgb| color_dist(c, eye_bgs[0]).min(color_dist(c, eye_bgs[1]));
 
     let closed_or_happy =

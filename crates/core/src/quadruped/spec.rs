@@ -52,6 +52,59 @@ pub struct QuadrupedSpec {
     pub tail: Tail,
     pub outline: Rgb,
     pub outline_width: f32,
+    /// 附着在骨骼上的额外形状（门牙、背鳍、背脊突起、菜叶、头顶嫩叶等），默认空。
+    pub extras: Vec<ExtraPart>,
+}
+
+/// 单个四足角色 `extras` 允许占用的最大图元总数（`mirror: true` 计 2 段）。
+pub const MAX_EXTRA_PRIMS: usize = 20;
+
+/// 额外形状附着的部位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attach {
+    Head,
+    Neck,
+    Body,
+    Tail,
+}
+
+/// 额外形状的着色方式（无物种区分，供数据文件复用）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExtraStyle {
+    /// 纯色（`Cloth` / `Trim`）。
+    #[default]
+    Solid,
+    /// 通用波浪阔叶形状与着色：下段为宽阔浅色叶帮（`coat.fur2`），上缘与外缘渐变至 `color` 并带起伏叶边与叠层轮廓；`t` 区间 `[t0, t1]` 可微调绿区起点与波浪幅度。
+    Leaf,
+}
+
+/// 一段附着在角色身上的圆头形状（全部用图元绘制）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtraPart {
+    pub on: Attach,
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub radii: [f32; 2],
+    pub blend: f32,
+    pub mirror: bool,
+    /// 为 `None` 时用角色主毛色（或 `as_muzzle` 时跟着口鼻花纹走）。
+    pub color: Option<Rgb>,
+    /// `true` 用较浅明暗的 `Trim`（门牙、白色叶帮等），`false` 用 `Cloth`（鱼鳍、背脊、菜叶）。
+    pub trim: bool,
+    /// 戴帽子时自动隐藏（例如头顶嫩叶，避免与帽子穿模）。
+    pub hide_with_hat: bool,
+    /// 归属口鼻部位（继承花纹与脸部遮挡关系，用于宽扁长吻）。
+    pub as_muzzle: bool,
+    /// 着色样式，默认 `Solid`。
+    pub style: ExtraStyle,
+    /// 沿胶囊的参数区间（默认 `[0, 1]`），供多段叶片连续计算叶帮与叶尖。
+    pub t_range: [f32; 2],
+}
+
+impl ExtraPart {
+    pub fn cost(&self) -> usize {
+        1 + self.mirror as usize
+    }
 }
 
 /// 花纹。数值与着色器一致。
@@ -71,6 +124,10 @@ pub enum Pattern {
     Mask = 8,
     /// 羽状浅色饰毛（金毛、萨摩耶、泰迪等）。
     Feather = 9,
+    /// 浅腹反荫（鲨鱼、鳄鱼、海狸等）：背、四肢与尾背为主色，腹、喉、下颌与尾腹为辅色。
+    Belly = 10,
+    /// 熊猫花纹：白头白身白尾，黑耳、黑斜眼圈、黑四肢与黑肩带。
+    Panda = 11,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +164,8 @@ pub enum EarShape {
     Bat,
     /// 半立折耳（边牧等）。
     SemiFlop,
+    /// 无外耳（鲨鱼、鳄鱼等）。
+    None,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,6 +213,12 @@ pub enum Tail {
     Long { length: f32, fluff: f32, curl: f32, lift: f32 },
     /// 短圆尾。`white` 为白色绒球。
     Puff { size: f32, white: bool },
+    /// 宽扁桨形尾（海狸等）：水平展开，带浅纹。
+    Paddle { length: f32, width: f32, thickness: f32, color: Rgb },
+    /// 竖起尾鳍（鲨鱼等）：水平尾柄末端接上下双叶竖尾鳍。
+    Fin { length: f32, fin_size: f32 },
+    /// 粗壮低垂尾（鳄鱼等）：无羽状毛饰，粗尾根自然渐细。
+    Thick { length: f32, base_radius: f32, tip_radius: f32 },
 }
 
 impl QuadrupedSpec {
@@ -163,8 +228,13 @@ impl QuadrupedSpec {
         slots.push(ColorSlot { key: "fur", label: "主毛色", default: self.coat.fur });
         if self.coat.pattern != Pattern::Solid {
             let label = match self.coat.pattern {
-                Pattern::Tuxedo | Pattern::Urajiro | Pattern::Husky | Pattern::Feather => "浅色毛",
-                Pattern::Tabby | Pattern::Patches | Pattern::Points | Pattern::Spots | Pattern::Mask => "花纹",
+                Pattern::Tuxedo | Pattern::Urajiro | Pattern::Husky | Pattern::Feather | Pattern::Belly => "浅色毛",
+                Pattern::Tabby
+                | Pattern::Patches
+                | Pattern::Points
+                | Pattern::Spots
+                | Pattern::Mask
+                | Pattern::Panda => "花纹",
                 Pattern::Solid => unreachable!(),
             };
             slots.push(ColorSlot { key: "fur2", label, default: self.coat.fur2 });
@@ -175,10 +245,12 @@ impl QuadrupedSpec {
         if let Some(color) = self.muzzle.as_ref().and_then(|m| m.color) {
             slots.push(ColorSlot { key: "muzzle", label: "口鼻", default: color });
         }
-        if let Some(inner) = self.ears.inner {
-            let whole_ear = self.ears.both_marked && matches!(self.coat.pattern, Pattern::Mask | Pattern::Feather);
-            let label = if whole_ear { "耳朵" } else { "耳内" };
-            slots.push(ColorSlot { key: "inner", label, default: inner });
+        if self.ears.shape != EarShape::None {
+            if let Some(inner) = self.ears.inner {
+                let whole_ear = self.ears.both_marked && matches!(self.coat.pattern, Pattern::Mask | Pattern::Feather);
+                let label = if whole_ear { "耳朵" } else { "耳内" };
+                slots.push(ColorSlot { key: "inner", label, default: inner });
+            }
         }
         if let Some(nose) = &self.nose {
             slots.push(ColorSlot { key: "nose", label: "鼻子", default: nose.color });

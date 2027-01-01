@@ -154,7 +154,12 @@ pub(super) fn decode_with_base(
             }
         }
     }
+    const MAX_BARE_PRIMS: usize = 44;
     for c in &characters {
+        let bare = c.bare_prims();
+        if bare > MAX_BARE_PRIMS {
+            return Err(invalid(format!("{} 裸身共 {} 段，超过上限 {MAX_BARE_PRIMS}", c.id, bare)));
+        }
         let total = c.max_prims(&wardrobe);
         if total > cat_core::quadruped::MAX_PRIMS {
             return Err(invalid(format!(
