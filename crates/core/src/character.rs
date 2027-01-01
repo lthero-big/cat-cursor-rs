@@ -146,6 +146,28 @@ impl Character {
         })
     }
 
+    /// 角色是否使用了扩展着色器才支持的花纹、尾巴纹样或附加部件样式（如 `belly`/`panda`、`paddle` 尾、`leaf` 叶片）。
+    pub fn uses_extras(&self) -> bool {
+        match &self.look {
+            Look::Quadruped(s) => {
+                matches!(s.coat.pattern, Pattern::Belly | Pattern::Panda)
+                    || matches!(s.tail, Tail::Paddle { .. })
+                    || s.extras.iter().any(|e| e.style == ExtraStyle::Leaf)
+            }
+            Look::Biped(s) => matches!(s.coat.pattern, Pattern::Belly | Pattern::Panda),
+            Look::Picture(_) => false,
+        }
+    }
+
+    /// 裸身时占用的骨骼图元数。图片角色不占骨骼图元。
+    pub fn bare_prims(&self) -> usize {
+        match &self.look {
+            Look::Picture(_) => 0,
+            Look::Quadruped(s) => s.bare_prims(),
+            Look::Biped(s) => s.bare_prims(),
+        }
+    }
+
     /// 穿满指定衣柜里各部位最复杂服装时的图元总数。图片角色不占骨骼图元。
     pub fn max_prims(&self, wardrobe: &crate::Wardrobe) -> usize {
         match &self.look {
@@ -211,7 +233,7 @@ impl Character {
 }
 
 const PLACEMENTS: [(&str, Placement); 2] = [("centered", Placement::Centered), ("standing", Placement::Standing)];
-const PATTERNS: [(&str, Pattern); 10] = [
+const PATTERNS: [(&str, Pattern); 12] = [
     ("solid", Pattern::Solid),
     ("tabby", Pattern::Tabby),
     ("tuxedo", Pattern::Tuxedo),
@@ -222,15 +244,25 @@ const PATTERNS: [(&str, Pattern); 10] = [
     ("husky", Pattern::Husky),
     ("mask", Pattern::Mask),
     ("feather", Pattern::Feather),
+    ("belly", Pattern::Belly),
+    ("panda", Pattern::Panda),
 ];
-const EAR_SHAPES: [(&str, EarShape); 6] = [
+const EAR_SHAPES: [(&str, EarShape); 7] = [
     ("pointed", EarShape::Pointed),
     ("long", EarShape::Long),
     ("round", EarShape::Round),
     ("floppy", EarShape::Floppy),
     ("bat", EarShape::Bat),
     ("semi_flop", EarShape::SemiFlop),
+    ("none", EarShape::None),
 ];
+const ATTACHES: [(&str, Attach); 4] = [
+    ("head", Attach::Head),
+    ("neck", Attach::Neck),
+    ("body", Attach::Body),
+    ("tail", Attach::Tail),
+];
+const EXTRA_STYLES: [(&str, ExtraStyle); 2] = [("solid", ExtraStyle::Solid), ("leaf", ExtraStyle::Leaf)];
 fn name_of<T: PartialEq>(names: &[(&'static str, T)], value: T) -> &'static str {
     names.iter().find(|n| n.1 == value).expect("每个选项都有名字").0
 }
@@ -326,8 +358,65 @@ fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
             tail
         }
         Tail::Puff { size, white } => json!({ "shape": "puff", "size": number(size), "white": white }),
+        Tail::Paddle { length, width, thickness, color } => json!({
+            "shape": "paddle",
+            "length": number(length),
+            "width": number(width),
+            "thickness": number(thickness),
+            "color": hex(color),
+        }),
+        Tail::Fin { length, fin_size } => json!({
+            "shape": "fin",
+            "length": number(length),
+            "fin_size": number(fin_size),
+        }),
+        Tail::Thick { length, base_radius, tip_radius } => json!({
+            "shape": "thick",
+            "length": number(length),
+            "base_radius": number(base_radius),
+            "tip_radius": number(tip_radius),
+        }),
     };
     v["outline"] = json!({ "color": hex(s.outline), "width": number(s.outline_width) });
+    if !s.extras.is_empty() {
+        v["extras"] = s
+            .extras
+            .iter()
+            .map(|e| {
+                let mut item = json!({
+                    "on": name_of(&ATTACHES, e.on),
+                    "from": e.from.map(number),
+                    "to": e.to.map(number),
+                    "radii": e.radii.map(number),
+                });
+                if e.blend > 0.0 {
+                    item["blend"] = number(e.blend);
+                }
+                if e.mirror {
+                    item["mirror"] = true.into();
+                }
+                if let Some(c) = e.color {
+                    item["color"] = hex(c);
+                }
+                if e.trim {
+                    item["trim"] = true.into();
+                }
+                if e.hide_with_hat {
+                    item["hide_with_hat"] = true.into();
+                }
+                if e.as_muzzle {
+                    item["as_muzzle"] = true.into();
+                }
+                if e.style != ExtraStyle::Solid {
+                    item["style"] = name_of(&EXTRA_STYLES, e.style).into();
+                }
+                if (e.t_range[0] - 0.0).abs() > 1e-6 || (e.t_range[1] - 1.0).abs() > 1e-6 {
+                    item["t"] = e.t_range.map(number).into();
+                }
+                item
+            })
+            .collect();
+    }
 }
 
 fn biped_json(s: &BipedSpec, v: &mut Value) {
@@ -488,19 +577,66 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
             smile: o.flag("smile"),
         }),
         tail: o.group("tail", |o| {
-            if o.choice("shape", &[("long", true), ("puff", false)]) {
-                Tail::Long {
+            match o.choice(
+                "shape",
+                &[("long", 0u8), ("puff", 1), ("paddle", 2), ("fin", 3), ("thick", 4)],
+            ) {
+                0 => Tail::Long {
                     length: o.num("length", 0.1, 2.0),
                     fluff: o.num("fluff", 0.2, 4.0),
                     curl: o.num_or("curl", 0.0, 1.5, 0.0),
                     lift: o.num_or("lift", -1.2, 1.0, 0.0),
-                }
-            } else {
-                Tail::Puff { size: o.num("size", 0.1, 3.0), white: o.flag("white") }
+                },
+                1 => Tail::Puff { size: o.num("size", 0.1, 3.0), white: o.flag("white") },
+                2 => Tail::Paddle {
+                    length: o.num("length", 0.4, 2.0),
+                    width: o.num("width", 0.4, 2.0),
+                    thickness: o.num("thickness", 0.4, 2.0),
+                    color: o.color("color"),
+                },
+                3 => Tail::Fin {
+                    length: o.num("length", 0.4, 1.8),
+                    fin_size: o.num("fin_size", 0.4, 2.0),
+                },
+                _ => Tail::Thick {
+                    length: o.num("length", 0.4, 2.0),
+                    base_radius: o.num("base_radius", 4.0, 16.0),
+                    tip_radius: o.num("tip_radius", 1.0, 10.0),
+                },
             }
         }),
         outline,
         outline_width,
+        extras: {
+            let list = o
+                .maybe_list("extras", |o| {
+                    const FAR: f32 = 60.0;
+                    let t_range = o.nums_or("t", 0.0, 1.0, [0.0, 1.0]);
+                    if t_range[0] > t_range[1] {
+                        o.problem("t", "起点不能大于终点");
+                    }
+                    ExtraPart {
+                        on: o.choice("on", &ATTACHES),
+                        from: o.nums("from", -FAR, FAR),
+                        to: o.nums("to", -FAR, FAR),
+                        radii: o.nums("radii", 0.3, 20.0),
+                        blend: o.num_or("blend", 0.0, 10.0, 0.0),
+                        mirror: o.flag("mirror"),
+                        color: o.maybe_color("color"),
+                        trim: o.flag("trim"),
+                        hide_with_hat: o.flag("hide_with_hat"),
+                        as_muzzle: o.flag("as_muzzle"),
+                        style: o.choice_or("style", &EXTRA_STYLES),
+                        t_range,
+                    }
+                })
+                .unwrap_or_default();
+            let cost: usize = list.iter().map(ExtraPart::cost).sum();
+            if cost > MAX_EXTRA_PRIMS {
+                o.problem("extras", format!("共占 {cost} 个形状，最多 {MAX_EXTRA_PRIMS} 个（mirror 算两份）"));
+            }
+            list
+        },
     }))
 }
 

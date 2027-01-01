@@ -393,3 +393,104 @@ fn biped_character_in_content_pack_packs_validates_installs_and_draws() {
     );
     assert!(heavy_frame.prims.len() <= cat_core::quadruped::MAX_PRIMS);
 }
+
+#[test]
+fn generic_body_parts_content_pack_validates_installs_and_enforces_prim_limits() {
+    let valid_chars = [
+        (
+            "pack-paddle.json",
+            r#"{
+              "schema_version": 1, "kind": "quadruped", "id": "pack-paddle", "name": "包内桨尾",
+              "word": "GNAW!", "accent": "C47A3C", "anchor": { "reach": 33, "scale": 1 },
+              "body": { "chub": 1.24, "head": 1.04, "body_length": 0.96, "leg_length": 0.68, "head_width": 1.12 },
+              "coat": { "pattern": "belly", "fur": "7F4C2B", "fur2": "E8CEAE", "socks": "583520" },
+              "eyes": { "color": "24160F", "pupil": "140B07", "pupil_size": 0.88, "size": 0.92 },
+              "ears": { "shape": "round", "size": 0.66, "inner": "58351E" },
+              "muzzle": { "base_radius": 10.4, "length": 13.5, "tip_radius": 8.0, "drop": 6.0, "blend": 5.2, "color": "E8CEAE", "jowls": 0.42 },
+              "nose": { "reach": 1.12, "drop": 0.20, "width": 0.14, "height": 0.10, "color": "2B1A12" },
+              "tail": { "shape": "paddle", "length": 1.02, "width": 1.08, "thickness": 0.95, "color": "57463D" },
+              "outline": { "color": "FAFAF7", "width": 1 },
+              "extras": [
+                { "on": "head", "from": [19.4, -3.2, -6.3], "to": [19.4, 3.2, -6.3], "radii": [1.05, 1.05], "color": "3B2012" },
+                { "on": "head", "from": [20.0, 1.48, -6.5], "to": [19.8, 1.48, -11.4], "radii": [1.45, 1.40], "mirror": true, "color": "FFFFFF", "trim": true }
+              ]
+            }"#,
+        ),
+        (
+            "pack-fin.json",
+            r#"{
+              "schema_version": 1, "kind": "quadruped", "id": "pack-fin", "name": "包内尾鳍",
+              "word": "CHOMP!", "accent": "6786A0", "anchor": { "reach": 33, "scale": 1 },
+              "body": { "chub": 1.28, "head": 1.06, "body_length": 1.04, "leg_length": 0.54 },
+              "coat": { "pattern": "belly", "fur": "6786A0", "fur2": "F0F4F8" },
+              "eyes": { "color": "1E2833", "pupil": "10161D", "pupil_size": 0.88, "size": 0.82 },
+              "ears": { "shape": "none", "size": 1 },
+              "muzzle": { "base_radius": 10.6, "length": 16.5, "tip_radius": 7.6, "drop": 4.6, "blend": 5.8 },
+              "tail": { "shape": "fin", "length": 0.84, "fin_size": 0.94 },
+              "outline": { "color": "FAFAF7", "width": 1 },
+              "extras": [
+                { "on": "body", "from": [2.8, 0.0, -5.2], "to": [-8.8, 0.0, 14.5], "radii": [5.6, 2.0], "blend": 5.5, "color": "6786A0" }
+              ]
+            }"#,
+        ),
+        (
+            "pack-leaf.json",
+            r#"{
+              "schema_version": 1, "kind": "quadruped", "id": "pack-leaf", "name": "包内菜叶",
+              "word": "WOOF!", "accent": "6EC44A", "anchor": { "reach": 33, "scale": 1 },
+              "body": { "chub": 1.14, "head": 1.04, "body_length": 0.96, "leg_length": 0.78, "head_width": 1.06 },
+              "coat": { "pattern": "panda", "fur": "FBF6EB", "fur2": "F7FBF0" },
+              "eyes": { "color": "2A1B12", "pupil": "180F09", "pupil_size": 0.88, "size": 0.98 },
+              "ears": { "shape": "floppy", "size": 0.86 },
+              "tail": { "shape": "thick", "length": 0.88, "base_radius": 10.4, "tip_radius": 3.4 },
+              "outline": { "color": "FAFAF7", "width": 1 },
+              "extras": [
+                { "on": "body", "from": [7.5, 12.6, -22.0], "to": [11.5, 18.6, 3.2], "radii": [8.2, 13.4], "blend": 0.4, "mirror": true, "color": "6EC84B", "style": "leaf", "t": [0.05, 1.0] }
+              ]
+            }"#,
+        ),
+    ];
+
+    // 1. 合法的新通用部件角色可打包、校验、签名安装与绘制
+    let pack_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(pack_dir.path().join("characters")).unwrap();
+    for (file, raw) in valid_chars {
+        fs::write(pack_dir.path().join("characters").join(file), raw).unwrap();
+    }
+    let packed = content::pack(pack_dir.path()).unwrap();
+    let decoded = content::decode(&packed, Version(1, 0, 0), BUILTIN).unwrap();
+    for id in ["pack-paddle", "pack-fin", "pack-leaf"] {
+        let ch = decoded.selected(id);
+        assert_eq!(ch.id, id);
+        assert!(ch.uses_extras());
+        assert!(ch.max_prims(&decoded.wardrobe) <= cat_core::quadruped::MAX_PRIMS);
+    }
+
+    // 2. extras 数量超出 MAX_EXTRA_PRIMS (20) 的内容包应被拒绝
+    let mut over_extras: serde_json::Value = serde_json::from_str(CAT).unwrap();
+    over_extras["id"] = "over-extras".into();
+    over_extras["tail"] = serde_json::json!({ "shape": "puff", "size": 0.8, "white": false });
+    over_extras["ears"]["shape"] = "none".into();
+    over_extras["extras"] = serde_json::Value::Array(
+        (0..11)
+            .map(|_| serde_json::json!({ "on": "body", "from": [0, 0, 0], "to": [1, 0, 1], "radii": [1, 1], "mirror": true }))
+            .collect(),
+    );
+    let err = content::decode(&entry("characters/over.json", over_extras.to_string().as_bytes()), Version(1, 0, 0), BUILTIN)
+        .err()
+        .expect("extras 超过 20 段的内容包应拒绝");
+    assert!(matches!(err, Error::BadManifest(ref m) if m.contains("extras") && m.contains("最多 20 个")), "{err:?}");
+
+    // 3. extras 虽未超 20 段，但叠加长尾导致穿满全套服装超过 128 段上限时，内容包同样应拒绝
+    let mut over_total: serde_json::Value = serde_json::from_str(CAT).unwrap();
+    over_total["id"] = "over-total".into();
+    over_total["extras"] = serde_json::Value::Array(
+        (0..2)
+            .map(|_| serde_json::json!({ "on": "body", "from": [0, 0, 0], "to": [1, 0, 1], "radii": [1, 1], "mirror": true }))
+            .collect(),
+    );
+    let err = content::decode(&entry("characters/total.json", over_total.to_string().as_bytes()), Version(1, 0, 0), BUILTIN)
+        .err()
+        .expect("叠加 extras 后穿满超 128 段上限应拒绝");
+    assert!(matches!(err, Error::BadManifest(ref m) if m.contains("超过上限")), "{err:?}");
+}

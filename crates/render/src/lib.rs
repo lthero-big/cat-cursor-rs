@@ -84,9 +84,13 @@ pub struct Renderer {
 
 const PICTURE_UNIFORMS: u64 = 64;
 
-/// 这一帧是否需要扩展四足着色器（头套、连续上衣、3D 垂坠面等）。桌面与网页共用同一判断。
-pub fn rig_needs_extras(u: &Uniforms) -> bool {
-    u.hood.color[3] > 0.0
+/// 这一帧是否需要扩展四足着色器（头套、连续上衣、3D 垂坠面、PR #50 扩展花纹/特殊部件等）。
+pub fn rig_needs_extras(f: &RigFrame) -> bool {
+    let u = &f.uniforms;
+    let has_special_prim = f.prims.iter().any(|p| p.info[0] == 10.0 && p.info[3] > 2.5);
+    u.p1[0] >= 9.5
+        || has_special_prim
+        || u.hood.color[3] > 0.0
         || u.coat[0].color[3] > 0.0
         || u.coat[1].color[3] > 0.0
         || u.drapes[0].top[3] > 0.0
@@ -147,11 +151,11 @@ fn create_web_rig_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLay
 }
 
 #[cfg(target_arch = "wasm32")]
-fn web_rig_wgsl(extras: bool) -> String {
-    let raw = if extras { include_str!("cat_extras.wgsl") } else { include_str!("cat.wgsl") };
-    // 网页端消除全部动态 uniform 结构体数组索引（pr[i]、pr[win]、u.paint[part]、u.drapes[di]）
-    // 以及 4x fwidth 超采样双倍内联：改由 6x142 Rgba32Float 贴图 textureLoad 读取，
-    // 彻底避免 Windows ANGLE/D3D11 (FXC) 编译单份着色器耗时 38–78 秒。
+fn web_rig_wgsl() -> String {
+    // 网页端只展示不需要扩展着色器的精选宠物与服饰，完全不编入 cat_extras.wgsl；
+    // 同时用 6x142 Rgba32Float 贴图 textureLoad 读取骨骼与涂装并采用单次解析抗锯齿入口，
+    // 避免 Windows ANGLE/D3D11 (FXC) 动态 uniform 结构体数组编译瓶颈。
+    let raw = include_str!("cat.wgsl");
     let helper = r#"@group(0) @binding(1) var pr_tex: texture_2d<f32>;
 fn load_prim(i: i32) -> Prim {
     return Prim(
@@ -178,22 +182,48 @@ fn load_paint(i: i32) -> Paint {
         .replace("pr[0]", "load_prim(0)")
         .replace("u.paint[part + 7]", "load_paint(part + 7)")
         .replace("u.paint[part]", "load_paint(part)");
-    if extras {
-        s = s.replace(
-            "let hit = eval_drape(u.drapes[di], p, aa);",
-            "var dr = u.drapes[0]; if di > 0 { dr = u.drapes[1]; } let hit = eval_drape(dr, p, aa);",
-        );
-    }
     let marker = "@fragment fn fs(";
     if let Some(pos) = s.rfind(marker) {
         s.truncate(pos);
-        if extras {
-            s.push_str("@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n    return shade(pos.xy, eval_drapes(pos.xy));\n}\n");
-        } else {
-            s.push_str("@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n    return shade(pos.xy);\n}\n");
-        }
+        s.push_str("@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n    return shade(pos.xy);\n}\n");
     }
     s
+}
+
+#[cfg(target_arch = "wasm32")]
+fn create_web_rig_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    cull: bool,
+) -> wgpu::RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("cat web"),
+        source: wgpu::ShaderSource::Wgsl(web_rig_wgsl().into()),
+    });
+    let constants = [("CULL", f64::from(u8::from(cull)))];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("cat web"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: Default::default() })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn create_rig_pipeline(
@@ -204,16 +234,14 @@ fn create_rig_pipeline(
     cull: bool,
     extras: bool,
 ) -> wgpu::RenderPipeline {
-    let label = if extras { "cat extras" } else { "cat" };
-    #[cfg(target_arch = "wasm32")]
-    let source = wgpu::ShaderSource::Wgsl(web_rig_wgsl(extras).into());
-    #[cfg(not(target_arch = "wasm32"))]
-    let source = wgpu::ShaderSource::Wgsl(
-        (if extras { include_str!("cat_extras.wgsl") } else { include_str!("cat.wgsl") }).into(),
-    );
+    let (label, source) = if extras {
+        ("cat extras", include_str!("cat_extras.wgsl"))
+    } else {
+        ("cat", include_str!("cat.wgsl"))
+    };
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source,
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let constants = [("CULL", f64::from(u8::from(cull)))];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -277,10 +305,12 @@ fn prepare_rig_buffers(f: &RigFrame, v: View) -> (Uniforms, Vec<Prim>) {
             active_drapes += 1;
         }
     }
+    let has_leaf = prims.iter().any(|p| p.info[0] == 10.0 && p.info[3] > 2.5 && p.info[3] < 4.5);
     u.drapes = compacted;
     u.butt_d1[3] = 4.0;
     u.hood.extra[1] = active_drapes as f32;
     u.hood.extra[2] = 4.0;
+    u.hood.extra[3] = if has_leaf { 1.0 } else { 0.0 };
     (u, prims)
 }
 
@@ -580,7 +610,7 @@ impl Renderer {
             Drawing::Rig(f) => {
                 self.write_rig(f, view);
                 let area = if self.cull { clip::bounds(f, view, size) } else { [0, 0, size.width, size.height] };
-                let needs_extras = self.force_extras.get() || rig_needs_extras(&f.uniforms);
+                let needs_extras = self.force_extras.get() || rig_needs_extras(f);
                 if needs_extras {
                     self.ensure_extras();
                     let slot = self.rig_extras.borrow();
@@ -675,17 +705,14 @@ fn halve(i: &image::RgbaImage) -> image::RgbaImage {
     })
 }
 
-/// 网页端精简渲染器：启动时只编译四足角色的 `cat.wgsl` 基础管线，不拖慢首次显示；
-/// 当角色穿上需要扩展管线的服装（头套、连续上衣、垂坠面等）时再按需编译 `cat_extras.wgsl`，
-/// 并与桌面端 [`Renderer`] 共用 uniform 打包与管线判定逻辑，避免两套绘制出现缺件或分叉。
+/// 网页端精简渲染器：仅编译单条基础管线（`cat.wgsl` 网页优化版），不编入 `cat_extras.wgsl`，
+/// 首次换装零额外着色器编译停顿；与桌面端共用 uniform 打包与裁剪逻辑。
 #[cfg(target_arch = "wasm32")]
 pub struct WebRigRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     rig: wgpu::RenderPipeline,
-    rig_layout: wgpu::PipelineLayout,
-    rig_extras: RefCell<Option<wgpu::RenderPipeline>>,
     rig_uniforms: wgpu::Buffer,
     rig_data_tex: wgpu::Texture,
     rig_group: wgpu::BindGroup,
@@ -701,7 +728,7 @@ impl WebRigRenderer {
         let rig_bgl = create_web_rig_bind_group_layout(device);
         let rig_layout = create_rig_pipeline_layout(device, &rig_bgl);
         let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let rig = create_rig_pipeline(device, &rig_layout, format, blend, true, false);
+        let rig = create_web_rig_pipeline(device, &rig_layout, format, blend, true);
         let rig_uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cat uniforms"),
             size: size_of::<Uniforms>() as u64,
@@ -733,8 +760,6 @@ impl WebRigRenderer {
             queue: queue.clone(),
             format,
             rig,
-            rig_layout,
-            rig_extras: RefCell::new(None),
             rig_uniforms,
             rig_data_tex,
             rig_group,
@@ -744,29 +769,6 @@ impl WebRigRenderer {
 
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
-    }
-
-    /// 扩展管线是否已就绪。未穿新形状服装或仍在后台编译前保持为 `false`。
-    pub fn extras_pipeline_created(&self) -> bool {
-        self.rig_extras.borrow().is_some()
-    }
-
-    /// 显式编译扩展管线（幂等）；仅由后台调度调用，绝不在绘制帧里同步阻塞。
-    pub fn compile_extras(&self) {
-        let mut slot = self.rig_extras.borrow_mut();
-        if slot.is_none() {
-            let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-            *slot = Some(create_rig_pipeline(&self.device, &self.rig_layout, self.format, blend, true, true));
-        }
-    }
-
-    /// 供独立编译 Worker 仅预编译 `cat_extras.wgsl`（与正式管线使用完全一致的布局、格式与混合状态），
-    /// 命中浏览器 GPU 进程着色器缓存，避免阻塞主线程与渲染循环。
-    pub fn precompile_extras_only(device: &wgpu::Device, format: wgpu::TextureFormat) {
-        let rig_bgl = create_web_rig_bind_group_layout(device);
-        let rig_layout = create_rig_pipeline_layout(device, &rig_bgl);
-        let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let _pipeline = create_rig_pipeline(device, &rig_layout, format, blend, true, true);
     }
 
     pub fn counts(&self) -> Counts {
@@ -856,8 +858,6 @@ impl WebRigRenderer {
             wgpu::Extent3d { width: Self::DATA_TEX_W, height: 14, depth_or_array_layers: 1 },
         );
 
-        // 绝不在绘制帧内同步编译 cat_extras.wgsl；未就绪前调用方应保持安全装扮并走基础管线。
-        let needs_extras = rig_needs_extras(&f.uniforms);
         let size = target.texture().size();
         let raw = clip::bounds(f, v, size);
         let clip_l = clip_rect[0].min(size.width);
@@ -869,9 +869,6 @@ impl WebRigRenderer {
         let x1 = (raw[0].saturating_add(raw[2])).min(clip_r);
         let y1 = (raw[1].saturating_add(raw[3])).min(clip_b);
         let area = [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)];
-
-        let extras_guard = self.rig_extras.borrow();
-        let pipeline = if needs_extras { extras_guard.as_ref().unwrap_or(&self.rig) } else { &self.rig };
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -885,7 +882,7 @@ impl WebRigRenderer {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(pipeline);
+            pass.set_pipeline(&self.rig);
             pass.set_bind_group(0, &self.rig_group, &[]);
             let [x, y, w, h] = area;
             if w > 0 && h > 0 {
@@ -918,7 +915,7 @@ mod rig_shared_tests {
         let mut bare = Puppet::new(&cat);
         bare.snap(&state);
         let Drawing::Rig(bare_rig) = bare.draw(&state) else { panic!() };
-        assert!(!rig_needs_extras(&bare_rig.uniforms));
+        assert!(!rig_needs_extras(&bare_rig));
 
         let mut dressed = Puppet::new(&cat);
         let mut outfit = Outfit::default();
@@ -926,7 +923,7 @@ mod rig_shared_tests {
         dressed.wear(&outfit, wardrobe);
         dressed.snap(&state);
         let Drawing::Rig(cloak_rig) = dressed.draw(&state) else { panic!() };
-        assert!(rig_needs_extras(&cloak_rig.uniforms));
+        assert!(rig_needs_extras(&cloak_rig));
 
         let view = View { scale: 2.0, origin: [10.0, 20.0], height: 440 };
         let (u, prims) = prepare_rig_buffers(&cloak_rig, view);
