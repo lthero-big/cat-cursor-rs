@@ -39,10 +39,10 @@ function findBrowser() {
   }
   const candidates = IS_WIN
     ? [
-        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
         'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
         'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
       ]
     : [
         '/usr/bin/google-chrome',
@@ -141,13 +141,18 @@ async function launchBrowser(browserPath) {
   const flags = [
     '--headless=new',
     '--no-sandbox',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--disable-background-networking',
     '--disable-dev-shm-usage',
+    '--disable-gpu-sandbox',
     '--enable-webgl',
     '--ignore-gpu-blocklist',
     '--use-gl=angle',
     ...(IS_WIN
-      ? ['--use-angle=d3d11', '--enable-unsafe-swiftshader']
-      : ['--disable-gpu-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
+      ? ['--use-angle=d3d11']
+      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--remote-debugging-port=0',
     `--user-data-dir=${userDir}`,
     '--window-size=1280,800',
@@ -185,8 +190,13 @@ async function launchBrowser(browserPath) {
 async function runSingleTrial(browserPath, url, runIndex) {
   const { proc, client, userDir } = await launchBrowser(browserPath);
   const errors = [];
+  const consoleLogs = [];
   client.on('Runtime.exceptionThrown', (p) => {
     errors.push(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || 'exception');
+  });
+  client.on('Runtime.consoleAPICalled', (p) => {
+    const text = (p.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+    if (text) consoleLogs.push(`[${p.type}] ${text}`);
   });
 
   try {
@@ -233,16 +243,33 @@ async function runSingleTrial(browserPath, url, runIndex) {
 
     await client.send('Page.navigate', { url });
 
-    // Wait for first live moving cat
+    // Wait for first live moving cat (Windows software D3D11 cold start can take up to ~45s)
     const t0 = Date.now();
     let bootDbg = null;
-    while (Date.now() - t0 < 30000) {
+    while (Date.now() - t0 < 60000) {
       bootDbg = await client.eval('window.__DESKPAW_DEBUG__ ? window.__DESKPAW_DEBUG__() : null');
       if (bootDbg && bootDbg.firstCharacterMs !== null && !bootDbg.webglFailed) break;
-      if (bootDbg && bootDbg.webglFailed) throw new Error('WebGL failed to initialize in benchmark browser');
-      await sleep(50);
+      if (bootDbg && bootDbg.webglFailed) {
+        console.error('Console logs before WebGL fallback:', consoleLogs.join('\n'));
+        throw new Error('WebGL failed to initialize in benchmark browser');
+      }
+      await sleep(80);
     }
     if (!bootDbg || bootDbg.firstCharacterMs === null) {
+      const glProbe = await client.eval(`(() => {
+        try {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl2') || c.getContext('webgl');
+          if (!gl) return { ok: false, reason: 'no gl context' };
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          return {
+            ok: true,
+            renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+            vendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+          };
+        } catch (e) { return { ok: false, reason: String(e) }; }
+      })()`);
+      console.error('Timeout diagnostics:', JSON.stringify({ bootDbg, glProbe, errors, consoleLogs }, null, 2));
       throw new Error('Timed out waiting for first live cat');
     }
 
