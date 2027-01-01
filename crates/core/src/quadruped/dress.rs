@@ -30,14 +30,22 @@ struct Mount {
     ring: f32,
     /// 圆环从左边开始画，而不是从前面。
     from_left: bool,
+    /// 宽脸（`head_width > 1`）眼镜腿向耳侧外展的附加宽度；默认 0 时与原公式逐比特一致。
+    flare: f32,
 }
 
 impl Mount {
     fn offset(&self, [f, l, u]: [f32; 3], scale: f32) -> V3 {
         (self.axes[0] * f + self.axes[1] * l + self.axes[2] * u) * scale
     }
-    fn at(&self, p: [f32; 3]) -> V3 {
-        self.origin + self.offset(p, self.scale)
+    fn at(&self, [f, l, u]: [f32; 3]) -> V3 {
+        let l = if self.flare > 0.0 && l.abs() > 1e-4 {
+            let back = ((16.0 - f) / 12.0).clamp(0.0, 1.0);
+            l + l.signum() * self.flare * back
+        } else {
+            l
+        };
+        self.origin + self.offset([f, l, u], self.scale)
     }
 }
 
@@ -84,18 +92,22 @@ impl Rig<'_> {
                     thick: spec.head,
                     ring: self.hs,
                     from_left: true,
+                    flare: 0.0,
                 }]
             }
             Slot::Eyes => {
-                let shift = self.f * (1.2 * spec.fluff * self.hs);
+                let hw = (spec.head_width - 1.0).max(0.0);
+                let shift = self.f * ((1.2 * spec.fluff + 2.2 * hw) * self.hs);
+                let wide = 1.0 + 0.35 * hw;
                 vec![Mount {
                     origin: pose.head + shift,
                     center: pose.head + shift,
-                    axes: [self.f, self.l, self.u],
+                    axes: [self.f, self.l * wide, self.u],
                     scale: self.hs,
                     thick: spec.head,
                     ring: self.hs,
                     from_left: true,
+                    flare: 14.5 * hw,
                 }]
             }
             Slot::Ears => {
@@ -109,6 +121,7 @@ impl Rig<'_> {
                     thick: spec.head,
                     ring: s,
                     from_left: true,
+                    flare: 0.0,
                 }]
             }
             Slot::Neck => {
@@ -124,6 +137,7 @@ impl Rig<'_> {
                     thick: 1.0,
                     ring: r,
                     from_left: false,
+                    flare: 0.0,
                 }]
             }
             Slot::Body | Slot::Back => {
@@ -138,6 +152,7 @@ impl Rig<'_> {
                     thick: spec.chub,
                     ring: spec.chub,
                     from_left: false,
+                    flare: 0.0,
                 }]
             }
             Slot::Feet => [pose.fl, pose.fr, pose.hl, pose.hr]
@@ -149,6 +164,7 @@ impl Rig<'_> {
                     thick: 1.0,
                     ring: 1.0,
                     from_left: false,
+                    flare: 0.0,
                 })
                 .into(),
         }

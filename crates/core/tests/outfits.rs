@@ -400,6 +400,46 @@ fn headphone_band_stays_outside_head_and_ears_for_every_character() {
 }
 
 #[test]
+fn glasses_temples_stay_outside_head_for_every_character() {
+    const HEAD: f32 = 2.0;
+    let s = State::still(Act::Idle, 0.6, -2.35, 1.6);
+    for item in ["round-glasses", "sunglasses", "heart-glasses"] {
+        let mut o = Outfit::default();
+        o.set(Slot::Eyes, Some(Worn::new(item)));
+        for mut c in animals() {
+            c.outfit = Outfit::default();
+            let f = frame(&c, &o, &s);
+            let head = f.prims.iter().find(|p| p.info[0] == HEAD).expect("应有头部图元");
+            // 两侧眼镜腿：细胶囊且长度显著大于鼻梁/镜圈分段
+            let temples: Vec<_> = f
+                .prims
+                .iter()
+                .filter(|p| {
+                    p.info[0] == CLOTH
+                        && p.a[3] < 1.5
+                        && p.b[3] < 1.5
+                        && ((p.b[0] - p.a[0]).powi(2) + (p.b[1] - p.a[1]).powi(2) + (p.b[2] - p.a[2]).powi(2)).sqrt()
+                            > 8.0
+                })
+                .collect();
+            assert_eq!(temples.len(), 2, "{} 戴 {item} 应有 2 条眼镜腿", c.id);
+            for (ti, seg) in temples.iter().enumerate() {
+                for k in 0..=16 {
+                    let t = k as f32 / 16.0;
+                    let pt = [
+                        seg.a[0] + (seg.b[0] - seg.a[0]) * t,
+                        seg.a[1] + (seg.b[1] - seg.a[1]) * t,
+                        seg.a[2] + (seg.b[2] - seg.a[2]) * t,
+                    ];
+                    let dh = capsule_sdf(pt, head.a, head.b);
+                    assert!(dh > 0.0, "{} 戴 {item} 眼镜腿 {ti} t={t:.2} 埋入头部（距表面 {dh:.2}）", c.id);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn sneakers_follow_the_paw_batting_the_dot() {
     let mut outfit = Outfit::default();
     outfit.set(Slot::Feet, Some(Worn::new("sneakers")));
