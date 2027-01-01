@@ -2367,6 +2367,21 @@ mod tests {
             press(&mut ui, Page(PAGE_SETTINGS));
             ui.wheel(pages::field_row(Shortcut(0)).unwrap() - 1);
             ui.frame(0.6);
+            // 逐行检查实际点击区。后五行原来的两个按钮都发出 Bind(i, None)，须区分位置。
+            let check_rows = |ui: &mut Studio, keys: cat_settings::Hotkeys| {
+                ui.frame(0.6);
+                for (i, key) in keys.iter().enumerate() {
+                    let y = 218 + 46 * i as i32;
+                    let hit = |x| ui.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a);
+                    assert_eq!(hit(502), Some(Record(i)));
+                    assert_eq!(hit(767), Some(Record(i)));
+                    assert_eq!(hit(808), key.map(|_| Bind(i, None)));
+                    assert_eq!(hit(885), (i == 0).then_some(Bind(0, DEFAULT_KEYS[0])));
+                    let count = ui.canvas.hits.iter().filter(|(_, a)| matches!(a, Bind(j, _) if *j == i)).count();
+                    assert_eq!(count, usize::from(key.is_some()) + usize::from(i == 0));
+                }
+            };
+            check_rows(&mut ui, DEFAULT_KEYS);
             press(&mut ui, Record(1));
             assert!(ui.record_key(Hotkey { mods: 2, vk: 17 }).is_none());
             assert_eq!(ui.shortcuts.recording, Some(1));
@@ -2393,12 +2408,32 @@ mod tests {
             assert!(ui.shortcuts.error.as_ref().unwrap().1.contains("占用"));
             assert_eq!(press(&mut ui, Bind(0, None)).unwrap().0, Bind(0, None));
             ui.key_result([None; 6], [false; 6], None);
+            check_rows(&mut ui, [None; 6]);
             let reset = Bind(0, DEFAULT_KEYS[0]);
             assert_eq!(press(&mut ui, reset).unwrap().0, reset);
-            let mut busy = [false; 6];
-            busy[0] = true;
-            ui.key_result(DEFAULT_KEYS, busy, None);
+            ui.key_result(DEFAULT_KEYS, [false; 6], None);
+            check_rows(&mut ui, DEFAULT_KEYS);
+            let mut keys = DEFAULT_KEYS;
+            for i in 1..6 {
+                press(&mut ui, Record(i));
+                let key = Hotkey { mods: 2, vk: b'0' + i as u8 };
+                keys[i] = Some(key);
+                assert_eq!(ui.record_key(key).unwrap().0, Bind(i, Some(key)));
+                ui.key_result(keys, [false; 6], None);
+                check_rows(&mut ui, keys);
+                if i == 1 {
+                    shot(&mut ui, "mixed");
+                }
+            }
+            ui.key_result(keys, [true; 6], None);
+            check_rows(&mut ui, keys);
             shot(&mut ui, "busy");
+            for i in 1..6 {
+                assert_eq!(press(&mut ui, Bind(i, None)).unwrap().0, Bind(i, None));
+                keys[i] = None;
+                ui.key_result(keys, keys.map(|k| k.is_some()), None);
+                check_rows(&mut ui, keys);
+            }
         }
     }
 

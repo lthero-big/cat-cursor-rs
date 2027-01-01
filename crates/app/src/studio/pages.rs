@@ -539,8 +539,12 @@ fn preferences(
                         true,
                     );
                     p.hit(502, y - 17, 266, 34, Record(i));
-                    p.button(780, y - 17, 56, "清除", Bind(i, None), false);
-                    p.button(844, y - 17, 82, "恢复默认", Bind(i, cat_settings::DEFAULT_KEYS[i]), false);
+                    if s.hotkeys[i].is_some() {
+                        p.button(780, y - 17, 56, "清除", Bind(i, None), false);
+                    }
+                    if let Some(default) = cat_settings::DEFAULT_KEYS[i] {
+                        p.button(844, y - 17, 82, "恢复默认", Bind(i, Some(default)), false);
+                    }
                 }
                 Size | Opacity | OutlineWidth | Volume | TrackTime => {
                     input::slider_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
