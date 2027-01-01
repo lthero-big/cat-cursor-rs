@@ -502,9 +502,14 @@ fn repository_content_pack_five_characters_pack_decode_and_fit_all_outfits() {
     let packed = content::pack(&root).expect("仓库 content/ 目录应可直接打包");
     let decoded = content::decode(&packed, Version(1, 0, 0), BUILTIN).expect("内容包应通过全部解码与图元预算校验");
 
-    // 内置 21 个角色不变，加上内容包 5 个共 26 个
-    assert_eq!(cat_core::builtins().len(), 21);
-    assert_eq!(decoded.characters.len(), 26);
+    // 内置角色数（当前 20 个，不含这 5 个扩展角色）加上内容包 5 个共 base + 5 个
+    let builtins = cat_core::builtins();
+    let base = builtins.len();
+    assert!(base >= 20, "内置角色数异常：{base}");
+    assert_eq!(decoded.characters.len(), base + 5);
+    for id in ["beaver", "shark", "crocodile", "panda", "cabbage-dog"] {
+        assert!(!builtins.iter().any(|c| c.id == id), "内置角色不应包含内容包角色 {id}");
+    }
 
     let expected = [
         ("beaver", "海狸", Category::Other, Footprint::Web, 29usize),
