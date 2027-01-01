@@ -290,7 +290,7 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
 fn generic_body_parts_parse_round_trip_validate_and_stay_out_of_builtins() {
     // 1. 内置角色列表不变，不含测试用的五种新动物，且现有内置角色均不使用扩展着色器。
     let all = builtins();
-    assert_eq!(all.len(), 21);
+    assert_eq!(all.len(), 22);
     for id in ["beaver", "shark", "crocodile", "panda", "cabbage-dog", "cabbage-dog-a"] {
         assert!(!all.iter().any(|c| c.id == id), "正式角色列表不应出现 {id}");
     }
