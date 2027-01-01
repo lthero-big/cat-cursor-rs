@@ -6,6 +6,8 @@
   "id": "golden",
   "name": "Golden",
   "word": "WOOF!",
+  "voice": "dog-large",
+  "purr": "purr",
   "accent": "EAB85C",
   "anchor": { "reach": 33, "scale": 1 },
   "body": { "chub": 1.08, "head": 1.02, "body_length": 1.06, "leg_length": 1.03, "fluff": 0.45 },

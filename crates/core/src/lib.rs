@@ -10,6 +10,7 @@ mod act;
 pub mod biped;
 mod character;
 mod follower;
+mod footprint;
 mod idle;
 mod keyboard;
 pub use keyboard::KeyZone;
@@ -26,10 +27,14 @@ mod toy;
 pub use act::Act;
 pub use character::{builtins, load_dir, Anchor, Category, Character, Look};
 pub use follower::{Ball, Follower, Food, MouseSample, Screen};
+pub use footprint::{
+    sole_shape_for_footwear, FootprintItem, FootprintLibrary, FootprintMark, FootprintShape, PawStamp, TrackLayer,
+    TrackSurface,
+};
 pub use idle::{IdleGroup, IdleMove, IdleMoveSet, MoveLibrary};
 pub use outfit::{
-    builtin_sets, CoatMode, DrapeAnchor, Facing, Garment, HeadGroup, Limb, Outfit, OutfitSet, Requires, Shape, Slot,
-    Wardrobe, Worn,
+    builtin_sets, CoatMode, DrapeAnchor, Facing, Garment, HeadGroup, Limb, Outfit, OutfitSet, Requires, SetLibrary,
+    Shape, Slot, Wardrobe, Worn,
 };
 pub use picture::{PictureFrame, PictureSpec, Placement};
 pub use puppet::{Body, Drawing, Puppet};
@@ -37,7 +42,10 @@ pub use quadruped::ColorSlot;
 pub use reader::LoadError;
 pub use rng::Rng;
 pub use state::{Gaze, State};
-pub use toy::{Plaything, Toy, ToySpot};
+pub use toy::{
+    Plaything, Toy, ToyColor, ToyExpr, ToyGeometry, ToyIconView, ToyLibrary, ToyPart, ToyPathCmd, ToyRope, ToySpec,
+    ToySpot, ToyStroke, WaveKind,
+};
 
 /// 角色画布的大小，单位与骨骼相同。
 pub const CANVAS: (f32, f32) = (240.0, 220.0);

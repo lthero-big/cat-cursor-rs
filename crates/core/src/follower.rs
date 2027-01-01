@@ -3,7 +3,7 @@ mod bat;
 mod facing;
 mod pet;
 mod recovery;
-use crate::{math::*, Act, Anchor, Body, IdleMove, IdleMoveSet, MoveLibrary, Plaything, Rng, State};
+use crate::{math::*, Act, Anchor, Body, IdleMove, IdleMoveSet, MoveLibrary, Plaything, Rng, State, ToyLibrary};
 pub use ball::Ball;
 pub use pet::{Food, Screen};
 
@@ -89,6 +89,8 @@ pub struct Follower {
     pub enabled_idle_moves: IdleMoveSet,
     /// 当前可用的闲置小动作库（内置 + 内容包增量）。
     pub moves: MoveLibrary,
+    /// 当前可用的闲置玩具库（内置 + 内容包增量）。
+    pub toys: ToyLibrary,
     chasing: bool,
     pause: Option<recovery::Pause>,
     recovery_rng: Rng,
@@ -176,6 +178,7 @@ impl Follower {
             idle_moves: false,
             enabled_idle_moves: IdleMoveSet::all(),
             moves: MoveLibrary::builtin().clone(),
+            toys: ToyLibrary::builtin().clone(),
             chasing: false,
             pause: None,
             recovery_rng: Rng::new(seed ^ 0x57414b45),
@@ -321,6 +324,25 @@ impl Follower {
             if self.moves.get(id).is_none() {
                 self.last_idle_move = None;
             }
+        }
+    }
+
+    /// 热更新可用玩具库：若当前正在玩已被移除的玩具则平滑收尾，若修订则立即换上新规格。
+    pub fn set_toys(&mut self, toys: ToyLibrary) {
+        self.toys = toys;
+        if self.state.act == Act::Play {
+            match self.toys.get(self.state.toy_spec.id()).cloned() {
+                Some(revised) => {
+                    self.state.toy = revised.behavior;
+                    self.state.toy_spec = revised;
+                }
+                None => {
+                    self.state.play(if self.idle > 6.0 { Act::Sit } else { Act::Idle }, false);
+                }
+            }
+        } else if let Some(revised) = self.toys.get(self.state.toy_spec.id()).cloned() {
+            self.state.toy = revised.behavior;
+            self.state.toy_spec = revised;
         }
     }
 
@@ -663,11 +685,11 @@ impl Follower {
         } else if self.idle > sleep_after && self.allow_sleep {
             self.state.play(Act::Sleep, false);
         } else if self.toy != Plaything::None && self.ball.is_none() && self.calm > self.play_from {
-            self.state.toys = self.toy;
+            self.state.toys = self.toy.clone();
             if self.calm < self.play_from + self.play_for {
                 if self.state.act != Act::Play {
-                    let picked = self.toy.pick(&mut self.toy_rng);
-                    self.state.play_toy(picked, false);
+                    let picked = self.toys.resolve(&self.toy, &mut self.toy_rng);
+                    self.state.play_toy_spec(picked, false);
                 }
             } else {
                 self.play_from = self.calm + self.toy_rng.range(8.0, 14.0);

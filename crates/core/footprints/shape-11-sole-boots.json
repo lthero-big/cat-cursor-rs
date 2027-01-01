@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "kind": "shape",
+  "id": "sole-boots",
+  "front": {
+    "size": 1.15,
+    "marks": [
+      { "type": "oval", "center": [0.0, -3.0], "radii": [5.0, 4.0] },
+      { "type": "oval", "center": [0.0, 4.0], "radii": [3.8, 2.4] },
+      { "type": "oval", "center": [0.0, -7.0], "radii": [3.0, 1.0] }
+    ]
+  }
+}

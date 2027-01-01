@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "kind": "surface",
+  "id": "snow",
+  "name": "雪地",
+  "default_seconds": 8,
+  "dry_steps": 1,
+  "layers": [
+    { "scale": 1.13, "dy": 0.0, "color": "4D7DAA", "alpha": 215 },
+    { "scale": 1.0, "dy": 0.55, "color": "F9FEFF", "alpha": 255 },
+    { "scale": 0.94, "dy": -0.28, "color": "A9D1EE", "alpha": 245 }
+  ]
+}

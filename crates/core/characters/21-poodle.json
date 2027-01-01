@@ -6,6 +6,8 @@
   "id": "poodle",
   "name": "Poodle",
   "word": "WOOF!",
+  "voice": "dog-small",
+  "purr": "purr",
   "accent": "E68A5C",
   "anchor": { "reach": 33, "scale": 0.94 },
   "body": { "chub": 1.08, "head": 1.04, "body_length": 0.92, "leg_length": 0.98, "fluff": 0.45, "leg_fluff": 0.85, "crown_puff": 0.95 },

@@ -6,6 +6,10 @@ use cat_update::{
 };
 use std::path::Path;
 
+#[allow(dead_code)]
+#[path = "../src/prints.rs"]
+mod prints;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let version: Version = args[2].parse()?;
@@ -83,25 +87,63 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if areas.iter().sum::<f64>() > 0.38 * areas.len() as f64 {
         return Err("平均计算面积超过 38%".into());
     }
+    // 校验全部玩具的图标与实时绘制在 CPU 上不崩溃且产生可见像素
+    for toy in catalog.toys.items() {
+        let icon = cat_effects::render_toy_spec_icon(toy);
+        if icon.non_empty_pixel_count() == 0 {
+            return Err(format!("玩具 {} 图标为空白", toy.id()).into());
+        }
+        let spot = toy.spot(0.5);
+        let frame = cat_effects::render_toy(
+            &cat_effects::ToyInput {
+                spec: Some(toy.clone()),
+                pos: [spot.p.x, spot.p.y, spot.p.z],
+                turn: spot.turn,
+                back: spot.back,
+                elapsed: 0.5,
+                heading: -2.35,
+                show: 1.0,
+                ..Default::default()
+            },
+            cat_effects::RenderTarget::new(1.0),
+        );
+        if frame.non_empty_pixel_count() == 0 {
+            return Err(format!("玩具 {} 绘制为空白", toy.id()).into());
+        }
+    }
+    // 校验全部脚印形状与地面类型均可正常栅格化
+    for surface in catalog.footprints.surfaces() {
+        for shape in catalog.footprints.shapes() {
+            for rear in [false, true] {
+                let paw = shape.paw(rear);
+                let mut pb = tiny_skia::PathBuilder::new();
+                for mark in &paw.marks {
+                    match mark {
+                        cat_core::FootprintMark::Oval { center: [x, y], radii: [w, h] } => {
+                            if let Some(rect) = tiny_skia::Rect::from_xywh(x - w, y - h, w * 2., h * 2.) {
+                                pb.push_oval(rect);
+                            }
+                        }
+                        cat_core::FootprintMark::Polygon(pts) => {
+                            if let Some((&[x0, y0], rest)) = pts.split_first() {
+                                pb.move_to(x0, y0);
+                                for &[x, y] in rest {
+                                    pb.line_to(x, y);
+                                }
+                                pb.close();
+                            }
+                        }
+                    }
+                }
+                if pb.finish().is_none() {
+                    return Err(format!("脚印形状 {} / 地面 {} 无法构成有效路径", shape.id, surface.id).into());
+                }
+            }
+        }
+    }
     if let Some(output) = args.get(5) {
-        use cat_update::content::{Item, ICON_LEN, SIDE};
-        let mut inventory = Vec::new();
-        let base = cat_core::builtins();
-        for c in &catalog.characters {
-            if !base.iter().any(|b| b.id == c.id) {
-                inventory.push(Item { kind: "animal".into(), id: c.id.clone(), icon: String::new() });
-            }
-        }
-        for g in catalog.wardrobe.items() {
-            if cat_core::Wardrobe::builtin().get(&g.id).is_none() {
-                inventory.push(Item { kind: "outfit".into(), id: g.id.clone(), icon: String::new() });
-            }
-        }
-        for mv in catalog.moves.items() {
-            if cat_core::MoveLibrary::builtin().get(mv.id()).is_none() {
-                inventory.push(Item { kind: "move".into(), id: mv.id().into(), icon: String::new() });
-            }
-        }
+        use cat_update::content::{ICON_LEN, SIDE};
+        let mut inventory = catalog.inventory();
         let count = ((15800usize.saturating_sub(serde_json::to_vec(&inventory)?.len())) / (ICON_LEN + 12)).min(4);
         if count == 0 && !inventory.is_empty() {
             return Err("清单过大".into());
@@ -109,20 +151,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let gpu = cat_render::Offscreen::new()?;
         // 从目录末尾选图，优先保留最近追加的条目。
         for item in inventory.iter_mut().rev().take(count) {
-            let mut outfit = Outfit::default();
-            let mut pose = None;
-            let c = if item.kind == "move" {
-                let mv = catalog.moves.get(&item.id).unwrap();
-                pose = Some(State::still_idle_move(mv.clone(), mv.preview_at(), -0.8));
-                catalog.selected("marmalade")
-            } else if item.kind == "animal" {
-                catalog.selected(&item.id)
-            } else {
-                let g = catalog.wardrobe.get(&item.id).unwrap();
-                outfit.wear_slot(g.slot, Some(Worn::new(&g.id)), &catalog.wardrobe);
-                catalog.selected("marmalade")
+            let img = match item.kind.as_str() {
+                "toy" => {
+                    let icon = cat_effects::render_toy_spec_icon(catalog.toys.get(&item.id).unwrap());
+                    image::RgbaImage::from_raw(icon.width, icon.height, icon.to_straight_rgba()).unwrap()
+                }
+                "track" => {
+                    let lib = &catalog.footprints;
+                    let stamp = prints::Stamp {
+                        seconds: 1,
+                        shape_id: item.id.clone(),
+                        paw: lib.shape(item.id.strip_prefix("shape:").unwrap_or("cat")).unwrap().front.clone(),
+                        surface: lib.surface(item.id.strip_prefix("surface:").unwrap_or("wet")).unwrap().clone(),
+                        at: [0; 2],
+                        angle: 0.,
+                        scale: 4.,
+                        strength: 1.,
+                        speck: true,
+                    };
+                    let pix = stamp.bitmap(0);
+                    image::RgbaImage::from_fn(pix.width(), pix.height(), |x, y| {
+                        let c = pix.pixel(x, y).unwrap().demultiply();
+                        image::Rgba([c.red(), c.green(), c.blue(), c.alpha()])
+                    })
+                }
+                "sound" => {
+                    // 声音组使用音符图标，不在预览阶段播放音频。
+                    image::RgbaImage::from_fn(SIDE, SIDE, |x, y| {
+                        let head = (x as i32 - 18).pow(2) + (y as i32 - 43).pow(2) <= 100;
+                        let stem = (22..=27).contains(&x) && (5..=43).contains(&y);
+                        let flag = (27..=45).contains(&x) && (5..=14).contains(&y);
+                        image::Rgba(if head || stem || flag { [64, 110, 178, 255] } else { [0; 4] })
+                    })
+                }
+                _ => {
+                    let mut outfit = Outfit::default();
+                    let mut pose = None;
+                    let mut c = catalog.selected("marmalade");
+                    match item.kind.as_str() {
+                        "animal" => c = catalog.selected(&item.id),
+                        "move" => {
+                            let mv = catalog.moves.get(&item.id).unwrap();
+                            pose = Some(State::still_idle_move(mv.clone(), mv.preview_at(), -0.8));
+                        }
+                        "set" => outfit = catalog.sets.get(&item.id).unwrap().outfit.clone(),
+                        "outfit" => {
+                            let g = catalog.wardrobe.get(&item.id).unwrap();
+                            outfit.wear_slot(g.slot, Some(Worn::new(&g.id)), &catalog.wardrobe);
+                        }
+                        _ => continue,
+                    }
+                    gpu.dressed(c, &outfit, &catalog.wardrobe, pose.as_ref().unwrap_or(&state), 1.)?.0
+                }
             };
-            let img = gpu.dressed(c, &outfit, &catalog.wardrobe, pose.as_ref().unwrap_or(&state), 1.)?.0;
             let mut bounds = [img.width(), img.height(), 0, 0];
             for (x, y, p) in img.enumerate_pixels() {
                 if p[3] > 32 {

@@ -265,7 +265,7 @@ fn never_two_balls() {
     for toy in [Plaything::Yarn, Plaything::Any, Plaything::Mouse, Plaything::None] {
         for area in [Some(AREA), None] {
             let mut d = Desk::new(8);
-            d.f.toy = toy;
+            d.f.toy = toy.clone();
             // 正拿着玩具时扔出球
             if toy != Plaything::None {
                 d.until("拿出玩具", 20., |d| d.f.state.act == Act::Play);

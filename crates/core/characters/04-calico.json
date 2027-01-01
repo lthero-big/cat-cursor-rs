@@ -6,6 +6,8 @@
   "id": "calico",
   "name": "Calico",
   "word": "MEOW!",
+  "voice": "cat",
+  "purr": "purr",
   "accent": "E5B437",
   "anchor": { "reach": 33, "scale": 1 },
   "body": { "chub": 1, "head": 1 },

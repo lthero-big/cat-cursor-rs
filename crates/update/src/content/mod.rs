@@ -52,14 +52,31 @@ pub struct Offer {
     pub images: Vec<Vec<u8>>,
     pub first_kind: String,
 }
+impl Catalog {
+    // 打包和跨版本比较共用同一套标识。声音按组统计，脚印的两种资源各有自己的命名空间。
+    fn ids(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        self.characters.iter().map(|c| ("animal", c.id.clone()))
+            .chain(self.wardrobe.items().iter().map(|g| ("outfit", g.id.clone())))
+            .chain(self.moves.items().iter().map(|m| ("move", m.id().into())))
+            .chain(self.sets.items().iter().map(|s| ("set", s.id.clone())))
+            .chain(self.sounds.groups().iter().map(|s| ("sound", s.id.clone())))
+            .chain(self.toys.items().iter().map(|t| ("toy", t.id().into())))
+            .chain(self.footprints.shapes().iter().map(|s| ("track", format!("shape:{}", s.id))))
+            .chain(self.footprints.surfaces().iter().map(|s| ("track", format!("surface:{}", s.id))))
+    }
+
+    pub fn inventory(&self) -> Vec<Item> {
+        let base: std::collections::HashSet<_> = Self::builtin().ids().collect();
+        self.ids().filter(|key| !base.contains(key))
+            .map(|(kind, id)| Item { kind: kind.into(), id, icon: String::new() }).collect()
+    }
+}
+
 impl Offer {
     fn new(m: &Manifest, current: Option<&Catalog>) -> Result<Self> {
-        let builtin;
-        let (chars, wardrobe) = if let Some(c) = current {
-            (&c.characters, &c.wardrobe)
-        } else {
-            builtin = cat_core::builtins();
-            (&builtin, cat_core::Wardrobe::builtin())
+        let mut owned: std::collections::HashSet<_> = match current {
+            Some(c) => c.ids().collect(),
+            None => Catalog::builtin().ids().collect(),
         };
         let mut images = vec![];
         let mut parts = vec![];
@@ -76,12 +93,7 @@ impl Offer {
         ] {
             let mut n = 0;
             for item in m.inventory.iter().filter(|i| i.kind == kind) {
-                if match kind {
-                    "animal" => chars.iter().any(|c| c.id == item.id),
-                    "outfit" => wardrobe.get(&item.id).is_some(),
-                    "move" => current.map_or(cat_core::MoveLibrary::builtin(), |c| &c.moves).get(&item.id).is_some(),
-                    _ => false,
-                } {
+                if !owned.insert((kind, item.id.clone())) {
                     continue;
                 }
                 if first_kind.is_empty() {

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "dog-small",
+  "gap_ms": 4000,
+  "click": false,
+  "clips": ["dog-small-1.wav", "dog-small-2.wav", "dog-small-3.wav", "dog-small-4.wav", "dog-small-5.wav", "dog-small-6.wav"],
+  "sources": [
+    {
+      "clips": ["dog-small-1.wav", "dog-small-2.wav", "dog-small-3.wav", "dog-small-4.wav", "dog-small-5.wav", "dog-small-6.wav"],
+      "license": "cc0",
+      "author": "USC Cinema / Sunset Editorial",
+      "origin": "https://archive.org/details/GOLD_TAPE_12_Animals",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}
