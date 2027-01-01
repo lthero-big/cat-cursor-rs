@@ -1943,6 +1943,32 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     pump(Duration::from_millis(500));
     Shot::take(studio().unwrap(), "content-new-garment");
 
+    // 不重启，切到动作页（顶栏第 3 个标签中心 (592, 34)），验证新动作 `pack-look` 立刻出现并可开关与「试一下」
+    let before_actions = studio_page("content-new-garment");
+    click_studio(592, 34);
+    wait_for("切到动作页", 60, || differs(&studio_page("content-actions"), &before_actions) > 10);
+    pump(Duration::from_millis(400));
+    Shot::take(studio().unwrap(), "content-new-move");
+    // `pack-look` 归属安静分组第 4 张卡片（第 2 行第 1 列：x=344..532, y=416..586）
+    // 开关命中区中心 (501, 532)
+    click_studio(501, 532);
+    wait_for("不重启关闭新动作写入设置", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-look\""))
+    });
+    // 再次点击开关重新开启
+    click_studio(501, 532);
+    wait_for("不重启重新开启新动作", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| !s.contains("\"pack-look\""))
+    });
+    // 点击「试一下」按钮中心 (485, 564) 立即播放新动作
+    let before_try = studio_page("content-new-move-ready");
+    click_studio(485, 564);
+    wait_for("不重启点击新动作试一下播放", 15, || differs(&studio_page("content-new-move-playing"), &before_try) > 1);
+    pump(Duration::from_millis(350));
+    Shot::take(studio().unwrap(), "content-new-move-playing");
+
     assert_eq!(child.try_wait().unwrap(), None, "全流程中程序不应重启或退出");
     assert_follows(&mut child);
     click_studio(922, 34);

@@ -611,7 +611,7 @@ fn target(s: &State, extra_outline: f32) -> Pose {
         Act::Idle if s.ball.is_some() => p.head_pitch = -0.05,
         Act::Idle => {
             p.head_yaw = look.clamp(-0.25, 0.25);
-            if let Some(m) = s.idle_move {
+            if let Some(m) = &s.idle_move {
                 m.pose(t, view_side, &mut p);
             }
         }

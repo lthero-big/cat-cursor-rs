@@ -1,5 +1,5 @@
 //! 与 render/tests/culling.rs 使用相同的状态、骨头和面积上限，在 CPU 上检查。
-use cat_core::{Act, Drawing, IdleMove, Look, Outfit, Puppet, Slot, State, Worn};
+use cat_core::{Act, Drawing, Look, Outfit, Puppet, Slot, State, Worn};
 use cat_update::{
     content::{decode, pack, BUILTIN},
     Version,
@@ -28,12 +28,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if matches!(c.look, Look::Picture(_)) {
             continue;
         }
-        let states =
-            Act::ALL.into_iter().map(|a| State::still(a, 0.6, -0.8, 1.6)).chain(IdleMove::ALL.into_iter().map(|m| {
-                let mut s = State::still(Act::Idle, m.duration() * 0.55, -0.8, 1.6);
-                s.idle_move = Some(m);
-                s
-            }));
+        let states = Act::ALL.into_iter().map(|a| State::still(a, 0.6, -0.8, 1.6)).chain(
+            catalog.moves.items().iter().flat_map(|m| {
+                [0.25f32, 0.55, 0.8].into_iter().map(|u| State::still_idle_move(m.clone(), m.duration() * u, -0.8))
+            }),
+        );
         for state in states {
             for (outfit, limit) in [(&Outfit::default(), 44), (&heavy, 128)] {
                 let mut p = Puppet::new(c);

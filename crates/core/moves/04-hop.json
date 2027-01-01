@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "hop",
+  "name": "开心蹦跳",
+  "name_en": "Hop",
+  "group": "lively",
+  "duration": 1.8,
+  "weight": 1.0,
+  "after_fall": false,
+  "preview_at": 0.99,
+  "signals": {
+    "compress": {
+      "type": "arc",
+      "start": 0.0,
+      "length": 0.18,
+      "amp": 1.0,
+      "repeat": 0.6,
+      "fade_in": 0.06,
+      "fade_out": 0.06
+    },
+    "lift": {
+      "type": "arc",
+      "start": 0.18,
+      "length": 0.42,
+      "amp": 27.0,
+      "repeat": 0.6,
+      "fade_in": 0.06,
+      "fade_out": 0.06
+    }
+  },
+  "quadruped": [
+    { "target": "lift", "signal": "lift", "scale": 1.0 },
+    { "target": "squash", "signal": "compress", "scale": -0.14 },
+    { "target": "mouth", "signal": "lift", "scale": 0.014074074 },
+    { "target": "fl.z", "signal": "lift", "scale": 0.18 },
+    { "target": "fr.z", "signal": "lift", "scale": 0.18 },
+    { "target": "hl.x", "signal": "lift", "scale": -0.36 },
+    { "target": "hr.x", "signal": "lift", "scale": -0.36 }
+  ],
+  "biped": [
+    { "target": "lift", "signal": "lift", "scale": 0.9 },
+    { "target": "squash", "signal": "compress", "scale": -0.12 },
+    { "target": "mouth", "signal": "lift", "scale": 0.012962963 },
+    { "target": "wing_l_mid.y", "signal": "lift", "scale": 0.23333333 },
+    { "target": "wing_l_tip.y", "signal": "lift", "scale": 0.33333334 },
+    { "target": "wing_r_mid.y", "signal": "lift", "scale": -0.23333333 },
+    { "target": "wing_r_tip.y", "signal": "lift", "scale": -0.33333334 },
+    { "target": "wing_l_mid.z", "signal": "lift", "scale": 0.2962963 },
+    { "target": "wing_l_tip.z", "signal": "lift", "scale": 0.37037037 },
+    { "target": "wing_r_mid.z", "signal": "lift", "scale": 0.2962963 },
+    { "target": "wing_r_tip.z", "signal": "lift", "scale": 0.37037037 }
+  ],
+  "picture": [
+    { "target": "squash", "signal": "compress", "scale": 0.20 },
+    { "target": "squash", "signal": "lift", "scale": -0.004 },
+    { "target": "y", "signal": "lift", "scale": 1.0 }
+  ]
+}
