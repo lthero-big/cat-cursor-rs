@@ -315,6 +315,32 @@ fn base_and_extras_pipelines_match_pixel_for_pixel() {
     }
 }
 
+/// 与着色器 `cat_extras.wgsl` 中的 `cone()` 完全一致的精确圆台有向距离。
+fn prim_cone(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, ra: f32, rb: f32) -> f32 {
+    let bax = bx - ax;
+    let bay = by - ay;
+    let l2 = bax * bax + bay * bay;
+    let dr = ra - rb;
+    if l2 <= dr * dr + 1e-4 {
+        return ((px - ax).hypot(py - ay) - ra).min((px - bx).hypot(py - by) - rb);
+    }
+    let l = l2.sqrt();
+    let (dx, dy) = (bax / l, bay / l);
+    let (qx, qy) = (px - ax, py - ay);
+    let wx = (dx * qy - dy * qx).abs();
+    let wy = dx * qx + dy * qy;
+    let s = dr / l;
+    let c = (1.0 - s * s).sqrt();
+    let k = -s * wx + c * wy;
+    if k < 0.0 {
+        return wx.hypot(wy) - ra;
+    }
+    if k > c * l {
+        return wx.hypot(wy - l) - rb;
+    }
+    c * wx + s * wy - ra
+}
+
 /// 头套与头盔开口以外（背面贴近边缘、斜前、奔跑、打滚）直接计数毛色像素，不得漏毛；覆盖全部 7 件头套/头盔与猫、柯基、萨摩耶。
 #[test]
 fn hood_covers_head_without_fur_leak_outside_face() {
@@ -365,48 +391,52 @@ fn hood_covers_head_without_fur_leak_outside_face() {
                 let hr = rig.uniforms.head_c[3];
                 let head_cy = ((220.0 - hcy) * 2.0) as u32;
                 let head_cx = (hcx * 2.0) as u32;
-                let hr_px = (hr * 2.0) as u32;
-                let r2 = (hr * 0.96).powi(2);
+                let hr_px = (hr * 2.0) as u32 + 8;
                 let mut checked = 0usize;
                 let mut leaks = 0usize;
                 for y in head_cy.saturating_sub(hr_px)..(head_cy + hr_px).min(img.height()) {
                     for x in head_cx.saturating_sub(hr_px)..(head_cx + hr_px).min(img.width()) {
                         let px = (x as f32 + 0.5) * 0.5;
                         let py = 220.0 - (y as f32 + 0.5) * 0.5;
-                        let dx = px - hcx;
-                        let dy = py - hcy;
-                        if dx * dx + dy * dy > r2 {
-                            continue;
-                        }
                         let mut best_z = -1e4f32;
                         let mut win_part = -1i32;
+                        let mut min_head_d = 1e3f32;
                         for pr in &rig.prims {
-                            let bax = pr.b[0] - pr.a[0];
-                            let bay = pr.b[1] - pr.a[1];
-                            let l2 = bax * bax + bay * bay;
-                            let t = if l2 > 1e-3 {
-                                (((px - pr.a[0]) * bax + (py - pr.a[1]) * bay) / l2).clamp(0.0, 1.0)
-                            } else {
-                                0.0
-                            };
-                            let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
-                            let ox = px - (pr.a[0] + bax * t);
-                            let oy = py - (pr.a[1] + bay * t);
-                            let d2 = ox * ox + oy * oy;
-                            if d2 < r * r {
-                                let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + (r * r - d2).sqrt();
+                            let d = prim_cone(px, py, pr.a[0], pr.a[1], pr.b[0], pr.b[1], pr.a[3], pr.b[3]);
+                            let part = pr.info[0] as i32;
+                            if part == 2 {
+                                min_head_d = min_head_d.min(d);
+                            }
+                            if d < 0.0 {
+                                let bax = pr.b[0] - pr.a[0];
+                                let bay = pr.b[1] - pr.a[1];
+                                let l2 = bax * bax + bay * bay;
+                                let t = if l2 > 1e-3 {
+                                    (((px - pr.a[0]) * bax + (py - pr.a[1]) * bay) / l2).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
+                                let ox = px - (pr.a[0] + bax * t);
+                                let oy = py - (pr.a[1] + bay * t);
+                                let h = (r * r - (ox * ox + oy * oy)).max(0.0).sqrt();
+                                let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + h;
                                 if z > best_z {
                                     best_z = z;
-                                    win_part = pr.info[0] as i32;
+                                    win_part = part;
                                 }
                             }
                         }
-                        if win_part != 2 {
+                        if win_part != 2 || min_head_d > -0.8 {
                             continue;
                         }
                         // 仅避开前景其他图元（尾巴、颈背以及头套自身黄色棘刺/头巾等配件）的 1.2 单位抗锯齿边界，不缩小头球外缘检查范围
                         let near_occluder = rig.prims.iter().any(|pr| {
                             if pr.info[0] as i32 == 2 {
+                                return false;
+                            }
+                            let d = prim_cone(px, py, pr.a[0], pr.a[1], pr.b[0], pr.b[1], pr.a[3], pr.b[3]);
+                            if d > 1.2 {
                                 return false;
                             }
                             let bax = pr.b[0] - pr.a[0];
@@ -418,11 +448,8 @@ fn hood_covers_head_without_fur_leak_outside_face() {
                                 0.0
                             };
                             let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
-                            let ox = px - (pr.a[0] + bax * t);
-                            let oy = py - (pr.a[1] + bay * t);
-                            let d = ox.hypot(oy) - r;
                             let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + r;
-                            d <= 1.2 && z >= best_z - 2.0
+                            z >= best_z - 2.0
                         });
                         if near_occluder {
                             continue;
@@ -455,41 +482,46 @@ fn hood_covers_head_without_fur_leak_outside_face() {
                     for x in head_cx.saturating_sub(hr_px)..(head_cx + hr_px).min(img.width()) {
                         let px = (x as f32 + 0.5) * 0.5;
                         let py = 220.0 - (y as f32 + 0.5) * 0.5;
-                        // 按与着色器一致的深度求最前景图元：只统计真正落在 HEAD（part == 2）表面且避开最外 1px 轮廓白边抗锯齿的像素
+                        // 按与着色器一致的 cone() 和前景深度求最前景图元：只统计落在 HEAD 且避开最外 0.8u 白边抗锯齿的像素
                         let mut best_z = -1e4f32;
                         let mut win_part = -1i32;
-                        let mut head_margin = 0.0f32;
+                        let mut min_head_d = 1e3f32;
                         for pr in &rig.prims {
-                            let bax = pr.b[0] - pr.a[0];
-                            let bay = pr.b[1] - pr.a[1];
-                            let l2 = bax * bax + bay * bay;
-                            let t = if l2 > 1e-3 {
-                                (((px - pr.a[0]) * bax + (py - pr.a[1]) * bay) / l2).clamp(0.0, 1.0)
-                            } else {
-                                0.0
-                            };
-                            let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
-                            let ox = px - (pr.a[0] + bax * t);
-                            let oy = py - (pr.a[1] + bay * t);
-                            let d2 = ox * ox + oy * oy;
-                            if d2 < r * r {
-                                let part = pr.info[0] as i32;
-                                if part == 2 {
-                                    head_margin = head_margin.max(r - d2.sqrt());
-                                }
-                                let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + (r * r - d2).sqrt();
+                            let d = prim_cone(px, py, pr.a[0], pr.a[1], pr.b[0], pr.b[1], pr.a[3], pr.b[3]);
+                            let part = pr.info[0] as i32;
+                            if part == 2 {
+                                min_head_d = min_head_d.min(d);
+                            }
+                            if d < 0.0 {
+                                let bax = pr.b[0] - pr.a[0];
+                                let bay = pr.b[1] - pr.a[1];
+                                let l2 = bax * bax + bay * bay;
+                                let t = if l2 > 1e-3 {
+                                    (((px - pr.a[0]) * bax + (py - pr.a[1]) * bay) / l2).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
+                                let ox = px - (pr.a[0] + bax * t);
+                                let oy = py - (pr.a[1] + bay * t);
+                                let h = (r * r - (ox * ox + oy * oy)).max(0.0).sqrt();
+                                let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + h;
                                 if z > best_z {
                                     best_z = z;
                                     win_part = part;
                                 }
                             }
                         }
-                        if win_part != 2 || head_margin < 0.8 {
+                        if win_part != 2 || min_head_d > -0.8 {
                             continue;
                         }
                         // 避开前景其他图元（含尾巴、颈背及头套自身的白色牙齿/眼白等配件）的 1.2 单位抗锯齿边界
                         let near_other = rig.prims.iter().any(|pr| {
                             if pr.info[0] as i32 == 2 {
+                                return false;
+                            }
+                            let d = prim_cone(px, py, pr.a[0], pr.a[1], pr.b[0], pr.b[1], pr.a[3], pr.b[3]);
+                            if d > 1.2 {
                                 return false;
                             }
                             let bax = pr.b[0] - pr.a[0];
@@ -501,20 +533,18 @@ fn hood_covers_head_without_fur_leak_outside_face() {
                                 0.0
                             };
                             let r = pr.a[3] * (1.0 - t) + pr.b[3] * t;
-                            let ox = px - (pr.a[0] + bax * t);
-                            let oy = py - (pr.a[1] + bay * t);
-                            let d = ox.hypot(oy) - r;
                             let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + r;
-                            d <= 1.2 && z >= best_z - 2.0
+                            z >= best_z - 2.0
                         });
                         if near_other {
                             continue;
                         }
-                        let rx = px - hcx;
-                        let ry = py - hcy;
-                        let rz = best_z - u.head_c[2];
-                        let rlen = (rx * rx + ry * ry + rz * rz).sqrt().max(1e-3);
-                        let (dx, dy, dz) = (rx / rlen, ry / rlen, rz / rlen);
+                        let hqx = (px - hcx) / hr;
+                        let hqy = (py - hcy) / hr;
+                        let hh = 1.0 - (hqx * hqx + hqy * hqy);
+                        let hqz = hh.max(0.0).sqrt();
+                        let hlen = (hqx * hqx + hqy * hqy + hqz * hqz).sqrt().max(1e-3);
+                        let (dx, dy, dz) = (hqx / hlen, hqy / hlen, hqz / hlen);
                         let hl = dx * u.head_l[0] + dy * u.head_l[1] + dz * u.head_l[2];
                         let hu = dx * u.head_u[0] + dy * u.head_u[1] + dz * u.head_u[2];
                         let hf = dx * u.head_f[0] + dy * u.head_f[1] + dz * u.head_f[2];

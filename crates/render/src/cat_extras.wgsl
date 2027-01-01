@@ -221,19 +221,15 @@ fn wear(cloth: Paint, base: vec3f, along: f32, len: f32, light: f32, aa: f32) ->
     return mix(base, col, cover(d, aa));
 }
 
-fn apply_hood(base: vec3f, p: vec2f, surf_z: f32, nrm: vec3f, aa: f32) -> vec3f {
-    let radius = u.head_c.w;
-    let raw = vec3f(p, surf_z) - u.head_c.xyz;
-    let dir = raw / max(length(raw), 1e-3);
+fn apply_hood(base: vec3f, hv: vec3f, nrm: vec3f, aa: f32) -> vec3f {
+    // 使用与画脸一致的头部球面方向（hh < 0 时在赤道归一化），避免短胶囊远端 h=0 时 best 骤降误判为脸前方。
+    let dir = hv / max(length(hv), 1e-3);
     let hl = dot(dir, u.head_l.xyz);
     let hu = dot(dir, u.head_u.xyz);
     let hf = dot(dir, u.head_f.xyz);
     let fe = (vec2f(hl, hu) - u.hood.open.xy) / u.hood.open.zw;
-    let raw_hood_d = max((length(fe) - 1.0) * min(u.hood.open.z, u.hood.open.w), u.hood.extra.x - hf);
-    // 脸转向背面（head_f.z < -0.15）时平滑收掉脸部开口，避免背面边缘残留毛色或暗边；正面/斜前/侧面完全不变。
-    let back_seal = ramp(-0.15, -0.45, u.head_f.z);
-    let hood_d = mix(raw_hood_d, 1.0, back_seal);
-    let ha = aa / radius;
+    let hood_d = max((length(fe) - 1.0) * min(u.hood.open.z, u.hood.open.w), u.hood.extra.x - hf);
+    let ha = aa / u.head_c.w;
     var hcol = u.hood.color.rgb;
     if u.hood.trim.w > 0.0 {
         hcol = mix(hcol, u.hood.trim.rgb, cover(hood_d - u.hood.trim.w, ha));
@@ -321,7 +317,7 @@ fn apply_coats(base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Prim, aa: f32) 
     return out;
 }
 
-struct DrapeHit { dist: f32, z: f32, col: vec3f, sh: f32 }
+struct DrapeHit { dist: f32, rim_d: f32, z: f32, col: vec3f, sh: f32 }
 
 fn drape_bounds(v: f32, ang: f32, rh: f32, open: f32, collar_close: f32, pleats: f32, scallop: f32, apron_span: f32) -> vec2f {
     let abs_a = abs(ang);
@@ -349,13 +345,13 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
     let g = vec2f(1.0, 2.1);
     let ds = cone(p * g, d.sh.xy * g, d.sh.zw * g, r_top * 0.85, r_bot * 0.85);
     if cone(p, d.top.xy, d.bot.xy, r_top * sh_a, r_bot * sh_a) > 16.0 {
-        return DrapeHit(1e3, -1e4, vec3f(0.0), ds);
+        return DrapeHit(1e3, 1e3, -1e4, vec3f(0.0), ds);
     }
     let top = d.top.xyz; let bot = d.bot.xyz;
     let F = normalize(d.fwd.xyz); let L = normalize(d.left.xyz);
     let N = normalize(cross(F, L));
     let axis = bot - top; let H = dot(axis, N);
-    if abs(H) < 0.5 { return DrapeHit(1e3, -1e4, vec3f(0.0), ds); }
+    if abs(H) < 0.5 { return DrapeHit(1e3, 1e3, -1e4, vec3f(0.0), ds); }
     let scale_v = abs(H);
     let invH = 1.0 / H;
     let v0 = dot(vec3f(p, 0.0) - top, N) * invH;
@@ -468,7 +464,7 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
     }
 
     if !has_solid && best_d > aa * 2.0 {
-        return DrapeHit(out_d, -1e4, vec3f(0.0), ds);
+        return DrapeHit(best_d, out_d, -1e4, vec3f(0.0), ds);
     }
 
     var col = d.color.rgb;
@@ -525,18 +521,19 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
         col *= light * select(1.0, select(0.72, 0.88, is_light), win_inner);
     }
     col *= mix(1.0, select(0.82, 0.84, is_light), cover(-best_d - 1.1, aa));
-    return DrapeHit(out_d, win_z, col, ds);
+    return DrapeHit(best_d, out_d, win_z, col, ds);
 }
 
 // 垂坠面自带解析抗锯齿，每像素只求值一次，避免在 4x 超采样中重复展开 eval_drape 拖慢编译与绘制。
 fn eval_drapes(pos: vec2f) -> DrapeHit {
     let s = u.view.x; let aa = 1.3 / s;
     let p = vec2f(pos.x, u.view.y - pos.y) / s;
-    var out = DrapeHit(1e3, -1e4, vec3f(0.0), 1e3);
+    var out = DrapeHit(1e3, 1e3, -1e4, vec3f(0.0), 1e3);
     for (var di = 0; di < i32(u.hood.extra.y); di++) {
         let hit = eval_drape(u.drapes[di], p, aa);
         out.sh = smin(out.sh, hit.sh, 6.0);
         out.dist = min(out.dist, hit.dist);
+        out.rim_d = min(out.rim_d, hit.rim_d);
         if hit.dist < aa * 2.0 && hit.z > out.z {
             let dk = cover(hit.dist, aa);
             if out.z < -9e3 {
@@ -622,8 +619,7 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
             col = mix(col, mark, cover(dx, 0.8 * inv) * ramp(0.45, 0.65, dot(bv, u.butt.xyz)) * select(0.0, 1.0, bh > 0.0));
         }
         if part == HEAD && u.hood.color.w > 0.0 {
-            let surf_z = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3);
-            col = apply_hood(col, p, surf_z, nrm, aa);
+            col = apply_hood(col, hv, nrm, aa);
         }
         if part < PAW && part != HEAD {
             let bone = w.b.xyz - w.a.xyz; let len = max(length(bone), 1e-3);
@@ -656,9 +652,11 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
         col = mix(col, u.nose.rgb, cover((length((p - c) / radius / size) - 1) * size.y, aa / radius));
     }
 
+    var D_rim = D;
     if u.hood.extra.y > 0.0 {
         S = smin(S, drape.sh, 6.0);
         D = min(D, drape.dist);
+        D_rim = min(D_rim, drape.rim_d);
         if drape.z > best {
             let dk = cover(drape.dist, aa);
             if best < -9e3 {
@@ -672,9 +670,9 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
     }
 
     let edge = u.p1.y;
-    let inside = cover(D, aa); let rim = select(0.0, cover(D - edge, aa), edge > 0.0);
+    let inside = cover(D, aa); let rim = select(0.0, cover(D_rim - edge, aa), edge > 0.0);
     let shadow = u.p3.x * (0.85 * ramp(9.0, -12.0, S) + 0.75 * ramp(8.0, -5.0, contact));
-    let halo = 0.10 * ramp(edge + 3.5, edge, D);
+    let halo = 0.10 * ramp(edge + 3.5, edge, D_rim);
     var c = vec4f(0, 0, 0, max(shadow, halo));
     c = c * (1 - rim) + vec4f(u.outline.rgb, 1) * rim;
     return c * (1 - inside) + vec4f(col, 1) * inside;
