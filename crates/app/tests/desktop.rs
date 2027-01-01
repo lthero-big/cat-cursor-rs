@@ -2094,7 +2094,7 @@ fn footprint_cost(own: &[[u8; 4]]) {
             .update(|s| {
                 s.auto_update = false;
                 s.open_settings_on_start = false;
-                s.track = style;
+                s.track = style.clone();
                 if seconds == 30 {
                     s.set_track_seconds(30);
                 }
