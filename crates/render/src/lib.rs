@@ -117,6 +117,26 @@ fn create_rig_pipeline_layout(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+fn web_rig_wgsl(extras: bool) -> String {
+    let raw = if extras { include_str!("cat_extras.wgsl") } else { include_str!("cat.wgsl") };
+    // 网页端用单次解析抗锯齿着色（去掉 4x fwidth 超采样循环），避免 ANGLE/D3D11 (FXC)
+    // 内联两份完整 shade() 并做跨循环导数分析，大幅降低编译耗时与片元开销。
+    let marker = "@fragment fn fs(";
+    if let Some(pos) = raw.rfind(marker) {
+        let mut out = String::with_capacity(pos + 128);
+        out.push_str(&raw[..pos]);
+        if extras {
+            out.push_str("@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n    return shade(pos.xy, eval_drapes(pos.xy));\n}\n");
+        } else {
+            out.push_str("@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n    return shade(pos.xy);\n}\n");
+        }
+        out
+    } else {
+        raw.to_owned()
+    }
+}
+
 fn create_rig_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -125,14 +145,16 @@ fn create_rig_pipeline(
     cull: bool,
     extras: bool,
 ) -> wgpu::RenderPipeline {
-    let (label, source) = if extras {
-        ("cat extras", include_str!("cat_extras.wgsl"))
-    } else {
-        ("cat", include_str!("cat.wgsl"))
-    };
+    let label = if extras { "cat extras" } else { "cat" };
+    #[cfg(target_arch = "wasm32")]
+    let source = wgpu::ShaderSource::Wgsl(web_rig_wgsl(extras).into());
+    #[cfg(not(target_arch = "wasm32"))]
+    let source = wgpu::ShaderSource::Wgsl(
+        (if extras { include_str!("cat_extras.wgsl") } else { include_str!("cat.wgsl") }).into(),
+    );
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source,
     });
     let constants = [("CULL", f64::from(u8::from(cull)))];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
