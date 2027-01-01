@@ -359,6 +359,10 @@ fn follow_mouse(
     let mut catalog: Option<Arc<cat_update::content::Catalog>> = None;
     // 启动首帧只读内置角色，不阻塞于内容包磁盘校验；找不到存档角色时暂用首个内置角色，保留原存档。
     let selected = builtins.iter().find(|c| c.id == store.settings().selected).unwrap_or(&builtins[0]);
+    // 只有存档引用了扩展角色或扩展服装时，才在首帧显示前短暂等待后台内容包加载（最多 0.5 秒）。
+    let wait_content =
+        !measuring && store.settings().enabled && crate::scene::needs_content_pack(store.settings(), &builtins);
+    let mut early_updates = wait_content.then(|| update::watch(store.settings().auto_update));
     // 播放内置操作时每次的眨眼等随机动作也相同。
     let seed = if origin.is_some() { 1 } else { std::process::id().into() };
     let mut scene = Scene::new(selected, seed, store.settings());
@@ -368,7 +372,7 @@ fn follow_mouse(
     let mut popup: Option<ActiveMenu> = None;
     let mut from_pet = false;
     let mut suppress = false;
-    let scale = scene.scale();
+    let mut scale = scene.scale();
     let mut keyboard = window::Keyboard::default();
     keyboard.sync(overlay.hwnd, origin.is_none() && store.settings().enabled && store.settings().keyboard_interact)?;
     let mut tracks: Option<trail::Trail> = None;
@@ -385,6 +389,34 @@ fn follow_mouse(
         startup.tick();
     }
     let mut first = Presenter::new(options.display, &overlay, Frame::new(largest.max(scale)), preparation)?;
+    let mut early_notices = Vec::new();
+    if let Some(updates) = &mut early_updates {
+        let deadline = Instant::now() + crate::update::CONTENT_STARTUP_WAIT;
+        loop {
+            while let Some(text) = updates.poll() {
+                early_notices.push(text);
+            }
+            if updates.initial_load_done() || Instant::now() >= deadline {
+                break;
+            }
+            if pump(quit, &overlay, 10).is_none() {
+                return Ok(Exit::Quit);
+            }
+            startup.tick();
+        }
+        if let Some(next_catalog) = updates.take_catalog() {
+            log(&format!(
+                "已加载内容包 {}（{} 个角色，{} 件服装）",
+                next_catalog.version,
+                next_catalog.characters.len(),
+                next_catalog.wardrobe.items().len()
+            ));
+            scene.apply_initial_catalog(next_catalog.clone(), store.settings());
+            desktop::restore(&mut scene, &mut store, at)?;
+            scale = scene.scale();
+            catalog = Some(next_catalog);
+        }
+    }
     first.show(&overlay, desktop::point(scene.feet()), Frame::new(largest.max(scale)), &scene, scale)?;
     let gpu_name = first.gpu_name().to_owned();
     // 显卡出错后、重建之前为空。
@@ -395,9 +427,15 @@ fn follow_mouse(
     let tray = tray::Tray::new(&overlay)?;
     window::RESTART.set(tray.restart);
     overlay.show(store.settings().enabled);
+    for text in early_notices {
+        tray.notify(&text);
+    }
     log(&format!("已启动：{:?}，{}，跟随 {}/{}", options.display, gpu_name, options.follow, options.follow_dragging));
 
     let mut studio = studio::Host::default();
+    if let Some(loaded) = &catalog {
+        studio.catalog(loaded.clone());
+    }
     // 小猫的第一帧已经显示，这时再打开设置窗口。它在自己的线程里运行，打不开也不影响小猫。
     if *entry == update::Entry::Manual && store.settings().open_settings_on_start {
         studio.open(store.settings(), at, tray.icon());
@@ -414,7 +452,13 @@ fn follow_mouse(
     let mut raised = Instant::now();
     let mut before = Instant::now();
     let mut last_alpha = 255;
-    let mut updates = if measuring { Updates::off() } else { update::watch(store.settings().auto_update) };
+    let mut updates = early_updates.unwrap_or_else(|| {
+        if measuring {
+            Updates::off()
+        } else {
+            update::watch(store.settings().auto_update)
+        }
+    });
     if let update::Entry::RolledBack(version) = entry {
         tray.notify(&format!("新版本 {version} 启动失败，已换回 {}", crate::update::VERSION));
     }
@@ -583,13 +627,7 @@ fn follow_mouse(
         }
         if edited {
             let s = store.settings();
-            if scene.character.id != s.selected {
-                let c = chars.iter().find(|c| c.id == s.selected).unwrap_or(&chars[0]);
-                scene = Scene::with_catalog(c, catalog.clone(), seed, s);
-                jump = true;
-            } else {
-                scene.apply(s, dress);
-            }
+            jump = scene.sync_settings(chars, catalog.clone(), seed, s, dress);
             if s.follow_cursor != was_follow {
                 scene.cat.set_home((!s.follow_cursor).then_some(scene.cat.pos));
             }

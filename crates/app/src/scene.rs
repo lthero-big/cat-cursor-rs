@@ -36,6 +36,19 @@ enum FadePhase {
     In,
 }
 
+/// 用户的当前存档是否引用了内置列表里没有的角色或正在穿戴的服装。
+/// 只用内置内容时返回 `false`，启动首帧不等待后台内容包加载。
+pub fn needs_content_pack(settings: &cat_settings::Settings, builtins: &[Character]) -> bool {
+    let Some(ch) = builtins.iter().find(|c| c.id == settings.selected) else {
+        return true;
+    };
+    let outfit = crate::studio::outfit(settings, ch);
+    let wardrobe = Wardrobe::builtin();
+    cat_core::Slot::ALL.into_iter().any(|slot| {
+        outfit.get(slot).is_some_and(|worn| wardrobe.get(&worn.item).is_none_or(|g| g.slot != slot))
+    })
+}
+
 /// 静止的小鱼干只提交一次。进食、出现和消失期间逐帧画。
 #[derive(Default)]
 pub struct FoodCache {
@@ -108,6 +121,56 @@ impl Scene {
             dpi,
             skin_id: next_skin_id(),
             transition: None,
+        }
+    }
+
+    /// 在窗口首次显示之前直接应用后台加载好的内容包，避免先闪出内置黑猫再淡入。
+    pub fn apply_initial_catalog(
+        &mut self,
+        catalog: Arc<cat_update::content::Catalog>,
+        settings: &cat_settings::Settings,
+    ) {
+        let next = catalog.selected(&settings.selected).clone();
+        let outfit = crate::studio::outfit(settings, &next);
+        self.character = next;
+        self.catalog = Some(catalog);
+        self.cat.anchor = self.character.anchor;
+        self.skin_id = next_skin_id();
+        self.transition = None;
+        let wardrobe = match &self.catalog {
+            Some(c) => &c.wardrobe,
+            None => Wardrobe::builtin(),
+        };
+        let mut body = Puppet::with_wardrobe(&self.character, wardrobe);
+        if settings.outfits.contains_key(&self.character.id) {
+            body.wear(&outfit, wardrobe);
+        }
+        body.set_coat(settings.coat_colors(&self.character.id));
+        body.set_outline(settings.outline_width as f32, settings.outline_rgb());
+        body.snap(&self.cat.state);
+        self.body = body;
+        self.base_alpha = (settings.opacity * 255.).round() as u8;
+        self.sync_alpha();
+    }
+
+    /// 按当前目录解析出实际应显示的角色（找不到时回退到第一个内置角色）。
+    /// 若与当前正在显示的角色相同，仅原地 `apply` 而不重建场景，防止扩展角色缺失时每次改设置都跳位或重置动作。
+    /// 返回 `true` 表示确实切换到了另一个角色。
+    pub fn sync_settings(
+        &mut self,
+        chars: &[Character],
+        catalog: Option<Arc<cat_update::content::Catalog>>,
+        seed: u64,
+        settings: &cat_settings::Settings,
+        clothes: bool,
+    ) -> bool {
+        let resolved = chars.iter().find(|c| c.id == settings.selected).unwrap_or(&chars[0]);
+        if self.character.id != resolved.id {
+            *self = Scene::with_catalog(resolved, catalog, seed, settings);
+            true
+        } else {
+            self.apply(settings, clothes);
+            false
         }
     }
 
@@ -638,6 +701,98 @@ mod tests {
         let Drawing::Rig(fallback_rig) = scene.draw() else { panic!() };
         assert!((fallback_rig.uniforms.fur[0] - 0x44 as f32 / 255.0).abs() < 1e-3);
         assert_eq!(settings.coats, coats_with_pack, "移除或回退角色后原毛色存档应保留");
+    }
+
+    #[test]
+    fn sync_settings_keeps_pose_position_and_skin_when_saved_character_missing() {
+        use cat_core::{Slot, Worn};
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let builtins = cat_core::builtins();
+        let mut settings = cat_settings::Settings::default();
+        // 存档里仍是已移除（或尚未加载）的扩展角色，当前实际显示第一个内置角色。
+        settings.selected = "missing-pack-cat".into();
+        let mut scene = Scene::new(&builtins[0], 1, &settings);
+        scene.cat.jump(p2(120., -80.));
+        let moving = MouseSample { p: p2(500., -80.), ..Default::default() };
+        for _ in 0..8 {
+            scene.step(1. / 60., &moving, options);
+        }
+        let pose_before = match &scene.body {
+            Puppet::Quadruped(q) => q.pose,
+            _ => panic!(),
+        };
+        let pos_before = scene.cat.pos;
+        let skin_before = scene.skin_id;
+
+        // 连续修改大小、透明度、衣服时，解析结果仍是 builtins[0]，不能重建场景或跳位。
+        settings.size = 112.;
+        assert!(!scene.sync_settings(&builtins, None, 1, &settings, false));
+        settings.opacity = 0.72;
+        assert!(!scene.sync_settings(&builtins, None, 1, &settings, false));
+        let mut outfit = Outfit::default();
+        outfit.set(Slot::Head, Some(Worn::new("beanie")));
+        settings.outfits.insert(builtins[0].id.clone(), outfit.to_json());
+        assert!(!scene.sync_settings(&builtins, None, 1, &settings, true));
+
+        let pose_after = match &scene.body {
+            Puppet::Quadruped(q) => q.pose,
+            _ => panic!(),
+        };
+        assert_eq!(pose_after, pose_before, "连续改设置不应重置角色姿势");
+        assert_eq!(scene.cat.pos, pos_before, "连续改设置不应跳动位置");
+        assert_eq!(scene.skin_id, skin_before, "连续改设置不应重建皮肤标识");
+        assert!((scene.cat.size - 1.12).abs() < 1e-6);
+        assert_eq!(scene.alpha, (0.72 * 255.0f64).round() as u8);
+        assert_eq!(settings.selected, "missing-pack-cat", "原存档选择应继续保留");
+
+        // 真正切换到另一个存在的角色时才重建。
+        settings.selected = builtins[1].id.clone();
+        assert!(scene.sync_settings(&builtins, None, 1, &settings, false));
+        assert_eq!(scene.character.id, builtins[1].id);
+        assert_ne!(scene.skin_id, skin_before);
+    }
+
+    #[test]
+    fn needs_content_pack_and_initial_catalog_cover_extension_characters_and_garments() {
+        use cat_core::{Slot, Worn};
+        use cat_update::content::Catalog;
+        let builtins = cat_core::builtins();
+        let mut settings = cat_settings::Settings::default();
+        assert!(!needs_content_pack(&settings, &builtins), "纯内置角色和服装不需要等待内容包");
+
+        // 穿内置服装仍不需要等待
+        let mut builtin_outfit = Outfit::default();
+        builtin_outfit.set(Slot::Head, Some(Worn::new("beanie")));
+        settings.outfits.insert(builtins[0].id.clone(), builtin_outfit.to_json());
+        assert!(!needs_content_pack(&settings, &builtins));
+
+        // 内置角色穿着扩展服装：需要等待首帧前内容包加载
+        let mut ext_outfit = Outfit::default();
+        ext_outfit.set(Slot::Head, Some(Worn::new("pack-hat")));
+        settings.outfits.insert(builtins[0].id.clone(), ext_outfit.to_json());
+        assert!(needs_content_pack(&settings, &builtins));
+
+        // 选中扩展角色：需要等待首帧前内容包加载
+        settings.outfits.clear();
+        settings.selected = "pack-cat".into();
+        assert!(needs_content_pack(&settings, &builtins));
+
+        // 构造内容包，验证首帧前 apply_initial_catalog 直接以满透明度切到扩展角色与服装（无淡入淡出）
+        let mut pack_cat = builtins[0].clone();
+        pack_cat.id = "pack-cat".into();
+        let mut pack_hat = Wardrobe::builtin().in_slot(Slot::Head).next().unwrap().clone();
+        pack_hat.id = "pack-hat".into();
+        let mut chars = builtins.clone();
+        chars.push(pack_cat);
+        let mut wardrobe = Wardrobe::builtin().clone();
+        wardrobe.overlay(pack_hat, true);
+        let catalog = Arc::new(Catalog { version: cat_update::Version(1, 0, 0), characters: chars, wardrobe });
+        settings.outfits.insert("pack-cat".into(), ext_outfit.to_json());
+        let mut scene = Scene::new(&builtins[0], 1, &settings);
+        scene.apply_initial_catalog(catalog, &settings);
+        assert_eq!(scene.character.id, "pack-cat");
+        assert_eq!(scene.alpha, 255, "首帧直接显示正确外观，不经淡出淡入");
+        assert!(scene.wear(&ext_outfit).is_empty());
     }
 
     #[test]

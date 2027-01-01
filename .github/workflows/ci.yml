@@ -141,7 +141,7 @@ jobs:
           # 用同一临时测试密钥打包一个含新角色与新服装的内容包，供 Windows 桌面端到端测试
           pack_in=$RUNNER_TEMP/content-in
           mkdir -p "$pack_in/characters" "$pack_in/outfits"
-          sed -e 's/"midnight"/"pack-cat"/g' -e 's/"Midnight"/"\\u4e91\\u6735\\u732b"/g' -e 's/"23222A"/"4FA3A5"/g' \
+          sed -e 's/"midnight"/"pack-cat"/g' -e 's/"Midnight"/"\\u4e91\\u6735\\u732b"/g' -e 's/"fur": "050505"/"fur": "4FA3A5"/' \
             crates/core/characters/01-midnight.json > "$pack_in/characters/pack-cat.json"
           sed -e 's/"santa-hat"/"pack-hat"/g' -e 's/"name": "[^"]*"/"name": "\\u661f\\u5149\\u5e3d"/' -e 's/"D8392F"/"3E8EDE"/g' \
             crates/core/outfits/11-santa-hat.json > "$pack_in/outfits/pack-hat.json"

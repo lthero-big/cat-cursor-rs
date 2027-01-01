@@ -1328,11 +1328,14 @@ fn working_set_kib(pid: u32) -> Option<u64> {
 }
 
 /// 测量真实 Windows 桌面上从启动到首帧可见的耗时与常驻内存（取 3 次中位数）。
+/// `expect_teal` 为真时断言首帧已直接显示青色扩展角色 `pack-cat`，未先闪出内置黑猫。
 fn measure_windows_startup(
     exe_path: &Path,
     root: &Path,
     label: &str,
+    selected: &str,
     expect_content: bool,
+    expect_teal: bool,
     own: &[[u8; 4]],
 ) -> (Duration, u64) {
     let mut store = cat_settings::Store::open(root.join("DeskPaw")).unwrap();
@@ -1340,7 +1343,7 @@ fn measure_windows_startup(
         .update(|s| {
             s.auto_update = false;
             s.open_settings_on_start = false;
-            s.selected = "midnight".into();
+            s.selected = selected.into();
         })
         .unwrap();
     store.flush().unwrap();
@@ -1350,11 +1353,24 @@ fn measure_windows_startup(
     for round in 0..3 {
         let launched = Instant::now();
         let mut child = run_file(exe_path, root, &["--display", "layered"]);
+        let mut first_shot = None;
         wait_for("首帧可见", 30, || {
             assert_eq!(child.try_wait().unwrap(), None, "启动退出：{}", log_of(&child));
-            overlay().is_some_and(|cat| Shot::take(cat, &format!("startup-{label}-{round}")).dark() > 0)
+            let Some(cat) = overlay() else { return false };
+            let shot = Shot::take(cat, &format!("startup-{label}-{round}"));
+            let visible = shot.count(|p| p[0] < 240 || p[1] < 240 || p[2] < 240) > 500;
+            if visible {
+                first_shot = Some(shot);
+            }
+            visible
         });
         let first_frame = launched.elapsed();
+        if expect_teal {
+            // BGRA：青色 #4FA3A5 => B≈165, G≈163, R≈79；首帧即应可见，绝不先闪出黑猫。
+            let shot = first_shot.as_ref().unwrap();
+            let teal = shot.count(|p| p[0] > 120 && p[1] > 120 && p[2] < 120);
+            assert!(teal > 300, "{label} 首帧未直接显示扩展角色（青色像素 {teal}）");
+        }
         if expect_content {
             wait_log(&mut child, "已加载内容包 1.0.0", 1);
         } else {
@@ -1376,11 +1392,11 @@ fn measure_windows_startup(
     (times[1], mems[1])
 }
 
-/// Windows 完整内容包流程：手动点击检查更新安装新角色与新衣服，不重启直接选用并截屏，并对比有无包的启动表现。
+/// Windows 完整内容包流程：手动点击检查更新安装新角色与新衣服，不重启直接选用并截屏，并对比有无包及选中扩展角色的启动表现。
 fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 4]]) {
     let run = Upgrade::new(trial, site, "content");
     clear_site(site);
-    let (base_ms, base_kib) = measure_windows_startup(&run.exe(), &run.root, "no-content", false, own);
+    let (base_ms, base_kib) = measure_windows_startup(&run.exe(), &run.root, "no-content", "midnight", false, false, own);
 
     // 仅发布内容包，不发布软件 update.manifest，同时验证软件 404 不算失败、内容包直接生效。
     run.publish("content");
@@ -1460,11 +1476,14 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     assert!(child.wait().unwrap().success());
     assert_all_gone(own, "内容包流程后退出");
 
-    // 已安装内容包状态下复测启动首帧耗时和工作集内存
-    let (pack_ms, pack_kib) = measure_windows_startup(&run.exe(), &run.root, "with-content", true, own);
+    // 已安装内容包状态下复测：1) 仍用内置角色启动；2) 选中扩展角色 `pack-cat` 启动（首帧直接是青色扩展角色）。
+    let (pack_ms, pack_kib) =
+        measure_windows_startup(&run.exe(), &run.root, "with-content", "midnight", true, false, own);
+    let (ext_ms, ext_kib) =
+        measure_windows_startup(&run.exe(), &run.root, "with-content-pack-char", "pack-cat", true, true, own);
     println!(
-        "[Windows 启动对比汇总] 无内容包: {:?} / {} KiB | 有内容包: {:?} / {} KiB",
-        base_ms, base_kib, pack_ms, pack_kib
+        "[Windows 启动对比汇总] 无内容包(内置): {:?} / {} KiB | 有内容包(内置): {:?} / {} KiB | 有内容包(选中扩展角色): {:?} / {} KiB",
+        base_ms, base_kib, pack_ms, pack_kib, ext_ms, ext_kib
     );
     let _ = std::fs::remove_dir_all(&run.root);
 }

@@ -557,7 +557,7 @@ fn preferences(
                     use crate::update::Tone;
                     let tone_color = |tone: Tone| match tone {
                         Tone::Muted => MUTED,
-                        Tone::Accent => RED,
+                        Tone::Normal => INK,
                         Tone::Ok => input::OK_GREEN,
                         Tone::Error => input::ERROR,
                     };

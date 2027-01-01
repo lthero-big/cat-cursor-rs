@@ -38,6 +38,8 @@ pub const HEALTHY_AFTER: Duration = Duration::from_secs(10);
 /// 新版本最多用这么久确认，超过就换回旧版。慢电脑上第一帧可能要好几秒。
 const CONFIRM_LIMIT: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(200);
+/// 存档用到扩展角色或扩展服装时，首帧显示前最多等待后台加载内容包的时间。
+pub const CONTENT_STARTUP_WAIT: Duration = Duration::from_millis(500);
 
 /// 公钥被改写为空时返回 `None`。
 pub fn updater(exe: PathBuf) -> Option<Result<Updater, Error>> {
@@ -163,9 +165,9 @@ impl Status {
             Self::Off => ("此版本不支持".into(), Tone::Muted),
             Self::Idle => ("未检查".into(), Tone::Muted),
             Self::Checking => ("正在检查…".into(), Tone::Muted),
-            Self::Downloading(v) => (format!("正在下载 {v}…"), Tone::Accent),
-            Self::Ready(v) => (format!("新版本 {v} 已就绪"), Tone::Accent),
-            Self::Manual(v) => (format!("新版本 {v} 需手动下载"), Tone::Accent),
+            Self::Downloading(v) => (format!("正在下载 {v}…"), Tone::Normal),
+            Self::Ready(v) => (format!("新版本 {v} 已就绪"), Tone::Normal),
+            Self::Manual(v) => (format!("新版本 {v} 需手动下载"), Tone::Normal),
             Self::UpToDate => ("已是最新".into(), Tone::Muted),
             Self::NoRelease => ("还没有发布正式版".into(), Tone::Muted),
             Self::Skipped(v) => (format!("已跳过 {v}"), Tone::Muted),
@@ -195,7 +197,7 @@ fn shorten_reason(why: &str) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Muted,
-    Accent,
+    Normal,
     Ok,
     Error,
 }
@@ -232,7 +234,7 @@ impl ContentStatus {
             Self::Checking => ("正在检查…".into(), Tone::Muted),
             Self::NoRelease => ("暂无新内容".into(), Tone::Muted),
             Self::UpToDate => ("已是最新".into(), Tone::Muted),
-            Self::RequiresSoftware(v) => (format!("先更新软件才能用新内容（需 {v}）"), Tone::Accent),
+            Self::RequiresSoftware(v) => (format!("先更新软件才能用新内容（需 {v}）"), Tone::Normal),
             Self::Updated(v) => (format!("已更新到 {v}，已生效"), Tone::Ok),
             Self::NotWritable => ("文件夹不可写，无法安装".into(), Tone::Error),
             Self::Failed(_) => {
@@ -290,6 +292,8 @@ enum Ask {
 enum News {
     Software(Status, bool),
     Content(ContentStatus, bool),
+    /// 启动时后台首次加载内容包的结果；没有可用包或加载失败也会发送 `None`。
+    InitialLoad(Option<Arc<Catalog>>),
     Catalog {
         catalog: Arc<Catalog>,
         version: Version,
@@ -308,6 +312,7 @@ pub struct Updates {
     content: ContentStatus,
     content_version: Version,
     pending_catalog: Option<Arc<Catalog>>,
+    initial_load_done: bool,
     /// 已经提示过要手动下载的版本，避免每天提示一次。
     told: Option<Version>,
     /// 已经提示过需要更新软件的内容包最低版本。
@@ -326,6 +331,7 @@ impl Updates {
             content: ContentStatus::Off,
             content_version: content::BUILTIN,
             pending_catalog: None,
+            initial_load_done: true,
             told: None,
             told_requires: None,
             told_content_unwritable: false,
@@ -356,7 +362,8 @@ impl Updates {
         let (tell, news) = channel();
         let auto = Arc::new(AtomicBool::new(auto));
         let flag = auto.clone();
-        let content_initial = if content.is_some() { ContentStatus::Idle } else { ContentStatus::Off };
+        let has_content = content.is_some();
+        let content_initial = if has_content { ContentStatus::Idle } else { ContentStatus::Off };
         std::thread::spawn(move || {
             Worker { updater, content, http: http(), auto: flag, tell, timing, log }.run(&asked)
         });
@@ -368,6 +375,7 @@ impl Updates {
             content: content_initial,
             content_version: content::BUILTIN,
             pending_catalog: None,
+            initial_load_done: !has_content,
             told: None,
             told_requires: None,
             told_content_unwritable: false,
@@ -398,6 +406,11 @@ impl Updates {
             content: self.content.clone(),
             content_version: self.content_version,
         }
+    }
+
+    /// 启动时后台首次加载内容包是否已经结束（无论有没有可用包）。
+    pub fn initial_load_done(&self) -> bool {
+        self.initial_load_done
     }
 
     /// 取出后台新加载或新安装好的目录。
@@ -455,6 +468,13 @@ impl Updates {
                         _ => {}
                     }
                 }
+                News::InitialLoad(catalog) => {
+                    self.initial_load_done = true;
+                    if let Some(catalog) = catalog {
+                        self.content_version = catalog.version.max(content::BUILTIN);
+                        self.pending_catalog = Some(catalog);
+                    }
+                }
                 News::Catalog { catalog, version, installed, manual } => {
                     self.content_version = version.max(content::BUILTIN);
                     self.pending_catalog = Some(catalog);
@@ -491,17 +511,10 @@ impl Worker {
             ready = true;
             self.tell_software(Status::Ready(version), false);
         }
-        // 在后台线程加载已安装的内容快照，绝不阻塞主线程首帧。
+        // 在后台线程加载已安装的内容快照，绝不阻塞主线程首帧；无论有没有结果都通知主循环一次。
         if let Some(store) = &self.content {
-            if let Some(catalog) = store.load() {
-                let version = catalog.version;
-                let _ = self.tell.send(News::Catalog {
-                    catalog: Arc::new(catalog),
-                    version,
-                    installed: false,
-                    manual: false,
-                });
-            }
+            let loaded = store.load().map(Arc::new);
+            let _ = self.tell.send(News::InitialLoad(loaded));
         }
         let mut content_unwritable = false;
         loop {
@@ -1102,17 +1115,53 @@ mod tests {
             |_| (),
         );
         let start = Instant::now();
-        let mut loaded = None;
-        while loaded.is_none() {
+        while !restarted.initial_load_done() {
             assert!(start.elapsed() < Duration::from_secs(20));
             restarted.poll();
-            loaded = restarted.take_catalog();
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(loaded.unwrap().version, Version(1, 0, 0));
+        let loaded = restarted.take_catalog().expect("应收到后台加载的目录");
+        assert_eq!(loaded.version, Version(1, 0, 0));
         assert_eq!(restarted.content_version(), Version(1, 0, 0));
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(setup.requests(), before, "后台加载本地内容包不应联网");
+
+        // 没有内容包或内容包损坏时，后台首次加载结束后同样通知主循环，避免启动白等超时。
+        let empty = Setup::new(Fault::None);
+        let empty_store = ContentStore::new(
+            Config {
+                app: "deskpaw-content".into(),
+                exe: empty.exe(),
+                current: Version(0, 1, 0),
+                base_url: empty.server.base_url.clone(),
+                public_key: common::key().verifying_key().to_bytes(),
+                download_timeout: Duration::from_secs(20),
+            },
+            content::BUILTIN,
+        )
+        .unwrap();
+        let mut empty_updates = Updates::start_with_content(
+            empty.updater("0.1.0"),
+            Some(empty_store),
+            || common::client(Duration::from_secs(5)),
+            false,
+            SOON,
+            |_| (),
+        );
+        let start = Instant::now();
+        while !empty_updates.initial_load_done() {
+            assert!(start.elapsed() < Duration::from_secs(5), "无内容包时也应立即通知主循环");
+            empty_updates.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(empty_updates.take_catalog().is_none());
+        assert_eq!(empty.requests(), 0);
+
+        // 只有真正失败才使用 Error 红色，就绪/需更新软件使用普通正文色。
+        assert_eq!(Status::Ready(Version(0, 2, 0)).row_label().1, Tone::Normal);
+        assert_eq!(ContentStatus::RequiresSoftware(Version(0, 2, 0)).row_label().1, Tone::Normal);
+        assert_eq!(Status::Failed("err".into()).row_label().1, Tone::Error);
+        assert_eq!(ContentStatus::NotWritable.row_label().1, Tone::Error);
     }
 
     /// 下载并换上 `new`，相当于用户点了重启。
