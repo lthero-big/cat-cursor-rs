@@ -287,6 +287,12 @@ fn shade(at: vec2f) -> vec4f {
 @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let c = shade(pos.xy); let e = fwidth(c.rgb);
     if max(e.x, max(e.y, e.z)) < 0.06 { return c; }
-    return (shade(pos.xy + vec2f(-0.125, -0.375)) + shade(pos.xy + vec2f(0.375, -0.125))
-        + shade(pos.xy + vec2f(-0.375, 0.125)) + shade(pos.xy + vec2f(0.125, 0.375))) * 0.25;
+    // 复用一份采样代码，避免软件驱动为四个位置分别编译整个 shade。
+    let offsets = array<vec2f, 4>(vec2f(-0.125, -0.375), vec2f(0.375, -0.125),
+                                  vec2f(-0.375, 0.125), vec2f(0.125, 0.375));
+    var sum = vec4f(0);
+    for (var i = 0; i < 4; i++) {
+        sum += shade(pos.xy + offsets[i]);
+    }
+    return sum * 0.25;
 }
