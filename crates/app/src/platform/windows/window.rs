@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
+
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
     RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
@@ -24,7 +24,7 @@ pub struct Inbox {
     pub zone: Option<cat_core::KeyZone>,
     pub clicks: [u32; 3],
     pub scroll: f64,
-    pub toggles: u32,
+    pub hotkey: i32,
     pub display_changed: bool,
     pub settings_changed: bool,
     pub quit: bool,
@@ -168,11 +168,6 @@ impl Overlay {
         let mouse = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK, hwndTarget: self.hwnd };
         Ok(unsafe { RegisterRawInputDevices(&[mouse], size_of::<RAWINPUTDEVICE>() as u32) }?)
     }
-
-    pub fn register_hotkey(&self) -> Result<()> {
-        let keys = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
-        Ok(unsafe { RegisterHotKey(Some(self.hwnd), 1, keys, u32::from(b'C')) }?)
-    }
 }
 
 impl Drop for Overlay {
@@ -192,7 +187,11 @@ extern "system" fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
             return LRESULT(OPENED);
         }
         WM_INPUT => read_input(lparam),
-        WM_HOTKEY => note(|i| i.toggles += 1),
+        WM_HOTKEY => {
+            if !super::studio::forward_key(lparam) {
+                note(|i| i.hotkey = wparam.0 as i32)
+            }
+        }
         WM_DISPLAYCHANGE => note(|i| i.display_changed = true),
         WM_SETTINGCHANGE | WM_THEMECHANGED => note(|i| i.settings_changed = true),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
