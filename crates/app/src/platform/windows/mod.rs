@@ -532,7 +532,7 @@ fn follow_mouse(
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);
             }
-            if matches!(action, Step(crate::studio::Field::Speed, _)) {
+            if matches!(action, Step(crate::studio::Field::Speed, _) | SetNumber(crate::studio::Field::Speed)) {
                 options.follow = store.settings().follow_speed;
                 options.follow_dragging = store.settings().drag_speed();
             }

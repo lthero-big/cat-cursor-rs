@@ -1,6 +1,6 @@
 //! A separate message queue keeps preview readback off the overlay thread.
 use super::{desktop, fault, log, scale_at, Result};
-use crate::studio::{Action, Edit, Studio, NAME};
+use crate::studio::{Action, Edit, Key, Studio, NAME};
 use cat_render::Offscreen;
 use cat_settings::Settings;
 use std::{
@@ -12,11 +12,19 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData},
+            LibraryLoader::GetModuleHandleW,
+            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+            Ole::CF_UNICODETEXT,
+        },
         UI::{
             Input::{
                 Ime::{ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM},
-                KeyboardAndMouse::{ReleaseCapture, SetCapture},
+                KeyboardAndMouse::{
+                    GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_DELETE, VK_END,
+                    VK_HOME, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT, VK_TAB, VK_V, VK_X,
+                },
             },
             WindowsAndMessaging::*,
         },
@@ -87,9 +95,10 @@ impl Host {
     }
 }
 
-// 每个设置窗口独占一个线程。同步发送的 WM_PAINT 不经过 PeekMessageW。
+// 每个设置窗口独占一个线程。同步发送的 WM_PAINT / WM_KILLFOCUS 不经过 PeekMessageW。
 thread_local! {
     static EXPOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LOST_FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -97,6 +106,10 @@ extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match msg {
             WM_PAINT => {
                 EXPOSED.set(true);
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+            WM_KILLFOCUS => {
+                LOST_FOCUS.set(true);
                 DefWindowProcW(hwnd, msg, w, l)
             }
             WM_DESTROY => {
@@ -153,6 +166,81 @@ fn open_software(why: &str) -> Result<Offscreen> {
     let gpu = Offscreen::software()?;
     step(&format!("使用 {}", gpu.adapter));
     Ok(gpu)
+}
+/// 读取系统剪贴板里的纯文本，仅在设置窗口响应 Ctrl+V 时调用，不记录内容。
+unsafe fn get_clipboard(hwnd: HWND) -> Option<String> {
+    if OpenClipboard(Some(hwnd)).is_err() {
+        return None;
+    }
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseClipboard() };
+        }
+    }
+    let _close = Close;
+    let handle = GetClipboardData(u32::from(CF_UNICODETEXT.0)).ok()?;
+    let ptr = GlobalLock(HGLOBAL(handle.0)) as *const u16;
+    if ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while len < 256 && *ptr.add(len) != 0 {
+        len += 1;
+    }
+    let slice = std::slice::from_raw_parts(ptr, len);
+    let text = String::from_utf16_lossy(slice);
+    let _ = GlobalUnlock(HGLOBAL(handle.0));
+    Some(text)
+}
+/// 写入系统剪贴板，供颜色和数值输入框的复制与剪切使用。
+unsafe fn set_clipboard(hwnd: HWND, text: &str) {
+    if OpenClipboard(Some(hwnd)).is_err() {
+        return;
+    }
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseClipboard() };
+        }
+    }
+    let _close = Close;
+    if EmptyClipboard().is_err() {
+        return;
+    }
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * size_of::<u16>();
+    let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes) else { return };
+    let ptr = GlobalLock(mem) as *mut u16;
+    if ptr.is_null() {
+        let _ = GlobalFree(Some(mem));
+        return;
+    }
+    std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+    let _ = GlobalUnlock(mem);
+    if SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(mem.0))).is_err() {
+        let _ = GlobalFree(Some(mem));
+    }
+}
+/// 把一次界面交互产生的修改和复制请求送出；返回 `false` 表示应关闭设置窗口。
+unsafe fn flush_studio(
+    hwnd: HWND,
+    ui: &mut Studio,
+    first: Option<Edit>,
+    events: &Sender<Edit>,
+    dirty: &mut bool,
+) -> bool {
+    if let Some(text) = ui.take_copy() {
+        set_clipboard(hwnd, &text);
+        *dirty = true;
+    }
+    for e in first.into_iter().chain(std::iter::from_fn(|| ui.take_edit())) {
+        if e.0 == Action::Close || events.send(e).is_err() {
+            return false;
+        }
+        *dirty = true;
+    }
+    true
 }
 fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events: Sender<Edit>) -> Result<()> {
     let work = desktop::work_area(at)?;
@@ -242,18 +330,91 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                         if wheel / 120 != 0 {
                             ui.wheel(-(wheel / 120));
                             wheel %= 120;
+                            if !flush_studio(hwnd, &mut ui, None, &events, &mut dirty) {
+                                return Ok(());
+                            }
                             dirty = true;
                         }
                     }
-                    WM_CHAR => {
-                        if let Some(e) = char::from_u32(msg.wParam.0 as u32).and_then(|c| ui.typed(c)) {
-                            if events.send(e).is_err() {
-                                return Ok(());
+                    WM_KEYDOWN if ui.editing() => {
+                        let vk = VIRTUAL_KEY(msg.wParam.0 as u16);
+                        let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_MENU.0 as i32) >= 0;
+                        let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                        let handled = if ctrl {
+                            match vk {
+                                VK_A => {
+                                    let e = ui.key(Key::SelectAll);
+                                    if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
+                                        return Ok(());
+                                    }
+                                    true
+                                }
+                                VK_C => {
+                                    if let Some(text) = ui.copy() {
+                                        set_clipboard(hwnd, &text);
+                                    }
+                                    true
+                                }
+                                VK_V => {
+                                    if let Some(text) = get_clipboard(hwnd) {
+                                        let e = ui.paste(&text);
+                                        if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
+                                            return Ok(());
+                                        }
+                                    }
+                                    true
+                                }
+                                VK_X => {
+                                    let (clip, e) = ui.cut();
+                                    if let Some(text) = clip {
+                                        set_clipboard(hwnd, &text);
+                                    }
+                                    if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
+                                        return Ok(());
+                                    }
+                                    true
+                                }
+                                _ => false,
                             }
+                        } else {
+                            let control = match vk {
+                                VK_TAB => Some(Key::Tab { shift }),
+                                VK_LEFT => Some(Key::Left),
+                                VK_RIGHT => Some(Key::Right),
+                                VK_HOME => Some(Key::Home),
+                                VK_END => Some(Key::End),
+                                VK_DELETE => Some(Key::Delete),
+                                _ => None,
+                            };
+                            if let Some(k) = control {
+                                let e = ui.key(k);
+                                if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
+                                    return Ok(());
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if handled {
+                            dirty = true;
+                        } else {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    WM_CHAR => {
+                        let e = char::from_u32(msg.wParam.0 as u32).and_then(|c| ui.typed(c));
+                        if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
+                            return Ok(());
                         }
                         dirty = true;
                     }
                     WM_LBUTTONDOWN if y < 68 && (x < 316 || (650..896).contains(&x)) => {
+                        let e = ui.blur();
+                        if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
+                            return Ok(());
+                        }
                         let at = LPARAM(((msg.pt.y as u16 as isize) << 16) | msg.pt.x as u16 as isize);
                         let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(at));
                     }
@@ -267,11 +428,9 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                             SetCapture(hwnd);
                             dirty = true
                         }
-                        if let Some(e) = ui.input(x, y, down) {
-                            if e.0 == Action::Close || events.send(e).is_err() {
-                                return Ok(());
-                            }
-                            dirty = true;
+                        let e = ui.input(x, y, down);
+                        if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
+                            return Ok(());
                         }
                     }
                     _ => {
@@ -279,6 +438,13 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                         DispatchMessageW(&msg);
                     }
                 }
+            }
+            if LOST_FOCUS.replace(false) {
+                let e = ui.blur();
+                if !flush_studio(hwnd, &mut ui, e, &events, &mut dirty) {
+                    return Ok(());
+                }
+                dirty = true;
             }
             if EXPOSED.replace(false) {
                 ui.expose();
