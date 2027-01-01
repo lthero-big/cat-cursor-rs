@@ -1633,11 +1633,21 @@ async function boot(): Promise<void> {
   pgPet.setFrame(0);
 
   updateScrollState();
-  // Position playground pet once at center so it's ready as soon as scrolled into view
+  // Position & pre-paint playground pet once at center so scrolling into Playground has zero first-paint spike
   pgX = pgArenaW * 0.5;
   pgY = pgArenaH * 0.56;
   pgTargetX = pgX;
   pgTargetY = pgY;
+  {
+    const w = pgPetEl.offsetWidth || 192;
+    const h = pgPetEl.offsetHeight || 184;
+    pgPet.setTransform(`translate3d(${(pgX - w * 0.5).toFixed(1)}px, ${(pgY - h * 0.74).toFixed(1)}px, 0) scale(1, 1)`);
+  }
+
+  // Pre-warm the tiny 17 KB thumbnail atlas only after Hero settles (never blocks first paint or mid-scroll)
+  window.setTimeout(() => {
+    if (!document.hidden) ensureThumbAtlas();
+  }, 1400);
 
   // Low-frequency idle animation heartbeat (~5.5 fps = every 180 ms; zero 60fps idle rAF!)
   idleIntervalId = window.setInterval(onIdleTick, 180);

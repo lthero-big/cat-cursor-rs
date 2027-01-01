@@ -242,6 +242,11 @@ async function launchBrowser(browserPath) {
     deviceScaleFactor: DPR,
     mobile: false,
   });
+  // Windows Server CI VMs default to prefers-reduced-motion: reduce; force standard motion so
+  // the benchmark actually exercises the full 16-beat continuous scroll showcase!
+  await client.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+  });
   return { proc, client, userDir };
 }
 
@@ -281,15 +286,15 @@ async function runSingleTrial(browserPath, url, runIndex) {
           phase: null,
           lastRaf: 0,
           phases: {
-            idle: { gaps: [], longTasks: [] },
-            pointer: { gaps: [], longTasks: [] },
-            scroll: { gaps: [], longTasks: [] },
-            playground: { gaps: [], longTasks: [] },
+            idle: { gaps: [], longTasks: [], maxGapInfo: null },
+            pointer: { gaps: [], longTasks: [], maxGapInfo: null },
+            scroll: { gaps: [], longTasks: [], maxGapInfo: null },
+            playground: { gaps: [], longTasks: [], maxGapInfo: null },
           },
           begin(name) {
             this.phase = name;
             this.lastRaf = performance.now();
-            this.phases[name] = { gaps: [], longTasks: [] };
+            this.phases[name] = { gaps: [], longTasks: [], maxGapInfo: null };
           },
           end() {
             this.phase = null;
@@ -311,7 +316,18 @@ async function runSingleTrial(browserPath, url, runIndex) {
         function benchRaf(now) {
           const b = window.__BENCH__;
           if (b.phase && b.lastRaf > 0) {
-            b.phases[b.phase].gaps.push(now - b.lastRaf);
+            const gap = now - b.lastRaf;
+            const rec = b.phases[b.phase];
+            rec.gaps.push(gap);
+            if (!rec.maxGapInfo || gap > rec.maxGapInfo.gapMs) {
+              const dbg = window.__DESKPAW_DEBUG__ ? window.__DESKPAW_DEBUG__() : null;
+              rec.maxGapInfo = {
+                gapMs: Number(gap.toFixed(1)),
+                scrollY: Math.round(window.scrollY),
+                beat: dbg?.activeBeatId ?? null,
+                loadedSheets: dbg?.loadedSheets ?? null,
+              };
+            }
           }
           b.lastRaf = now;
           requestAnimationFrame(benchRaf);
@@ -385,14 +401,14 @@ async function runSingleTrial(browserPath, url, runIndex) {
     // ── PHASE 3: CONTINUOUS FULL-PAGE SCROLL (Hero -> Ending) ──
     const maxY = await client.eval('Math.max(1, document.documentElement.scrollHeight - window.innerHeight)');
     await client.eval(`window.__BENCH__.begin('scroll')`);
-    const scrollSteps = 120;
+    const scrollSteps = 180;
     for (let i = 1; i <= scrollSteps; i++) {
       const y = Math.round((i / scrollSteps) * maxY);
-      const mx = Math.round(WIDTH * 0.62 + Math.sin(i * 0.25) * 160);
-      const my = Math.round(HEIGHT * 0.36 + Math.cos(i * 0.2) * 80);
+      const mx = Math.round(WIDTH * 0.62 + Math.sin(i * 0.2) * 160);
+      const my = Math.round(HEIGHT * 0.36 + Math.cos(i * 0.16) * 80);
       await client.eval(`window.scrollTo({ top: ${y}, behavior: 'instant' })`);
       await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my });
-      await sleep(40);
+      await sleep(28);
     }
     await sleep(200);
     await client.eval(`window.__BENCH__.end()`);
@@ -452,7 +468,10 @@ async function runSingleTrial(browserPath, url, runIndex) {
 
     const phases = {};
     for (const name of PHASES) {
-      phases[name] = summarizeGaps(rawBench[name].gaps || [], rawBench[name].longTasks || []);
+      phases[name] = {
+        ...summarizeGaps(rawBench[name].gaps || [], rawBench[name].longTasks || []),
+        maxGapInfo: rawBench[name].maxGapInfo || null,
+      };
     }
 
     return {

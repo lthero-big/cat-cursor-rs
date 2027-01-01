@@ -392,8 +392,10 @@ jobs:
       - name: Benchmark v7 on Windows D3D11 (1920x1080 @ 1.0x, 4 phases, strict gate)
         run: node site/scripts/bench-site.mjs --runs 3 --dpr 1 --dist site/dist --gate --out site-bench-windows-1x.json
       - name: Benchmark v7 on Windows D3D11 (1920x1080 @ 1.5x, 4 phases)
+        if: always()
         run: node site/scripts/bench-site.mjs --runs 3 --dpr 1.5 --dist site/dist --out site-bench-windows-1.5x.json
       - name: Measure v6 baseline (d62f9cc) on same Windows runner for comparison
+        if: always()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
