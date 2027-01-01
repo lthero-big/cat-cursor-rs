@@ -1549,6 +1549,26 @@ fn maid_set_startup(own: &[[u8; 4]]) {
         println!("wgpu(maid)：{line}");
     }
     assert_follows(&mut child);
+    // 只检查白色背景上的桌面宠物，排除设置窗口里的缩略图和动画造成的误判。
+    let purple = |name| {
+        Shot::take(overlay().unwrap(), name)
+            .count(|&[b, g, r, _]| b > 65 && b > r.saturating_add(28) && b > g.saturating_add(32) && r < 95)
+    };
+    let before = purple("before-wizard");
+    open_studio();
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    let first = studio_shown(&mut child, "wizard-studio");
+    click_studio(480, 34);
+    wait_for("换装页", 60, || differs(&studio_page("wizard-wardrobe"), &first) > 10);
+    let hats = studio_page("wizard-wardrobe");
+    click_studio(856, 218);
+    wait_for("套装页", 60, || differs(&studio_page("wizard-sets"), &hats) > 2);
+    click_studio(630, 330);
+    pump(Duration::from_millis(500));
+    click_studio(922, 34);
+    wait_for("关闭设置", 10, || studio().is_none());
+    assert_follows(&mut child);
+    wait_for("点击巫师套装后桌面宠物出现紫色", 15, || purple("after-wizard") > before + 120);
     assert!(exe_in(&root, &["--quit"]).wait().unwrap().success());
     assert!(child.wait().unwrap().success());
     assert_all_gone(own, "女仆套装启动后退出");

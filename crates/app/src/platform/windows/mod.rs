@@ -614,7 +614,7 @@ fn follow_mouse(
                 }
                 continue;
             }
-            dress |= matches!(action, Wear(..) | Color(..) | Load(_) | Clear | Random);
+            dress |= action.changes_outfit();
             store.update(|s| crate::studio::edit(s, chars, wardrobe, action, value, random))?;
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);

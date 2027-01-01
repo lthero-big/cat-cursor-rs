@@ -1114,6 +1114,100 @@ mod tests {
     }
 
     #[test]
+    fn studio_edits_match_reloaded_outfit_immediately() {
+        use crate::studio::{edit, Action::*};
+        use cat_core::Slot;
+        let all = cat_core::builtins();
+        let cat = &all[0];
+        let mut settings = cat_settings::Settings::default();
+        settings.selected = cat.id.clone();
+        let mut scene = Scene::new(cat, 7, &settings);
+        let hat = Wardrobe::builtin().items().iter().position(|g| g.id == "beanie").unwrap();
+        let sets = cat_core::builtin_sets();
+        for action in (0..sets.len()).map(LoadSet).chain([
+            Wear(Slot::Head, Some(hat)),
+            Color(Slot::Head, 0, 0x123456),
+            ConfirmSave(Default::default()),
+            LoadSet(1),
+            Wear(Slot::Head, None),
+            Random,
+            Clear,
+            Load(0),
+        ]) {
+            edit(&mut settings, &all, Wardrobe::builtin(), action, 0., 42);
+            scene.apply(&settings, action.changes_outfit());
+            let actual = rig(&scene);
+            let saved = rig(&Scene::new(cat, 7, &settings));
+            assert!(actual.prims == saved.prims && actual.uniforms == saved.uniforms, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn studio_edits_with_content_pack_update_desktop_scene_immediately() {
+        use crate::studio::{edit, Action::*};
+        use cat_core::Slot;
+        use cat_update::content::Catalog;
+        let builtins = cat_core::builtins();
+        let mut pack_cat = builtins[0].clone();
+        pack_cat.id = "pack-cat".into();
+        let mut chars = builtins.clone();
+        chars.push(pack_cat);
+
+        let mut pack_hat = Wardrobe::builtin().get("santa-hat").unwrap().clone();
+        pack_hat.id = "pack-hat".into();
+        let mut pack_dress = Wardrobe::builtin().get("maid-dress").unwrap().clone();
+        pack_dress.id = "pack-dress".into();
+        let mut pack_apron = Wardrobe::builtin().get("maid-apron").unwrap().clone();
+        pack_apron.id = "pack-apron".into();
+        pack_apron.requires = Some(cat_core::Requires { slot: Slot::Body, default: Some("pack-dress".into()) });
+
+        let mut wardrobe = Wardrobe::builtin().clone();
+        wardrobe.overlay(pack_hat, true);
+        wardrobe.overlay(pack_dress, true);
+        wardrobe.overlay(pack_apron, true);
+        let catalog = Arc::new(Catalog { version: cat_update::Version(1, 0, 0), characters: chars, wardrobe });
+
+        let pack_hat_idx = catalog.wardrobe.items().iter().position(|g| g.id == "pack-hat").unwrap();
+        let pack_apron_idx = catalog.wardrobe.items().iter().position(|g| g.id == "pack-apron").unwrap();
+        let sets = cat_core::builtin_sets();
+
+        for selected_id in [builtins[0].id.as_str(), "pack-cat"] {
+            let active = catalog.selected(selected_id);
+            let mut settings = cat_settings::Settings::default();
+            settings.selected = selected_id.into();
+            let mut scene = Scene::with_catalog(active, Some(catalog.clone()), 7, &settings);
+
+            for action in (0..sets.len()).map(LoadSet).chain([
+                Wear(Slot::Head, Some(pack_hat_idx)),
+                Color(Slot::Head, 0, 0x3e8ede),
+                Clear,
+                Wear(Slot::Back, Some(pack_apron_idx)),
+                ConfirmSave(Default::default()),
+                LoadSet(1),
+                Wear(Slot::Head, Some(pack_hat_idx)),
+                Clear,
+                Load(0),
+            ]) {
+                edit(&mut settings, &catalog.characters, &catalog.wardrobe, action, 0., 42);
+                let rebuilt = scene.sync_settings(
+                    &catalog.characters,
+                    Some(catalog.clone()),
+                    7,
+                    &settings,
+                    action.changes_outfit(),
+                );
+                assert!(!rebuilt, "{selected_id} {action:?} 不应重建场景");
+                let actual = rig(&scene);
+                let saved = rig(&Scene::with_catalog(active, Some(catalog.clone()), 7, &settings));
+                assert!(
+                    actual.prims == saved.prims && actual.uniforms == saved.uniforms,
+                    "{selected_id} {action:?} 桌面宠物外观与存档不一致"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn wardrobe_and_home_survive_restart() {
         let dir = std::env::temp_dir().join(format!("cat-cursor-restart-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();

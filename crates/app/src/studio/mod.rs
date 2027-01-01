@@ -199,6 +199,21 @@ pub enum Action {
     Close,
 }
 use Action::*;
+impl Action {
+    pub fn changes_outfit(self) -> bool {
+        match self {
+            Wear(..) | Color(..) | Load(_) | LoadSet(_) | Clear | Random => true,
+            // Pick 重建场景，毛色及描边由 Scene::apply 单独同步。
+            Page(_) | Pick(_) | CategoryFilter(_) | CoatTab(_) | CoatColor(..) | CoatPalette(_) | CoatReset
+            | SelectIdleMove(_) | ToggleIdleMove(_) | TryIdleMove(_) | Follow(_) | Toggle(_) | Slide(_)
+            | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate | InstallUpdate | ToyPick(_)
+            | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_) | OutlinePalette | Shade
+            | Hue | FocusColorInput | CopyColor | Save | ConfirmSave(_) | Delete(_) | ConfirmDelete(_) | Cancel
+            | Hold | Close => false,
+        }
+    }
+}
+
 /// 一次修改：操作、滑块位置和随机种子。
 pub type Edit = (Action, f64, u64);
 pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value: f64, seed: u64) {
