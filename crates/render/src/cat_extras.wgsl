@@ -206,47 +206,48 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, hv: vec3f, hq: vec2f, aa: f32
     var col = base;
     let radius = u.head_c.w; let pupil = u.p2.z; let size = 0.245 * u.p2.w;
     if abs(l) < 1 {
-        let e = vec2f(abs(l) - u.head_l.w, up - 0.03) / size;
         let lid = u.head_f.w;
-        let lid_on = step(0.01, lid);
-        let sgn = select(-1.0, 1.0, l >= 0.0);
-        let sep = u.head_l.w;
-        let ef0 = sqrt(max(1.0 - sep * sep - 0.0009, 0.05));
-        let ec = normalize(u.head_f.xyz * ef0 + u.head_l.xyz * (sgn * sep) + u.head_u.xyz * 0.03);
-        let q = hv - ec;
-        let ex_axis = normalize(u.head_l.xyz * sgn - ec * dot(u.head_l.xyz * sgn, ec));
-        let ex = dot(q, ex_axis) / size;
-        let up_2d = normalize(vec2f(u.head_u.x, max(u.head_u.y, 0.45)));
-        let ey = dot(hq - ec.xy, up_2d) / size;
-        let eye_vis = select(1.0, ramp(0.10, 0.20, ec.z), lid > 0.01);
-        let fw = max(aa / radius / size * 1.1 / select(max(0.3, abs(f)), max(ec.z, 0.42), lid > 0.01), 0.02);
+        var e = vec2f(abs(l) - u.head_l.w, up - 0.03) / size;
+        var r_e = length(e);
+        var fw = max(aa / radius / size * 1.1 / max(0.3, abs(f)), 0.02);
+        var eye_vis = 1.0;
+        if lid > 0.01 {
+            let sgn = select(-1.0, 1.0, l >= 0.0);
+            let sep = u.head_l.w;
+            let ef0 = sqrt(max(1.0 - sep * sep - 0.0009, 0.05));
+            let ec = normalize(u.head_f.xyz * ef0 + u.head_l.xyz * (sgn * sep) + u.head_u.xyz * 0.03);
+            let q = hv - ec;
+            let ex_axis = normalize(u.head_l.xyz * sgn - ec * dot(u.head_l.xyz * sgn, ec));
+            let up_2d = normalize(vec2f(u.head_u.x, max(u.head_u.y, 0.45)));
+            e = vec2f(dot(q, ex_axis), dot(hq - ec.xy, up_2d)) / size;
+            r_e = length(q) / size;
+            eye_vis = ramp(0.10, 0.20, ec.z);
+            fw = max(aa / radius / size * 1.1 / max(ec.z, 0.42), 0.02);
+        }
         let open = u.p1.w;
         var mode = i32(u.p1.z);
         if mode == 0 && open < 0.25 { mode = 2; }
         if mode == 0 {
-            let g0 = vec2f(e.x, e.y / mix(0.4, 1.0, open));
-            let r = select(length(g0), length(q) / size, lid > 0.01);
-            let lid_eff = clamp(lid + (1.0 - open) * 0.65, 0.0, 0.95);
-            let lid_y = select(9.0, (1.0 - lid_eff * 1.14) - 0.06 * ex - 0.12 * ex * ex, lid > 0.01);
-            let cut = ey - lid_y;
-            let shine_pos = select(g0 - vec2f(-0.24, 0.30), vec2f(ex + 0.22, ey + 0.02), lid > 0.01);
-            col = mix(col, u.eye.rgb, cover(max(r - 1.0, cut), fw) * eye_vis);
-            col = mix(col, u.pupil.rgb, cover(max(r - pupil, cut), fw) * eye_vis);
-            col = mix(col, vec3f(1), cover(max(length(shine_pos) - select(0.15, 0.24, pupil > 0.8), cut), fw) * eye_vis);
-            let lid_col = base * vec3f(0.92, 0.85, 0.72);
-            col = mix(col, lid_col, cover(r - 1.0, fw) * cover(-cut, fw) * eye_vis * lid_on);
+            let sh_r = select(0.15, 0.24, pupil > 0.8);
+            if lid > 0.01 {
+                let lid_eff = clamp(lid + (1.0 - open) * 0.65, 0.0, 0.95);
+                let cut = e.y - ((1.0 - lid_eff * 1.14) - 0.06 * e.x - 0.12 * e.x * e.x);
+                col = mix(col, u.eye.rgb, cover(max(r_e - 1.0, cut), fw) * eye_vis);
+                col = mix(col, u.pupil.rgb, cover(max(r_e - pupil, cut), fw) * eye_vis);
+                col = mix(col, vec3f(1), cover(max(length(vec2f(e.x + 0.22, e.y + 0.02)) - sh_r, cut), fw) * eye_vis);
+                col = mix(col, base * vec3f(0.92, 0.85, 0.72), cover(r_e - 1.0, fw) * cover(-cut, fw) * eye_vis);
+            } else {
+                let g = vec2f(e.x, e.y / mix(0.4, 1.0, open)); let r = length(g);
+                col = mix(col, u.eye.rgb, cover(r - 1.0, fw));
+                col = mix(col, u.pupil.rgb, cover(r - pupil, fw));
+                col = mix(col, vec3f(1), cover(length(g - vec2f(-0.24, 0.30)) - sh_r, fw));
+            }
         } else if mode == 3 {
-            let p_d = select(e, vec2f(ex, ey), lid > 0.01);
-            let r = select(length(e), length(q) / size, lid > 0.01);
-            let a = atan2(p_d.y, p_d.x) / TURN * select(-1.0, 1.0, l > 0);
-            let spiral = stripes(r * 2.1 - a - u.view.w * 1.5);
-            col = mix(col, u.eye.rgb, cover(r - 1.05, fw) * ramp(0.35, 0.6, spiral) * eye_vis);
+            let a = atan2(e.y, e.x) / TURN * select(-1.0, 1.0, l > 0);
+            let spiral = stripes(r_e * 2.1 - a - u.view.w * 1.5);
+            col = mix(col, u.eye.rgb, cover(r_e - 1.05, fw) * ramp(0.35, 0.6, spiral) * eye_vis);
         } else {
-            let g = select(
-                vec2f(e.x, e.y * select(-1.0, 1.0, mode == 1) + 0.45),
-                vec2f(ex, ey * select(-1.0, 1.0, mode == 1) + 0.48),
-                lid > 0.01,
-            );
+            let g = vec2f(e.x, e.y * select(-1.0, 1.0, mode == 1) + select(0.45, 0.48, lid > 0.01));
             let arc = max(abs(length(g) - select(1.0, 0.92, lid > 0.01)) - select(0.17, 0.16, lid > 0.01), -(g.y - select(0.25, 0.28, lid > 0.01)));
             var c = u.pupil.rgb;
             if dot(abs(u.eye.rgb - u.fur.rgb), vec3f(1)) > 0.5 && pupil < 0.8 { c = u.eye.rgb; }
@@ -694,8 +695,7 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
     let in_fillet = best < -9e3;
     if in_fillet { win = near_i; win_t = near_t; win_d = nearest; }
     let w = pr[win];
-    var part = i32(w.info.x);
-    if in_fillet && D < 0.0 && u.head_f.w > 0.01 && part == TRIM { part = HEAD; }
+    let part = select(i32(w.info.x), HEAD, in_fillet && D < 0.0 && u.head_f.w > 0.01 && i32(w.info.x) == TRIM);
     let T = mix(w.info.y, w.info.z, win_t);
     var eff_nrm = nrm;
     if is_belly && in_fillet {
@@ -784,14 +784,12 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
         let m_eff = select(m, m * select(1.0, 0.15, part == TAIL), is_duckling);
         col = mix(col, u.fur2.rgb, m_eff);
         if is_duckling {
-            let d_body = ramp(0.28, 0.74, dorsal) * 0.55;
-            let d_neck = ramp(0.28, 0.74, dorsal) * 0.52;
+            let d_bn = ramp(0.28, 0.74, dorsal);
             let d_tail = (0.74 - 0.18 * T) * 0.72;
             let d_wing = ramp(0.46, 0.94, T) * 0.48;
             let cap = ramp(0.12, 0.36, up - 0.48 * f) * (1.0 - ramp(0.32, 0.58, abs(l)));
             let d_head = select(0.0, cap * 0.46, hh > 0);
-            let d2 = select(0.0, d_body, part == BODY)
-                + select(0.0, d_neck, part == NECK)
+            let d2 = select(0.0, d_bn * select(0.52, 0.55, part == BODY), part <= NECK)
                 + select(0.0, d_tail, part == TAIL)
                 + select(0.0, d_wing, part == FORELOW)
                 + select(0.0, d_head, part == HEAD);
@@ -854,44 +852,39 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
             var cloth_light = nrm.y;
             var cloth_grad = 1.0;
             let has_coat = u.coat[0].color.w > 0.0 || u.coat[1].color.w > 0.0;
-            if part == BODY && u.head_u.w > 0.5 && (u.paint[part].color.w > 0.0 || u.paint[part + 7].color.w > 0.0 || has_coat) {
-                let ba = w.b.xy - w.a.xy;
+            if part == BODY && u.head_u.w > 0.5 && (u.paint[0].color.w > 0.0 || has_coat) {
                 let da = p - w.a.xy; let db = p - w.b.xy;
-                let ra = w.a.w; let rb = w.b.w; let dr = rb - ra; let dz = w.b.z - w.a.z;
+                let ra = w.a.w; let rb = w.b.w; let dr = rb - ra;
                 let q0 = ra * ra - dot(da, da);
-                let q1 = ra * dr + dot(da, ba);
-                let q2 = dr * dr - dot(ba, ba);
-                let denom = q2 - dz * dz;
-                let num = dz * dz * (q2 * q0 - q1 * q1);
-                var ts = clamp(dot(da, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
-                if abs(q2) > 1e-4 && abs(denom) > 1e-4 && num / denom >= 0.0 {
-                    let u_s = select(1.0, -1.0, dz >= 0.0) * sqrt(num / denom);
-                    ts = clamp((u_s - q1) / q2, 0.0, 1.0);
-                } else if abs(q2) <= 1e-4 && abs(dz) > 1e-4 && abs(q1) > 1e-4 {
-                    ts = clamp(((q1 / dz) * (q1 / dz) - q0) / (2.0 * q1), 0.0, 1.0);
-                }
-                let c_s = mix(w.a.xy, w.b.xy, ts);
-                let r_s = mix(ra, rb, ts);
-                let ds = p - c_s;
-                let hs2 = r_s * r_s - dot(ds, ds);
-                let zs = select(-1e4, mix(w.a.z, w.b.z, ts) + sqrt(max(hs2, 0.0)), hs2 > 0.0);
-                let za = select(-1e4, w.a.z + sqrt(max(q0, 0.0)), q0 > 0.0);
-                let hb2 = rb * rb - dot(db, db);
-                let zb = select(-1e4, w.b.z + sqrt(max(hb2, 0.0)), hb2 > 0.0);
-                var z_true = zs;
-                var off_w = ds; var r_w = r_s; var h2_w = hs2;
-                if za > z_true { z_true = za; off_w = da; r_w = ra; h2_w = q0; }
-                if zb > z_true { z_true = zb; off_w = db; r_w = rb; h2_w = hb2; }
-                if z_true > -9e3 {
-                    z_pos = z_true;
-                    let inv_r = 1.0 / max(r_w, 1e-3);
-                    cloth_light = off_w.y * inv_r;
-                    let nx = off_w.x * inv_r; let ny = cloth_light; let nz = sqrt(max(h2_w, 0.0)) * inv_r;
-                    let ub = bone / len;
-                    cloth_grad = length(vec2f(ub.x * nz - ub.z * nx, ub.y * nz - ub.z * ny)) / max(nz, 0.04);
-                } else {
-                    cloth_grad = 10.0;
-                }
+                let q1 = ra * dr + dot(da, bone.xy);
+                let q2 = dr * dr - dot(bone.xy, bone.xy);
+                let denom = min(q2 - bone.z * bone.z, -1e-4);
+                let disc = bone.z * bone.z * (q2 * q0 - q1 * q1) / denom;
+                let u_s = select(1.0, -1.0, bone.z >= 0.0) * sqrt(max(disc, 0.0));
+                let s_d = u_s + q1;
+                let t_c = select(
+                    (u_s - q1) / select(q2, 1e-4, abs(q2) < 1e-4),
+                    (bone.z * bone.z * q0 - q1 * q1) / (denom * select(s_d, 1e-4, abs(s_d) < 1e-4)),
+                    u_s * q1 >= 0.0,
+                );
+                let ts = clamp(select(win_t, t_c, disc >= 0.0), 0.0, 1.0);
+                let ds = p - mix(w.a.xy, w.b.xy, ts); let rs = mix(ra, rb, ts);
+                let hs2 = rs * rs - dot(ds, ds); let hb2 = rb * rb - dot(db, db);
+                let hs = sqrt(max(hs2, 0.0)); let ha = sqrt(max(q0, 0.0)); let hb = sqrt(max(hb2, 0.0));
+                let zs = select(-1e4, mix(w.a.z, w.b.z, ts) + hs, hs2 > 0.0);
+                let za = select(-1e4, w.a.z + ha, q0 > 0.0);
+                let zb = select(-1e4, w.b.z + hb, hb2 > 0.0);
+                let pa = za > zs;
+                var zt = select(zs, za, pa); var tw = select(ts, 0.0, pa); var hw = select(hs, ha, pa);
+                let pb = zb > zt;
+                zt = select(zt, zb, pb); tw = select(tw, 1.0, pb); hw = select(hw, hb, pb);
+                let hit = zt > -9e3;
+                let off = p - mix(w.a.xy, w.b.xy, tw);
+                let inv_r = 1.0 / max(mix(ra, rb, tw), 1e-3);
+                let nz = hw * inv_r;
+                z_pos = select(z_pos, zt, hit);
+                cloth_light = select(cloth_light, off.y * inv_r, hit);
+                cloth_grad = select(10.0, length(bone.xy * nz - bone.z * off * inv_r) / (len * max(nz, 0.04)), hit);
             }
             let along = dot(vec3f(p, z_pos) - w.a.xyz, bone) / len;
             col = wear(u.paint[part], col, along, len, cloth_light, aa, cloth_grad);
@@ -899,7 +892,7 @@ fn shade(at: vec2f, drape: DrapeHit) -> vec4f {
                 let surf_z = select(z_pos, select(best, mix(w.a.z, w.b.z, win_t), best < -9e3), part != BODY || u.head_u.w <= 0.5);
                 col = apply_coats(col, part, vec3f(p, surf_z), nrm, w, aa);
             }
-            col = wear(u.paint[part + 7], col, along, len, cloth_light, aa, cloth_grad);
+            col = wear(u.paint[part + 7], col, along, len, cloth_light, aa, 1.0);
         }
     }
 
