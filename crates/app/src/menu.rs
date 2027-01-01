@@ -8,6 +8,7 @@ pub const RANDOM: usize = 6;
 pub const UPDATE: usize = 7;
 pub const EXIT: usize = 8;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Menu {
     pub pet: bool,
     pub enabled: bool,
@@ -16,6 +17,11 @@ pub struct Menu {
     pub feeding: bool,
     pub dress: bool,
     pub ready: bool,
+}
+
+/// 这一项是不是开关（界面上要区分开和关两种状态）。
+pub fn is_toggle(id: usize) -> bool {
+    matches!(id, ENABLE | FOLLOW)
 }
 impl Menu {
     pub fn items(&self) -> Vec<(usize, &'static str, bool, bool)> {
