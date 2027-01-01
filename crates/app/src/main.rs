@@ -9,6 +9,7 @@ mod options;
 mod perf;
 mod platform;
 mod playback;
+mod prints;
 mod redraw;
 mod render;
 mod scene;

@@ -157,6 +157,7 @@ pub struct Quadruped {
     raised: Option<(V3, V3)>,
     starts: u32,
     worn: Dressed,
+    pub footwear: Option<String>,
 }
 
 fn tail_upright_target(p: &Pose) -> f32 {
@@ -179,6 +180,7 @@ impl Quadruped {
             tail_upright: tail_upright_target(&REST),
             starts: 0,
             worn: Dressed::default(),
+            footwear: None,
         }
     }
     pub fn set_outline(&mut self, width_scale: f32, color: Option<Rgb>) {
@@ -187,6 +189,7 @@ impl Quadruped {
     }
     pub(crate) fn wear(&mut self, on: &[(&Garment, [Rgb; 2])]) {
         self.worn = Dressed::new(on);
+        self.footwear = on.iter().find(|(g, _)| g.slot == crate::Slot::Feet).map(|(g, _)| g.id.clone());
     }
     fn extra_outline(&self) -> f32 {
         (self.spec.outline_width - self.base_outline_width).max(0.0)
