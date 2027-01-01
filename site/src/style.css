@@ -459,6 +459,36 @@ body.webgl-fallback #pet-canvas {
   display: none;
 }
 
+body.webgl-fallback #pg-sync-badge,
+body.webgl-fallback #hop-btn,
+body.webgl-fallback #track-switcher {
+  display: none !important;
+}
+
+body.webgl-fallback .pg-btn:disabled,
+body.webgl-fallback .move-chip:disabled,
+body.webgl-fallback .deck-tab:disabled,
+body.webgl-fallback .filter-chip:disabled,
+body.webgl-fallback .sub-chip:disabled,
+body.webgl-fallback .thumb-card:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
+}
+
+.pg-fallback-banner {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: #FEF3C7;
+  color: #3B1F04;
+  border: 2px solid #141923;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
 /* CHAPTER 1: HERO */
 .hero-section {
   position: relative;

@@ -601,10 +601,34 @@ class LandingApp {
     this.applyCursorClass();
     this.cursorToggle.disabled = true;
     this.cursorToggle.setAttribute('aria-checked', 'false');
+    this.hopBtn.disabled = true;
+    const syncBadge = document.getElementById('pg-sync-badge');
+    if (syncBadge) syncBadge.hidden = true;
+    this.pgFeedBtn.disabled = true;
+    this.pgBallBtn.disabled = true;
+    this.pgRandomBtn.disabled = true;
+    this.pgClearBtn.disabled = true;
     this.applyLanguage();
     this.renderPlaygroundControls();
+    this.syncFallbackPlaygroundControls();
     this.updateShowcaseFromScroll();
     this.renderDebugPanel();
+  }
+
+  private syncFallbackPlaygroundControls(): void {
+    if (!this.webglFailed) return;
+    const deckFallback = document.getElementById('pg-deck-fallback');
+    if (deckFallback) {
+      deckFallback.textContent = COPY[this.lang].playground.deckFallbackHint;
+      deckFallback.hidden = false;
+    }
+    this.pgSection
+      .querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+        '.pg-btn, .move-chip, .deck-tab, .filter-chip, .sub-chip, .thumb-card, .part-pill, .swatch-btn, .coat-reset-btn, input',
+      )
+      .forEach((el) => {
+        el.disabled = true;
+      });
   }
 
   private buildSectionPills(section: StageSection): boolean {
@@ -934,7 +958,12 @@ class LandingApp {
     setText('pg-title', t.playground.title);
     setText('pg-lead', t.playground.lead(this.counts));
     setText('pg-sync-text', t.playground.syncBadge);
-    setText('pg-arena-hint', t.playground.arenaHint);
+    setText('pg-arena-hint', this.webglFailed ? t.playground.arenaFallbackHint : t.playground.arenaHint);
+    const deckFallback = document.getElementById('pg-deck-fallback');
+    if (deckFallback) {
+      deckFallback.textContent = t.playground.deckFallbackHint;
+      deckFallback.hidden = !this.webglFailed;
+    }
     setText('pg-feed-btn', t.playground.feedBtn);
     setText('pg-ball-btn', this.pgState.ball.present ? t.playground.stowBallBtn : t.playground.tossBallBtn);
     setText('pg-random-btn', t.playground.randomBtn);
@@ -1588,6 +1617,7 @@ class LandingApp {
     this.renderGarmentColorEditor();
     this.renderCoatEditor();
     this.syncPlaygroundUiState();
+    this.syncFallbackPlaygroundControls();
     if (this.pgThumbActivated) {
       this.queueVisibleThumbnails();
     }

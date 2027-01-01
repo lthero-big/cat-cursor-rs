@@ -111,7 +111,7 @@ export const STAGE_BEATS: StageBeat[] = [
       name: 'Marmalade',
       chip1: 'Cat · Tabby',
       chip2: 'Gentle Sway',
-      blurb: 'Classic striped tabby built right on the live rig—chases, swats, and loafs on cue.',
+      blurb: 'Classic striped tabby running live—chases, swats, and loafs on cue.',
     },
   },
   {
@@ -355,14 +355,14 @@ export const STAGE_BEATS: StageBeat[] = [
       name: '眼镜',
       chip1: '眼镜 · 爱心眼镜',
       chip2: '保留帽子',
-      blurb: '接着架上粉色爱心眼镜。圆框、墨镜、海盗眼罩都挂在独立眼部槽位，不会顶掉帽子。',
+      blurb: '接着架上粉色爱心眼镜。圆框、墨镜、海盗眼罩都能和帽子一起戴，互不顶掉。',
     },
     en: {
       poster: 'ADD GLASSES',
       name: 'Glasses',
       chip1: 'Eyes · Heart Glasses',
       chip2: 'Hat Stays On',
-      blurb: 'Next, pink heart glasses snap onto the eye slot—round frames, shades, and eye patches never overwrite your hat.',
+      blurb: 'Next, pink heart glasses go right on—round frames, shades, and eye patches stack cleanly without replacing your hat.',
     },
   },
   {
@@ -390,15 +390,15 @@ export const STAGE_BEATS: StageBeat[] = [
       poster: '穿上衣服',
       name: '衣服',
       chip1: '衣服 · 火枪手罩衣',
-      chip2: '按需启用扩展管线',
-      blurb: '披上带金边垂摆的火枪手罩衣。需要扩展着色器的立体披风、裙摆与头套都在这一刻按需编译，绝不拖慢首屏。',
+      chip2: '衣摆随动作摆动',
+      blurb: '披上带金边的火枪手罩衣，跑动和蹦跳时下摆也会跟着自然晃动，不显僵硬。',
     },
     en: {
       poster: 'ADD OUTFIT',
       name: 'Outfit',
       chip1: 'Body · Musketeer Tabard',
-      chip2: 'On-Demand Extras Shader',
-      blurb: 'Layer on the trimmed musketeer tabard. Extended-shader garments like coats, drapes, and hoods compile on demand without slowing first paint.',
+      chip2: 'Flowing Hem',
+      blurb: 'Layer on the gold-trimmed musketeer tabard—its coat and hem swing naturally whenever your pet hops or runs.',
     },
   },
   {
@@ -466,15 +466,15 @@ export const STAGE_BEATS: StageBeat[] = [
       poster: '自定义毛色',
       name: '换毛色',
       chip1: '毛色 · 焦糖奶油',
-      chip2: '真实毛色槽位',
-      blurb: '衣服穿好还能直接改毛色：主毛色、浅色毛、脚爪、耳内与鼻子按角色真实部位拆分，往回滑立刻还原黑白燕尾服。',
+      chip2: '各部位分别调色',
+      blurb: '衣服穿好还能直接改毛色：主毛色、浅色毛、脚爪、耳内与鼻子都能分别调成喜欢的颜色，往回滑立刻还原黑白燕尾服。',
     },
     en: {
       poster: 'CUSTOM COAT',
       name: 'Coat Color',
       chip1: 'Coat · Caramel Cream',
-      chip2: 'Real Color Slots',
-      blurb: 'Recolor any quadruped coat slot—primary fur, markings, paws, inner ears, and nose—and scroll back to reverse cleanly.',
+      chip2: 'Tint Each Fur Area',
+      blurb: 'Recolor main fur, markings, paws, inner ears, and nose individually—and scroll back anytime to return to classic black and white.',
     },
   },
 
@@ -506,15 +506,15 @@ export const STAGE_BEATS: StageBeat[] = [
       poster: '走过留脚印',
       name: '脚印漫步',
       chip1: '雪地 / 湿印 / 泥印',
-      chip2: '按骨骼落爪印下',
-      blurb: '脱掉雨靴迈开脚步，每只爪子落地都会按物种印下真实脚印——下方可切换雪地、湿印与泥印，光标宠物走动也会一起留痕。',
+      chip2: '踩到哪儿印在哪儿',
+      blurb: '脱掉雨靴迈开脚步，小爪子每踩一步都会按动物脚型印下脚印——下方可切换雪地、湿印与泥印，光标宠物走动也会一起留痕。',
     },
     en: {
       poster: 'PAW PRINTS',
       name: 'Footprints',
       chip1: 'Snow · Wet · Mud',
-      chip2: 'Real Paw Contacts',
-      blurb: 'Every step stamps species-matched footprints right where the paws touch down—switch snow, wet, or mud below as your cursor pet leaves tracks too.',
+      chip2: 'Stamps Every Step',
+      blurb: 'Every step stamps species-matched footprints right where the paws land—switch snow, wet, or mud below as your cursor pet leaves tracks too.',
     },
   },
   {
@@ -543,14 +543,14 @@ export const STAGE_BEATS: StageBeat[] = [
       poster: '左右扭动',
       name: '左右扭动',
       chip1: '闲置小动作 · 安静',
-      chip2: '骨骼弹簧过渡',
+      chip2: '动作衔接自然',
       blurb: '光标停下歇一会儿，它会跟着节拍轻轻左右摇晃身体和尾巴，随时移动鼠标都能平滑衔接跑动，不硬切。',
     },
     en: {
       poster: 'GENTLE SWAY',
       name: 'Sway',
       chip1: 'Idle Move · Calm',
-      chip2: 'Spring-Blended Rig',
+      chip2: 'Smooth Blending',
       blurb: 'When your pointer rests, it sways side to side with its tail—and smoothly blends right back into a run the instant you move.',
     },
   },
@@ -875,6 +875,8 @@ export interface CopyBundle {
     title: string;
     lead: (counts: CatalogCounts) => string;
     arenaHint: string;
+    arenaFallbackHint: string;
+    deckFallbackHint: string;
     syncBadge: string;
     feedBtn: string;
     tossBallBtn: string;
@@ -937,20 +939,20 @@ export const COPY: Record<Lang, CopyBundle> = {
     cursorLabel: '切换整页宠物光标开关',
     touchHint: '轻点页面任意位置，小宠会跑过去找你',
     langSwitch: 'EN',
-    heroEyebrow: 'RUST + WGPU 实时渲染 · 就在此页运行',
+    heroEyebrow: '正在此页实时运行 · 不是录播视频',
     heroLines: ['一只小宠', '跟着光标', '住进桌面'],
     heroLead: (c) =>
-      `这只追着你鼠标跑的小家伙不是视频，而是真正的 DeskPaw 引擎。内置 ${c.characters} 只动物、${c.outfits} 件服饰与 ${c.idleMoves} 种闲置小动作，首版面向 Windows 10/11。`,
+      `这只追着你鼠标跑的小家伙不是视频，而是正在网页里实时运行的 DeskPaw 桌宠。内置 ${c.characters} 只动物、${c.outfits} 件服饰与 ${c.idleMoves} 种闲置小动作，首版面向 Windows 10/11。`,
     downloadSoon: 'Windows 版 · 即将发布',
     downloadNote: '首个正式版发布前暂不开放下载',
     exploreBtn: '往下滑看展示',
     playgroundJumpBtn: '直接去体验区',
-    fallbackNotice: '当前浏览器未启用 WebGL，已切换为真实引擎预渲染静态图，内容与按钮均可正常使用。',
+    fallbackNotice: '当前浏览器未启用 WebGL，无法运行实时宠物光标与互动体验区；页面已切换为静态预览图，文字介绍、切换展示与链接均可正常浏览。',
     reducedNotice: '已检测到“减少动态效果”，已关闭滚动动画；点击下方按钮可直接切换各阶段与动物。',
     sectionEyebrows: {
       animals: '01 换动物 · 向下滚动连续切换',
       outfits: '02 换装与毛色 · 同舞台逐层穿戴',
-      actions: '03 动作与脚印 · 骨骼平滑过渡',
+      actions: '03 动作与脚印 · 动作衔接自然流畅',
     },
     sectionHints: {
       animals: '往下滑转身换下一只，往回滑原路倒回；光标旁的小宠同步变身',
@@ -966,11 +968,13 @@ export const COPY: Record<Lang, CopyBundle> = {
     hopBtn: '蹦一下',
     trackLabels: { snow: '雪地脚印', wet: '湿脚印', mud: '泥脚印' },
     playground: {
-      eyebrow: '04 实时互动体验区 · 数据直读项目核心',
+      eyebrow: '04 实时互动体验区 · 现做现玩',
       title: '亲手搭配，直接玩起来',
       lead: (c) =>
-        `直接运行在浏览器里的简化桌宠工作台：从 ${c.characters} 只内置动物、${c.outfits} 件服饰与 ${c.sets} 套主题搭配中自由组合，修改毛色、喂小鱼干、扔毛线球——选好的样子实时同步到光标宠物。`,
+        `直接打开就能玩的简化桌宠工作台：从 ${c.characters} 只内置动物、${c.outfits} 件服饰与 ${c.sets} 套主题搭配中自由组合，修改毛色、喂小鱼干、扔毛线球——选好的样子实时同步到光标宠物。`,
       arenaHint: '点击小宠可互动，扔出毛线球后可拖动甩出或看它自己追着拍打',
+      arenaFallbackHint: '当前浏览器未启用 WebGL，互动体验区暂不可用；请在支持 WebGL 的浏览器中打开以体验换装、喂食与毛线球。',
+      deckFallbackHint: '当前浏览器未启用 WebGL，无法实时预览换装、改毛色与互动按钮；开启 WebGL 后即可直接体验。',
       syncBadge: '已同步至光标宠物',
       feedBtn: '喂小鱼干',
       tossBallBtn: '丢毛线球',
@@ -984,44 +988,44 @@ export const COPY: Record<Lang, CopyBundle> = {
       primaryColor: '主色',
       secondaryColor: '辅色',
       coatResetBtn: '恢复默认毛色',
-      coatUnsupported: '图片角色不支持单独修改毛色。',
+      coatUnsupported: '当前角色没有可单独修改的毛色部位。',
       hexLabel: '十六进制色值',
-      emptySlotHint: '点击任意服装图片即可穿上，再点一次脱下；穿戴带前置要求的部件会自动配齐内搭。',
+      emptySlotHint: '点击任意服装图片即可穿上，再点一次脱下；需要搭配内搭的部件会自动补齐。',
       quickMovesLabel: '试个动作',
     },
     ending: {
-      featuresEyebrow: '核心特色 · 均已在当前程序实现',
+      featuresEyebrow: '主要特色',
       featuresTitle: '轻巧顺手，每一处都为长期挂在桌面设计',
       features: (c) => [
         {
-          tag: 'RUST + WGPU',
-          title: '真实骨骼渲染，拒绝硬切',
-          body: '四足角色由程序骨骼与着色器实时绘制，动作之间由弹簧平滑衔接；按包围盒剪裁着色面积，静止与跑动都保持低开销。',
+          tag: '流畅轻量',
+          title: '动作衔接自然，不硬切',
+          body: '跑动、转身、打滚、伸懒腰与闲置小动作之间自然过渡，光标停下也能流畅活动；画面只重绘宠物所在的一小块区域，长期开着也轻巧省电。',
         },
         {
           tag: `${c.characters} 只动物 · ${c.outfits} 件服饰`,
-          title: '看图换装、改毛色、导入图片',
-          body: `内置 ${c.characters} 只猫狗与小动物，${c.outfits} 件跨 7 个部位的服饰与 ${c.sets} 套主题搭配；支持逐部位自定义毛色与描边，也能导入本地 PNG 当图片桌宠。`,
+          title: '看图换装、改毛色与主题搭配',
+          body: `内置 ${c.characters} 只猫、狗、狐狸、兔子、小熊与仓鼠，${c.outfits} 件跨 7 个部位的服饰与 ${c.sets} 套主题搭配；点图片就能穿脱，还能保存命名搭配、自定义毛色与描边。`,
         },
         {
           tag: '跟随 / 桌宠双模式',
           title: '喂食、丢球、脚印与闲置小动作',
-          body: `默认跟随光标，也能随时放回桌面任意角落；右键宠物打开自绘快捷菜单，支持喂小鱼干、扔毛线球、雪地/湿/泥脚印、4 种闲置玩具与 ${c.idleMoves} 种闲置小动作。`,
+          body: `默认跟随光标，也能随时放到桌面任意角落陪着你；右键宠物打开自绘快捷菜单，支持喂小鱼干、扔毛线球、雪地/湿/泥脚印、4 种闲置玩具（毛线球、发条老鼠、羽毛、毛绒小鱼）与 ${c.idleMoves} 种闲置小动作。`,
         },
         {
-          tag: '独立内容包',
-          title: '动物与服装单独更新',
-          body: '基于已有骨骼与形状的新动物、新服装通过 Ed25519 签名内容包分发，无需重新安装整个软件；启动在后台校验，不阻塞首帧。',
+          tag: '独立内容更新',
+          title: '新动物与新衣服可单独更新',
+          body: '以后新增的动物与服饰会以经过数字签名校验的内容包单独推送，不用重新安装整个软件；在后台检查和加载，不耽误打开使用。',
         },
         {
           tag: '可控且克制',
-          title: '精确点击、多屏与全局热键',
-          body: '支持隐藏系统箭头时保留点击圆点；提供 wgpu 与分层窗口两种显示方式，随时用托盘或 Ctrl+Alt+Shift+C 开关，设置与数值均可直接输入。',
+          title: '不挡点击、多屏适配与快捷键',
+          body: '宠物画面点击穿透，隐藏系统箭头时可选保留点击位置小圆点；提供两种窗口显示方式，随时用托盘或 Ctrl+Alt+Shift+C 开关，颜色与滑块数值都能直接输入。',
         },
         {
           tag: '透明合规',
           title: '来源清晰，无统计零上传',
-          body: '自编代码采用 MITNC-1.1 公开；动物音效均逐条核对自 CC0 / 公有领域真实录音或自合成，隐私边界写明在程序与文档里。',
+          body: '自编代码采用 MITNC-1.1 公开；动物叫声与呼噜均逐条核对自 CC0 / 公有领域真实录音或自合成，隐私边界写明在程序与文档里。',
         },
       ],
       privacyEyebrow: '隐私承诺',
@@ -1029,7 +1033,7 @@ export const COPY: Record<Lang, CopyBundle> = {
       privacyCards: [
         {
           title: '只在检查与下载更新时联网',
-          body: '程序不收集任何使用统计，不上传设备信息、设置或本地文件。设置页“更新”一栏可随时关闭自动更新；关闭后完全不发起网络请求。',
+          body: '程序不收集任何使用统计，不上传设备信息、设置或本地文件。设置页“更新”一栏可随时关闭自动更新；关闭后只有你手动点击“检查更新”时才联网。',
         },
         {
           title: '键盘互动默认关闭，不记录按键',
@@ -1037,16 +1041,16 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           title: '官网零第三方请求与跟踪',
-          body: '本页面不接入任何统计脚本、广告像素或第三方字体 CDN。WebAssembly 引擎与 OFL 字体均随站本地分发，打开即在本地浏览器内运行。',
+          body: '本页面不接入任何统计脚本、广告像素或第三方字体网址。互动程序与字体都随网站一起提供，打开后就在你的浏览器本地运行。',
         },
       ],
       sysEyebrow: '系统要求与下载',
       sysTitle: '先做好 Windows 10/11，再走向更多平台',
       sysList: [
         '操作系统：Windows 10 / Windows 11（64 位）',
-        '图形显示：默认 wgpu（DirectX 12 / Vulkan），亦提供 --display layered 兼容模式',
+        '图形显示：默认 DirectX 12 硬件加速（无显卡时自动降级，亦提供 --display layered 兼容模式）',
         '配置文件：保存在 %LOCALAPPDATA%\\DeskPaw，单文件免安装运行',
-        '架构预留：共用核心与渲染已与系统层分离，macOS 支持安排在首个正式版之后',
+        '后续计划：共用部分已与系统层分离，macOS 支持安排在首个正式版之后',
       ],
       downloadCardTitle: 'Windows 首个正式版准备中',
       downloadCardBody: '当前正在首个正式版发布前的收尾与实机打磨阶段，正式发布后将在此开放下载；欢迎先在上方体验区试玩，或到 GitHub 查看源码与进度。',
@@ -1055,23 +1059,19 @@ export const COPY: Record<Lang, CopyBundle> = {
       faq: (c) => [
         {
           q: '开着 DeskPaw 会挡住按钮或影响选中文字吗？',
-          a: '不会。桌面宠物窗口默认点击穿透，文字上会自动缩小避让；隐藏系统箭头时也可开启点击位置小圆点。需要暂时收起时，按 Ctrl+Alt+Shift+C 或在托盘一键关闭。',
+          a: '不会。桌面宠物窗口默认点击穿透，不影响点击按钮或选中文字；隐藏系统箭头时也可开启点击位置小圆点。需要暂时收起时，按 Ctrl+Alt+Shift+C 或在托盘一键关闭。',
         },
         {
           q: '键盘互动会记录我输入的密码或聊天内容吗？',
-          a: '绝对不会。键盘互动默认关闭，关闭时根本不监听键盘；开启后只按物理位置区分约 15 个小键盘区域，具体键值立刻丢弃，既不写入日志也不会离开本机。',
+          a: '绝对不会。键盘互动默认关闭，关闭时根本不监听键盘；开启后只按物理位置区分约 15 个小键盘区域，具体按键立刻丢弃，既不写入日志也不会离开本机。',
         },
         {
           q: '以后新增动物或衣服，需要重新下载整个软件吗？',
-          a: '不需要重装整个程序。DeskPaw 已支持经过 Ed25519 验签的独立内容包，新配色、基于已有骨骼的新动物和已有形状的新服饰可以单独更新；只有涉及新骨骼或新功能时才需要更新软件。',
-        },
-        {
-          q: '可以把自己的图片做成桌面宠物吗？',
-          a: '可以。在设置窗口“角色”页可以直接导入本地 PNG 图片作为自定义桌宠。图片角色保留原图画面，不支持骨骼换装与改毛色。',
+          a: '不需要重装整个程序。DeskPaw 已支持经过数字签名校验的独立内容包，新动物和新服饰可以单独更新；只有涉及新功能或全新动作形态时才需要更新软件。',
         },
         {
           q: '现在有多少动物和衣服？之后还会加吗？',
-          a: `当前程序已内置 ${c.characters} 只动物、${c.outfits} 件可单独混搭的服饰、${c.sets} 套主题搭配和 ${c.idleMoves} 种闲置小动作；后续新角色与服饰会通过仓库更新或内容包持续补充。`,
+          a: `当前程序已内置 ${c.characters} 只动物、${c.outfits} 件可单独混搭的服饰、${c.sets} 套主题搭配和 ${c.idleMoves} 种闲置小动作；后续新角色与服饰会通过更新或内容包持续补充。`,
         },
         {
           q: '为什么现在下载按钮还不能点？',
@@ -1081,7 +1081,7 @@ export const COPY: Record<Lang, CopyBundle> = {
     },
     footerTitle: '轻巧留在桌面，不打扰手头的事。',
     footerStats: (c) =>
-      `数据直接读取自核心代码：${c.characters} 个内置角色 · ${c.outfits} 件可搭配服饰 · ${c.sets} 套内置主题搭配 · ${c.idleMoves} 种闲置小动作 · ${c.acts} 种状态动作。`,
+      `当前内置：${c.characters} 只动物 · ${c.outfits} 件可搭配服饰 · ${c.sets} 套主题搭配 · ${c.idleMoves} 种闲置小动作 · ${c.acts} 种动作状态。`,
     footerPrivacy: '只在检查和下载更新时联网，不上传任何数据；键盘互动默认关闭，不记录按了什么键；本页不加载第三方脚本或统计跟踪。',
     footerNoticeHeading: '参考与移植来源（NOTICE.md）',
     footerNoticeBody:
@@ -1110,25 +1110,25 @@ export const COPY: Record<Lang, CopyBundle> = {
     cursorLabel: 'Toggle full-page pet cursor',
     touchHint: 'Tap anywhere on the page and the pet will run over',
     langSwitch: '中文',
-    heroEyebrow: 'LIVE RUST + WGPU ENGINE · RUNNING IN THIS TAB',
+    heroEyebrow: 'RUNNING LIVE RIGHT IN THIS PAGE · NOT A VIDEO',
     heroLines: ['A TINY PET', 'THAT CHASES', 'YOUR CURSOR'],
     heroLead: (c) =>
-      `The pet chasing your pointer right now is the real DeskPaw engine compiled to WebAssembly—not a video. ${c.characters} built-in animals, ${c.outfits} outfit pieces, and ${c.idleMoves} idle moves, coming first to Windows 10/11.`,
+      `The pet chasing your pointer right now isn't a video—it's a live DeskPaw pet running right in this tab. ${c.characters} built-in animals, ${c.outfits} outfit pieces, and ${c.idleMoves} idle moves, coming first to Windows 10/11.`,
     downloadSoon: 'Windows · Coming Soon',
     downloadNote: 'Downloads open with the first v1.0 release',
     exploreBtn: 'Scroll the Showcase',
     playgroundJumpBtn: 'Jump to Playground',
-    fallbackNotice: 'WebGL is unavailable in this browser. Showing pre-rendered stills from the real engine; all controls remain usable.',
+    fallbackNotice: 'WebGL is unavailable in this browser, so the live pet cursor and interactive playground cannot run. Showing static previews instead; all text, showcase switching, and links remain readable.',
     reducedNotice: 'Reduced motion is enabled. Scroll animations are paused; pick any beat or animal below.',
     sectionEyebrows: {
       animals: '01 ANIMALS · SCROLL TO SWAP CONTINUOUSLY',
       outfits: '02 OUTFITS & COAT · LAYERED ON THE SAME STAGE',
-      actions: '03 ACTIONS & FOOTPRINTS · SPRING-BLENDED RIG',
+      actions: '03 ACTIONS & FOOTPRINTS · SMOOTH NATURAL MOTION',
     },
     sectionHints: {
       animals: 'Scroll down to hop-spin into the next animal, scroll back to reverse—your cursor pet matches live',
       outfits: 'Scroll to layer a hat, glasses, outfit, shoes, and custom coat colors—scroll back to reverse step by step',
-      actions: 'Real paw contacts stamp snow, wet, or mud tracks while showcasing built-in idle animations',
+      actions: 'Every paw step leaves snow, wet, or mud tracks while showcasing built-in idle animations',
     },
     sectionHintReduced: 'Pick any animal, outfit step, or action below—your cursor pet updates live',
     sectionCounters: {
@@ -1139,11 +1139,13 @@ export const COPY: Record<Lang, CopyBundle> = {
     hopBtn: 'Hop!',
     trackLabels: { snow: 'Snow Prints', wet: 'Wet Prints', mud: 'Mud Prints' },
     playground: {
-      eyebrow: '04 LIVE PLAYGROUND · READS REAL PROJECT DATA',
+      eyebrow: '04 LIVE PLAYGROUND · TRY IT RIGHT HERE',
       title: 'Dress, recolor, feed & play right here',
       lead: (c) =>
         `A live mini DeskPaw studio in your browser: pick from all ${c.characters} built-in animals, ${c.outfits} mix-and-match pieces, and ${c.sets} theme sets, customize coat colors, drop dried fish, or toss a yarn ball—every change syncs straight to your cursor pet.`,
       arenaHint: 'Click the pet to interact, or toss a yarn ball to drag, fling, and watch it pounce',
+      arenaFallbackHint: 'WebGL is unavailable in this browser, so the interactive playground is paused. Open this page in a WebGL-enabled browser to dress up, feed, and toss the yarn ball.',
+      deckFallbackHint: 'Interactive dress-up, coat coloring, and play controls require WebGL, which is unavailable in this browser.',
       syncBadge: 'Synced to Cursor Pet',
       feedBtn: 'Feed Fish',
       tossBallBtn: 'Toss Yarn Ball',
@@ -1157,44 +1159,44 @@ export const COPY: Record<Lang, CopyBundle> = {
       primaryColor: 'Primary',
       secondaryColor: 'Accent',
       coatResetBtn: 'Reset Coat',
-      coatUnsupported: 'Imported picture characters keep their original PNG artwork and do not have coat color slots.',
+      coatUnsupported: 'This pet does not have separate fur colors to customize.',
       hexLabel: 'Hex Color',
-      emptySlotHint: 'Click any garment preview to wear it, click again to remove. Dependent pieces auto-equip their base layer.',
+      emptySlotHint: 'Click any garment preview to wear it, click again to remove. Pieces that need an under-layer add it automatically.',
       quickMovesLabel: 'Try a move',
     },
     ending: {
-      featuresEyebrow: 'BUILT-IN FEATURES · ALL IN THE CURRENT APP',
+      featuresEyebrow: 'KEY FEATURES',
       featuresTitle: 'Lightweight by design, ready to live on your desktop',
       features: (c) => [
         {
-          tag: 'RUST + WGPU',
-          title: 'Live Procedural Rig, No Hard Cuts',
-          body: 'Quadruped pets render live on a spring-blended rig with tight bounding-box scissor culling so animations stay fluid while GPU usage stays tiny.',
+          tag: 'SMOOTH & LIGHT',
+          title: 'Fluid Motion With No Hard Cuts',
+          body: 'Running, turning, rolling, stretching, and idle moves blend seamlessly into one another, and only the small area around your pet is redrawn to keep everyday resource usage low.',
         },
         {
           tag: `${c.characters} PETS · ${c.outfits} PIECES`,
-          title: 'Visual Wardrobe, Coat Colors & Custom PNGs',
-          body: `Includes ${c.characters} built-in animals, ${c.outfits} mix-and-match garments across 7 slots, ${c.sets} theme sets, per-slot coat & outline coloring, plus local PNG pet import.`,
+          title: 'Visual Wardrobe, Coat Colors & Theme Sets',
+          body: `Includes ${c.characters} built-in cats, dogs, fox, bunny, bear, and hamster, ${c.outfits} mix-and-match pieces across 7 areas, and ${c.sets} theme sets—click thumbnails to dress up, save named looks, and recolor fur or outlines.`,
         },
         {
-          tag: 'CURSOR / DESKTOP MODES',
-          title: 'Feed, Toss Yarn, Footprints & Idle Moves',
-          body: `Follows your cursor or lounges anywhere on screen with a custom-drawn pet right-click menu—feed dried fish, toss a yarn ball, leave snow/wet/mud tracks, and play ${c.idleMoves} idle moves or 4 idle toys.`,
+          tag: 'CURSOR / DESKTOP',
+          title: 'Feed, Toss Yarn, Footprints & Idle Play',
+          body: `Follows your cursor or lounges anywhere on screen with a custom-drawn right-click menu—feed dried fish, toss a yarn ball, leave snow, wet, or mud tracks, and enjoy 4 idle toys (yarn ball, wind-up mouse, feather, plush fish) plus ${c.idleMoves} idle moves.`,
         },
         {
-          tag: 'CONTENT PACKS',
+          tag: 'SEPARATE UPDATES',
           title: 'Update Pets & Outfits Independently',
-          body: 'New animals and garments built on existing rigs ship as Ed25519-signed content packs verified on a background thread—no full app reinstall required.',
+          body: 'New animals and outfits arrive as digitally verified content packs without reinstalling the whole app, checking and loading quietly in the background.',
         },
         {
-          tag: 'NEVER IN YOUR WAY',
+          tag: 'OUT OF YOUR WAY',
           title: 'Click-Through, Multi-Monitor & Hotkey',
-          body: 'Click-through overlay with an optional precision click dot, wgpu or layered display modes, instant Ctrl+Alt+Shift+C toggle, and direct numeric input for every slider and hex color.',
+          body: 'Click-through overlay with an optional click-point dot when hiding the system arrow, two display modes, instant Ctrl+Alt+Shift+C toggle, and direct typing for every slider and color.',
         },
         {
-          tag: 'HONEST & OPEN',
+          tag: 'HONEST & CLEAR',
           title: 'Clear Attribution, Zero Telemetry',
-          body: 'Original DeskPaw code is published under MITNC-1.1. Animal audio uses verified CC0 / public domain recordings or synthesized sounds, with full provenance documented.',
+          body: 'Original DeskPaw code is published under MITNC-1.1. Animal audio uses verified CC0 / public domain recordings or synthesized sounds, with full credits listed.',
         },
       ],
       privacyEyebrow: 'PRIVACY COMMITMENT',
@@ -1202,7 +1204,7 @@ export const COPY: Record<Lang, CopyBundle> = {
       privacyCards: [
         {
           title: 'Network Access Strictly for Updates',
-          body: 'DeskPaw connects only to check for and download signed app or content-pack updates, and never uploads user data. Turn off auto-update in settings for 100% offline use.',
+          body: 'DeskPaw connects only to check for and download signed app or content updates, and never uploads user data. Turn off auto-update anytime in Settings; once off, it connects only when you manually click "Check for updates".',
         },
         {
           title: 'Keyboard Interaction Off by Default, No Keys Logged',
@@ -1210,25 +1212,25 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           title: 'Zero Analytics on This Website',
-          body: 'This landing page makes zero third-party requests—no trackers, cookies, or external font CDNs. The WebAssembly engine and OFL fonts are bundled right alongside the page.',
+          body: 'This landing page makes zero third-party requests—no trackers, cookies, or external font links. Everything needed to run the live pets and display fonts is hosted right alongside the page.',
         },
       ],
       sysEyebrow: 'SYSTEM REQUIREMENTS & DOWNLOAD',
       sysTitle: 'Built for Windows 10/11 first',
       sysList: [
         'OS: Windows 10 / Windows 11 (64-bit)',
-        'Graphics: wgpu (DirectX 12 / Vulkan) by default, plus --display layered compatibility mode',
+        'Graphics: Hardware-accelerated DirectX 12 by default (falls back automatically when no GPU is available, plus a --display layered compatibility mode)',
         'Storage: Single portable executable; settings stored locally in %LOCALAPPDATA%\\DeskPaw',
-        'Roadmap: Core and rendering are decoupled from Windows APIs; macOS is planned after v1.0',
+        'Roadmap: Shared core is separated from Windows code; macOS is planned after v1.0',
       ],
       downloadCardTitle: 'Windows v1.0 Release Coming Soon',
-      downloadCardBody: 'We are wrapping up final real-hardware verification and polish before v1.0. Try the live WebAssembly playground above or follow progress on GitHub.',
+      downloadCardBody: 'We are wrapping up final real-hardware verification and polish before v1.0. Try the live playground above or follow progress on GitHub.',
       faqEyebrow: 'FAQ',
       faqTitle: 'Common Questions',
       faq: (c) => [
         {
           q: 'Will DeskPaw block my clicks, text selection, or slow down my PC?',
-          a: 'No. The overlay is click-through, shrinks politely near text, and scissors GPU shading tightly to the pet bounds. You can keep a crisp click-point dot or toggle DeskPaw anytime with Ctrl+Alt+Shift+C.',
+          a: 'No. The pet overlay is click-through, so buttons and text selection work normally underneath, and only the small area around the pet is redrawn. You can keep a crisp click-point dot or toggle DeskPaw anytime with Ctrl+Alt+Shift+C.',
         },
         {
           q: 'Does keyboard interaction record passwords or what I type?',
@@ -1236,15 +1238,11 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           q: 'Will I need to reinstall the whole app for new animals and outfits?',
-          a: 'Not for content built on existing rigs and garment shapes. DeskPaw supports Ed25519-signed content packs so new outfits and animals can update separately; only new rigs or engine features require an app update.',
-        },
-        {
-          q: 'Can I import my own picture as a desktop pet?',
-          a: 'Yes—open Settings → Characters to import any local PNG image as a picture pet. Picture pets keep their original artwork and do not support rig outfits or coat recoloring.',
+          a: 'Not for new animals and outfits built on existing styles. DeskPaw supports digitally verified content packs so pets and garments can update separately; only brand-new features or motion types require an app update.',
         },
         {
           q: 'How many animals and outfits are included right now?',
-          a: `Right now the core ships with ${c.characters} built-in animals, ${c.outfits} individual garment pieces, ${c.sets} theme sets, and ${c.idleMoves} idle moves—all read directly from the project data.`,
+          a: `Right now DeskPaw includes ${c.characters} built-in animals, ${c.outfits} individual garment pieces, ${c.sets} theme sets, and ${c.idleMoves} idle moves—with more planned via future updates and content packs.`,
         },
         {
           q: 'Why is the download button disabled?',
@@ -1254,7 +1252,7 @@ export const COPY: Record<Lang, CopyBundle> = {
     },
     footerTitle: 'Lightweight company for your desktop, never in the way.',
     footerStats: (c) =>
-      `Read live from cat-core: ${c.characters} built-in characters · ${c.outfits} outfit pieces · ${c.sets} theme sets · ${c.idleMoves} idle moves · ${c.acts} animation states.`,
+      `Built in right now: ${c.characters} animals · ${c.outfits} outfit pieces · ${c.sets} theme sets · ${c.idleMoves} idle moves · ${c.acts} expressions and actions.`,
     footerPrivacy:
       'Connects only to check for and download updates, never uploads data; keyboard interaction is off by default and discards keys immediately. Zero trackers on this site.',
     footerNoticeHeading: 'Attribution & Porting (NOTICE.md)',
