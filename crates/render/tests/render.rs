@@ -438,7 +438,7 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
     let mut lock = one_at_a_time();
     let gpu = lock.fast();
     let quadrupeds: Vec<_> = builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect();
-    assert_eq!(quadrupeds.len(), 20);
+    assert_eq!(quadrupeds.len(), 19);
 
     // 1. 全部四足角色：正面与侧面完全看不见（与无「x」逐像素相同）；背面在 1.0 与默认 0.72 缩放下都清晰可见、四象限完整且落在臀部球内。
     for c in &quadrupeds {

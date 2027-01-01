@@ -285,6 +285,31 @@ impl Settings {
         let next = !self.idle_move_enabled(id);
         self.set_idle_move_enabled(id, next);
     }
+    /// Consume the retired character's keys once, keeping each existing Midnight override.
+    fn migrate_santa(&mut self) -> bool {
+        let selected = self.selected == "santa";
+        let outfit = self.outfits.remove("santa");
+        let coat = self.coats.remove("santa");
+        if !selected && outfit.is_none() && coat.is_none() {
+            return false;
+        }
+        if selected {
+            self.selected = "midnight".into();
+        }
+        self.outfits.entry("midnight").or_insert_with(|| {
+            outfit.unwrap_or_else(|| {
+                serde_json::json!({
+                    "schema_version": 1,
+                    "head": {"item": "santa-hat", "colors": ["D8392F"]}
+                })
+            })
+        });
+        if let Some(coat) = coat {
+            self.coats.entry("midnight".into()).or_insert(coat);
+        }
+        true
+    }
+
     fn normalize(&mut self) {
         fn bounded(x: f64, min: f64, max: f64, default: f64) -> f64 {
             if x.is_nan() {
@@ -553,6 +578,9 @@ impl Store {
         let dir = dir.as_ref().canonicalize()?;
         let mut settings: Settings = load(&dir, SETTINGS)?;
         settings.normalize();
+        if settings.migrate_santa() {
+            write_json(&dir, SETTINGS, &settings)?;
+        }
         let characters = load(&dir, CHARACTERS)?;
         let (tx, rx) = mpsc::channel();
         let root = dir.clone();

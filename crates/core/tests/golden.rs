@@ -17,11 +17,17 @@ fn still_poses_match_upstream() {
     let mut lines = 0;
     for line in include_str!("golden/stills.txt").lines() {
         let w: Vec<&str> = line.split(' ').collect();
-        let c = all.iter().find(|c| c.id == w[0]).unwrap();
+        let (id, hat) = w[0].split_once('+').map_or((w[0], None), |(id, hat)| (id, Some(hat)));
+        let c = all.iter().find(|c| c.id == id).unwrap();
         let (act, t, h): (usize, f32, f32) = (w[1].parse().unwrap(), w[2].parse().unwrap(), w[3].parse().unwrap());
         let want: Vec<f64> = w[4..].iter().map(|x| x.parse().unwrap()).collect();
         let state = State::still(Act::ALL[act], t, h, 1.6);
         let mut puppet = Puppet::new(c);
+        if let Some(hat) = hat {
+            let mut outfit = Outfit::default();
+            outfit.set(Slot::Head, Some(Worn::new(hat)));
+            assert!(puppet.wear(&outfit, Wardrobe::builtin()).is_empty());
+        }
         puppet.snap(&state);
         let Drawing::Rig(f) = puppet.draw(&state) else { panic!("{} 不是骨骼角色", c.id) };
         let mut got = vec![0.0f64; 20];
