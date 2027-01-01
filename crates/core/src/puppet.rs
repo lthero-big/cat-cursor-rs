@@ -27,11 +27,14 @@ pub enum Drawing {
 
 impl Puppet {
     pub fn new(c: &Character) -> Self {
+        Self::with_wardrobe(c, Wardrobe::builtin())
+    }
+    pub fn with_wardrobe(c: &Character, wardrobe: &Wardrobe) -> Self {
         let mut p = match &c.look {
             Look::Quadruped(s) => Puppet::Quadruped(Box::new(Quadruped::new((**s).clone()))),
             Look::Picture(s) => Puppet::Picture(s.clone(), None),
         };
-        p.wear(&c.outfit, Wardrobe::builtin());
+        p.wear(&c.outfit, wardrobe);
         p
     }
     /// 换上一整套，替换身上原有的。返回穿不上的服装和原因；图片角色不能换装，什么也不做。
@@ -49,6 +52,33 @@ impl Puppet {
     pub fn set_outline(&mut self, width_scale: f32, color: Option<Rgb>) {
         if let Puppet::Quadruped(q) = self {
             q.set_outline(width_scale, color);
+        }
+    }
+    /// 平滑替换外观：同体型时保留当前姿势和动画进度，跨体型时才重建。
+    pub fn replace_look(
+        &mut self,
+        c: &Character,
+        wardrobe: &Wardrobe,
+        outline_width: f32,
+        outline_color: Option<Rgb>,
+        outfit: &Outfit,
+        state: &State,
+    ) {
+        match (self, &c.look) {
+            (Puppet::Quadruped(q), Look::Quadruped(s)) => {
+                q.update_spec((**s).clone(), outline_width, outline_color);
+                let (on, _) = outfit.dress(wardrobe);
+                q.wear(&on);
+            }
+            (Puppet::Picture(spec, _), Look::Picture(s)) => {
+                *spec = s.clone();
+            }
+            (this, _) => {
+                *this = Puppet::with_wardrobe(c, wardrobe);
+                this.wear(outfit, wardrobe);
+                this.set_outline(outline_width, outline_color);
+                this.snap(state);
+            }
         }
     }
     /// 就地更新毛色覆盖，不重建身体；图片角色不支持，什么也不做。

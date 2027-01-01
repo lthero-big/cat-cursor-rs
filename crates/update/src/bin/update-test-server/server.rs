@@ -68,7 +68,7 @@ fn serve(mut stream: TcpStream, root: PathBuf, fault: Fault, log: Arc<Mutex<Vec<
     let Some(mut body) = name.and_then(|n| std::fs::read(root.join(n)).ok()) else {
         return write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     };
-    let fault = if path.ends_with(".exe") { fault } else { Fault::None };
+    let fault = if path.ends_with(".exe") || path.ends_with(".paw") { fault } else { Fault::None };
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
     let half = body.len() / 2;
     match fault {

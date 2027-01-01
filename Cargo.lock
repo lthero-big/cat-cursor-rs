@@ -264,7 +264,9 @@ dependencies = [
 name = "cat-update"
 version = "0.1.0"
 dependencies = [
+ "cat-core",
  "ed25519-dalek",
+ "image",
  "serde",
  "serde_json",
  "sha2",

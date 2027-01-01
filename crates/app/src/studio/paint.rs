@@ -135,6 +135,10 @@ impl Canvas {
     /// 换一个显卡设备，图片都重新画。
     pub fn replace_gpu(&mut self, gpu: cat_render::Offscreen) {
         self.gpu = gpu;
+        self.clear_catalog_cache();
+    }
+    /// 内容包更新后清空角色和服装缩略图缓存。
+    pub fn clear_catalog_cache(&mut self) {
         self.icons.clear();
         self.move_thumbs.clear();
         self.crops.clear();
@@ -288,7 +292,7 @@ impl Canvas {
         self.line(&[(x - k, y + k), (x + k, y - k)], 0xb5a79b)
     }
     /// 服装图片。`tab` 为部位标签上的小图，否则是卡片上的大图。
-    pub fn garment(&mut self, g: &Garment, colors: &[u32], x: i32, y: i32, tab: bool) {
+    pub fn garment(&mut self, g: &Garment, w: &Wardrobe, colors: &[u32], x: i32, y: i32, tab: bool) {
         let key = (g.id.clone(), colors.to_vec());
         if !self.garments.contains_key(&key) {
             // 交互式设置窗口里，扩展管线后台编译期间先画占位底块，避免切换换装页卡住窗口。
@@ -302,7 +306,7 @@ impl Canvas {
             if self.garments.len() > 140 {
                 self.garments.clear()
             }
-            let Some(images) = self.photograph(g, colors) else { return };
+            let Some(images) = self.photograph(g, w, colors) else { return };
             self.garments.insert(key.clone(), images);
         }
         let Some(p) = self.garments.get(&key).map(|v| &v[tab as usize]) else { return };
@@ -315,7 +319,7 @@ impl Canvas {
         self.base.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None)
     }
     /// 给试衣猫穿上这一件，裁出服装附近，返回卡片和标签两种大小。
-    fn photograph(&mut self, g: &Garment, colors: &[u32]) -> Option<[Pixmap; 2]> {
+    fn photograph(&mut self, g: &Garment, w: &Wardrobe, colors: &[u32]) -> Option<[Pixmap; 2]> {
         let state = cat_core::State::still(cat_core::Act::Idle, 0.6, heading(g.slot), 1.6);
         let shoot = |colors: Option<&[u32]>, scale: f32| {
             let mut o = Outfit::default();
@@ -327,7 +331,7 @@ impl Canvas {
             if let Some(v) = colors {
                 o.set(g.slot, Some(Worn { item: g.id.clone(), colors: v.iter().map(|&c| rgb(c)).collect() }))
             }
-            self.gpu.dressed(&self.doll, &o, Wardrobe::builtin(), &state, scale).ok().map(|v| v.0)
+            self.gpu.dressed(&self.doll, &o, w, &state, scale).ok().map(|v| v.0)
         };
         let [cx, cy, high] = match self.crops.get(&g.id) {
             Some(v) => *v,
@@ -375,13 +379,14 @@ impl Canvas {
         &self,
         c: &Character,
         o: &Outfit,
+        wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: Option<(f32, Option<[f32; 3]>)>,
         state: &cat_core::State,
         scale: f32,
     ) -> Option<image::RgbaImage> {
-        let mut puppet = cat_core::Puppet::new(c);
-        puppet.wear(o, Wardrobe::builtin());
+        let mut puppet = cat_core::Puppet::with_wardrobe(c, wardrobe);
+        puppet.wear(o, wardrobe);
         puppet.set_coat(coat.iter().copied());
         if let Some((width, color)) = outline {
             puppet.set_outline(width, color);
@@ -390,10 +395,12 @@ impl Canvas {
         let skin = self.gpu.load(c).ok()?;
         self.gpu.image(&puppet.draw(state), &skin, scale).ok()
     }
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &self,
         c: &Character,
         o: &Outfit,
+        wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         t: f32,
         heading: f32,
@@ -401,7 +408,7 @@ impl Canvas {
         outline: Option<(f32, Option<[f32; 3]>)>,
     ) -> Option<Pixmap> {
         let state = cat_core::State::still(cat_core::Act::Idle, t, heading, 1.6);
-        let img = self.render_puppet(c, o, coat, outline, &state, scale)?;
+        let img = self.render_puppet(c, o, wardrobe, coat, outline, &state, scale)?;
         let (w, h) = img.dimensions();
         let (mut l, mut r, mut u, mut b) = (w, 0, h, 0);
         for (x, y, p) in img.enumerate_pixels() {
@@ -444,10 +451,12 @@ impl Canvas {
         let k = self.scale;
         blit(&mut self.base, image, [x as f32 * k, y as f32 * k], [49. * k, 39. * k])
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn icon(
         &mut self,
         c: &Character,
         o: &Outfit,
+        wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         x: i32,
         y: i32,
@@ -461,7 +470,7 @@ impl Canvas {
             if self.icons.len() > 100 && !self.icons.contains_key(&key) {
                 self.icons.clear()
             }
-            if let Some(p) = self.render(c, o, coat, 0.6, if w > 70 { -1.15 } else { -0.68 }, 1.35, None) {
+            if let Some(p) = self.render(c, o, wardrobe, coat, 0.6, if w > 70 { -1.15 } else { -0.68 }, 1.35, None) {
                 self.icons.insert(key.clone(), (sig, p));
             }
         }
@@ -485,6 +494,7 @@ impl Canvas {
         &mut self,
         c: &Character,
         o: &Outfit,
+        wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
         m: cat_core::IdleMove,
@@ -500,7 +510,9 @@ impl Canvas {
                 self.move_thumbs.clear();
             }
             let render_scale = ((r.h as f32 * self.scale) / MOVE_CROP[3]).clamp(1.0, 1.35);
-            if let Some(img) = self.render_move_frame(c, o, coat, outline, Some(m), m.spec().preview_at, render_scale) {
+            if let Some(img) =
+                self.render_move_frame(c, o, wardrobe, coat, outline, Some(m), m.spec().preview_at, render_scale)
+            {
                 self.move_thumbs.insert(key.clone(), (sig, img));
             }
         }
@@ -548,6 +560,7 @@ impl Canvas {
         &self,
         c: &Character,
         o: &Outfit,
+        wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
         m: Option<cat_core::IdleMove>,
@@ -558,7 +571,7 @@ impl Canvas {
             Some(mv) if t < mv.duration() => cat_core::State::still_idle_move(mv, t, -0.85),
             _ => cat_core::State::still(cat_core::Act::Idle, 0.6, -0.85, 1.6),
         };
-        let img = self.render_puppet(c, o, coat, Some(outline), &state, scale)?;
+        let img = self.render_puppet(c, o, wardrobe, coat, Some(outline), &state, scale)?;
         let (w, h) = img.dimensions();
         let l = (MOVE_CROP[0] * scale).round().clamp(0., (w.saturating_sub(1)) as f32) as u32;
         let u = (MOVE_CROP[1] * scale).round().clamp(0., (h.saturating_sub(1)) as f32) as u32;
@@ -574,6 +587,7 @@ impl Canvas {
         &mut self,
         c: &Character,
         o: &Outfit,
+        wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
         time: f32,
@@ -583,13 +597,13 @@ impl Canvas {
         let [x, y] = [STAGE[0], STAGE[1]].map(|v| (v * self.scale).round() as i32);
         let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
         self.stage.draw_pixmap(-x, -y, self.base.as_ref(), &copy, Transform::identity(), None);
-        if let Some(p) = self.render(c, o, coat, time, -0.69, self.scale.max(1.25), Some(outline)) {
+        if let Some(p) = self.render(c, o, wardrobe, coat, time, -0.69, self.scale.max(1.25), Some(outline)) {
             let at = [168. * self.scale - x as f32, 310. * self.scale - y as f32];
             blit(&mut self.stage, &p, at, [STAGE[2] * self.scale, STAGE[3] * self.scale])
         }
         let card_pos = active_move.and_then(|(mv, rect, top_r, mt)| {
             let render_scale = ((rect.h as f32 * self.scale) / MOVE_CROP[3]).clamp(1.0, 1.35);
-            let img = self.render_move_frame(c, o, coat, outline, Some(mv), mt, render_scale);
+            let img = self.render_move_frame(c, o, wardrobe, coat, outline, Some(mv), mt, render_scale);
             self.paint_move_stage(rect, top_r, img.as_ref())
         });
         if full {
