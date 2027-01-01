@@ -1,5 +1,6 @@
 //! Windows 系统层：主循环，以及启动、退出和互相接替。
 mod guard;
+mod hotkeys;
 mod pointer;
 mod present;
 mod window;
@@ -283,6 +284,9 @@ fn pump(quit: &Handle, overlay: &Overlay, wait: u32) -> Option<Option<POINT>> {
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY {
+                break;
+            }
         }
     }
 
@@ -333,9 +337,7 @@ fn follow_mouse(
     if let Err(e) = overlay.listen() {
         log(&format!("点击和滚轮监听失败：{e}"));
     }
-    if let Err(e) = overlay.register_hotkey() {
-        log(&format!("快捷键 Ctrl+Alt+Shift+C 注册失败，可能已被其他程序占用：{e}"));
-    }
+
     let dir = std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?;
     // 播放内置操作时用默认设置，不读也不改用户的设置，也不触发迁移。
     let scratch =
@@ -352,6 +354,7 @@ fn follow_mouse(
         }
     };
     let mut store = Store::open(store_dir)?;
+    let mut keys = hotkeys::Registry::new(overlay.hwnd, store.settings().hotkeys);
     if scratch.is_some() {
         store.update(|s| s.sounds = false)?;
     }
@@ -435,11 +438,19 @@ fn follow_mouse(
                                     }
                                     if let Some(next_catalog) = updates.take_catalog() {
                                         log(&format!(
-                                            "已加载内容包 {}（{} 个角色，{} 件服装）",
+                                            "已加载内容包 {}（{} 个角色，{} 件服装，{} 个套装，{} 个动作，{} 组声音，{} 个玩具，{} 项脚印）",
                                             next_catalog.version,
                                             next_catalog.characters.len(),
-                                            next_catalog.wardrobe.items().len()
+                                            next_catalog.wardrobe.items().len(),
+                                            next_catalog.sets.items().len(),
+                                            next_catalog.moves.items().len(),
+                                            next_catalog.sounds.groups().len(),
+                                            next_catalog.toys.items().len(),
+                                            next_catalog.footprints.shapes().len() + next_catalog.footprints.surfaces().len()
                                         ));
+                                        if let Some(audio) = &audio {
+                                            audio.reload(next_catalog.sounds.clone());
+                                        }
                                         scene.apply_initial_catalog(next_catalog.clone(), store.settings());
                                         desktop::restore(&mut scene, &mut store, at)?;
                                         scale = scene.scale();
@@ -503,6 +514,7 @@ fn follow_mouse(
     }
 
     let mut studio = studio::Host::default();
+    studio.busy = keys.busy;
     if let Some(loaded) = &catalog {
         studio.catalog(loaded.clone());
     }
@@ -577,11 +589,19 @@ fn follow_mouse(
         }
         if let Some(next_catalog) = updates.take_catalog() {
             log(&format!(
-                "已加载内容包 {}（{} 个角色，{} 件服装）",
+                "已加载内容包 {}（{} 个角色，{} 件服装，{} 个套装，{} 个动作，{} 组声音，{} 个玩具，{} 项脚印）",
                 next_catalog.version,
                 next_catalog.characters.len(),
-                next_catalog.wardrobe.items().len()
+                next_catalog.wardrobe.items().len(),
+                next_catalog.sets.items().len(),
+                next_catalog.moves.items().len(),
+                next_catalog.sounds.groups().len(),
+                next_catalog.toys.items().len(),
+                next_catalog.footprints.shapes().len() + next_catalog.footprints.surfaces().len()
             ));
+            if let Some(audio) = &audio {
+                audio.reload(next_catalog.sounds.clone());
+            }
             scene.reload(next_catalog.clone(), store.settings());
             studio.catalog(next_catalog.clone());
             catalog = Some(next_catalog);
@@ -660,7 +680,9 @@ fn follow_mouse(
             }
         }
         suppress |= popup.is_some();
-        let cmd = if let Some(active) = &mut popup {
+        let cmd = if news.hotkey != 0 {
+            keys.command(news.hotkey)
+        } else if let Some(active) = &mut popup {
             let (cmd, finished) = active.poll();
             if finished {
                 popup = None;
@@ -680,13 +702,23 @@ fn follow_mouse(
         let mut edited = false;
         let mut dress = false;
         let was_follow = store.settings().follow_cursor;
-        let chars = catalog.as_deref().map_or(builtins.as_slice(), |c| c.characters.as_slice());
-        let wardrobe = match &catalog {
-            Some(c) => &c.wardrobe,
-            None => cat_core::Wardrobe::builtin(),
+        let cat_view = match &catalog {
+            Some(c) => crate::studio::CatalogView::from_catalog(c),
+            None => crate::studio::CatalogView::builtin(&builtins),
         };
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
+            if let Bind(i, k) = action {
+                let current = store.settings().hotkeys;
+                let unchanged = current[i] == k && !keys.busy[i];
+                let duplicate = k.is_some() && current[i] != k && current.contains(&k);
+                let failed = !unchanged && (duplicate || !keys.replace(i, k));
+                if !failed && current[i] != k {
+                    store.update(|s| s.hotkeys[i] = k)?;
+                }
+                studio.key_result(store.settings().hotkeys, keys.busy, failed.then_some(i));
+                continue;
+            }
             if action == InstallUpdate {
                 install = true;
                 continue;
@@ -695,14 +727,16 @@ fn follow_mouse(
                 check = true;
                 continue;
             }
-            if let TryIdleMove(m) = action {
+            if let TryIdleMove(idx) = action {
                 if store.settings().enabled {
-                    scene.cat.try_idle_move(m);
+                    if let Some(mv) = cat_view.moves.items().get(idx) {
+                        scene.cat.try_idle_move(mv.clone());
+                    }
                 }
                 continue;
             }
             dress |= action.changes_outfit();
-            store.update(|s| crate::studio::edit(s, chars, wardrobe, action, value, random))?;
+            store.update(|s| crate::studio::edit(s, cat_view, action, value, random))?;
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);
             }
@@ -714,7 +748,7 @@ fn follow_mouse(
         }
         if edited {
             let s = store.settings();
-            jump = scene.sync_settings(chars, catalog.clone(), seed, s, dress);
+            jump = scene.sync_settings(cat_view.characters, catalog.clone(), seed, s, dress);
             if s.follow_cursor != was_follow {
                 scene.cat.set_home((!s.follow_cursor).then_some(scene.cat.pos));
             }
@@ -756,7 +790,7 @@ fn follow_mouse(
             }
             tray::BALL if ball.yarn.is_present() => ball.hide(),
             tray::BALL if store.settings().enabled => {
-                let start = if from_pet { desktop::point(scene.feet()) } else { at };
+                let start = if from_pet && news.hotkey == 0 { desktop::point(scene.feet()) } else { at };
                 ball.yarn.toss_seeded(
                     start.x.into(),
                     start.y.into(),
@@ -766,7 +800,7 @@ fn follow_mouse(
             }
             _ => {}
         }
-        if (news.toggles % 2 == 1) != (cmd == tray::ENABLE) {
+        if cmd == tray::ENABLE {
             store.update(|s| s.enabled = !s.enabled)?;
             overlay.show(store.settings().enabled);
             if store.settings().enabled {
@@ -779,7 +813,7 @@ fn follow_mouse(
                 dot = None;
             }
         }
-        if cmd != 0 || news.toggles != 0 {
+        if cmd != 0 {
             studio.sync(store.settings());
         }
         if (!store.settings().enabled || store.settings().follow_cursor)
@@ -896,8 +930,9 @@ fn follow_mouse(
         }
         if let Some(sound) = perf::time(Phase::Step, || scene.step(dt, &mouse, options)) {
             let s = store.settings();
-            if let Some(audio) = audio.as_ref().filter(|_| crate::scene::audible(s, sound)) {
-                audio.play(sound, s.sound_volume as f32);
+            let bank = catalog.as_deref().map_or_else(|| cat_audio::SoundBank::builtin(), |c| &c.sounds);
+            if let Some(audio) = audio.as_ref().filter(|_| crate::scene::audible(s, bank, &sound)) {
+                audio.play(&sound, s.sound_volume as f32);
             }
         }
         if let Some((vx, vy)) = scene.ball_hit() {
@@ -912,9 +947,10 @@ fn follow_mouse(
             interactive = accepts;
         }
         fish.show(&scene)?;
-        let mode = store.settings().track;
-        if mode != cat_settings::Track::Off || tracks.is_some() {
+        let mode_off = store.settings().track == cat_settings::Track::Off;
+        if !mode_off || tracks.is_some() {
             let trail = tracks.get_or_insert_with(Default::default);
+            let footprints = catalog.as_deref().map_or_else(|| cat_core::FootprintLibrary::builtin(), |c| &c.footprints);
             trail.update(
                 [
                     Some(&overlay),
@@ -923,10 +959,11 @@ fn follow_mouse(
                 ],
                 &scene,
                 store.settings(),
+                footprints,
                 now,
                 jump || news.display_changed,
             )?;
-            if mode == cat_settings::Track::Off && trail.empty() {
+            if mode_off && trail.empty() {
                 tracks = None;
             }
         }

@@ -12,22 +12,10 @@ pub struct ColorSlot {
     pub default: Rgb,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Footprint {
-    Cat,
-    Dog,
-    Fox,
-    Rabbit,
-    Bear,
-    Hamster,
-    Web,
-    Dot,
-}
-
 /// 四足角色的外观。这里只有尺寸、形状和颜色，没有物种。
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuadrupedSpec {
-    pub footprint: Footprint,
+    pub footprint: String,
     /// 身体胖瘦，1 为标准。
     pub chub: f32,
     /// 头的大小，1 为标准。

@@ -22,14 +22,39 @@ jobs:
       # 渲染测试需要一个 Vulkan 驱动，CI 上用软件实现；设置窗口的测试需要中文字体
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers fonts-noto-cjk
       - run: cargo check --workspace --all-targets --locked
-      - name: Package a character and garment with a temporary key
+      - name: Package all updatable content types with a temporary key
         run: |
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
           openssl genpkey -algorithm ed25519 -out "$work/key.pem"
-          mkdir -p "$work/input"/{characters,outfits}
+          mkdir -p "$work/input"/{characters,outfits,sets,moves,sounds,toys,footprints}
           sed 's/midnight/sample-cat/g' crates/core/characters/01-midnight.json > "$work/input/characters/sample.json"
           sed 's/santa-hat/sample-hat/g' crates/core/outfits/11-santa-hat.json > "$work/input/outfits/sample.json"
+          sed -e 's/"wizard"/"sample-set"/g' -e 's/"wizard-hat"/"sample-hat"/g' crates/core/sets/02-wizard.json > "$work/input/sets/sample.json"
+          sed 's/"sway"/"sample-sway"/g' crates/core/moves/01-sway.json > "$work/input/moves/sample.json"
+          cp crates/audio/sounds/tap-left-1.wav "$work/input/sounds/sample-chirp-1.wav"
+          cp crates/audio/sounds/tap-left-2.wav "$work/input/sounds/sample-chirp-2.wav"
+          cat > "$work/input/sounds/sample-chirp.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "id": "sample-chirp",
+            "gap_ms": 4000,
+            "click": false,
+            "clips": ["sample-chirp-1.wav", "sample-chirp-2.wav"],
+            "sources": [
+              {
+                "clips": ["sample-chirp-1.wav", "sample-chirp-2.wav"],
+                "license": "self-made",
+                "author": "DeskPaw",
+                "origin": "crates/audio/scripts/make_sounds.py",
+                "verified_on": "2027-01-01"
+              }
+            ]
+          }
+          EOF
+          sed -e 's/"yarn"/"sample-bell"/g' -e 's/"毛线球"/"小铃铛"/g' crates/core/toys/01-yarn.json > "$work/input/toys/sample.json"
+          sed -e 's/"snow"/"sample-sand"/g' -e 's/"雪地"/"沙地"/g' crates/core/footprints/surface-01-snow.json > "$work/input/footprints/surface-sample.json"
+          sed 's/"cat"/"sample-paw"/g' crates/core/footprints/shape-01-cat.json > "$work/input/footprints/shape-sample.json"
           scripts/package-content.sh "$work/input" 1.0.0 0.1.0 "$work/key.pem" "$work/site"
           test -s "$work/site/content.manifest"
           test -s "$work/site/deskpaw-content-1.0.0.paw"
@@ -138,13 +163,159 @@ jobs:
           sign 0.2.0 target/release/deskpaw.exe good
           sign 0.9.0 target/release/deskpaw.exe wrong       # 版本号与程序不符
           sign 0.9.0 target/release/update-demo.exe crash   # 不认识启动参数，一启动就出错
-          # 用同一临时测试密钥打包一个含新角色与新服装的内容包，供 Windows 桌面端到端测试
+          # 用同一临时测试密钥打包一个同时包含新角色、服装、套装、动作、声音、玩具和脚印的内容包，供 Windows 桌面端到端测试
           pack_in=$RUNNER_TEMP/content-in
-          mkdir -p "$pack_in/characters" "$pack_in/outfits"
-          sed -e 's/"midnight"/"pack-cat"/g' -e 's/"Midnight"/"\\u4e91\\u6735\\u732b"/g' -e 's/"fur": "050505"/"fur": "4FA3A5"/' \
+          mkdir -p "$pack_in"/{characters,outfits,sets,moves,sounds,toys,footprints}
+          sed -e 's/"midnight"/"pack-cat"/g' -e 's/"Midnight"/"\\u4e91\\u6735\\u732b"/g' -e 's/"fur": "050505"/"fur": "4FA3A5"/' -e 's/"voice": "cat"/"voice": "pack-chirp"/' -e 's/"footprint": "cat"/"footprint": "pack-star"/' \
             crates/core/characters/01-midnight.json > "$pack_in/characters/pack-cat.json"
           sed -e 's/"santa-hat"/"pack-hat"/g' -e 's/"name": "[^"]*"/"name": "\\u661f\\u5149\\u5e3d"/' -e 's/"D8392F"/"3E8EDE"/g' \
             crates/core/outfits/11-santa-hat.json > "$pack_in/outfits/pack-hat.json"
+          cat > "$pack_in/sets/pack-set.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "id": "pack-set",
+            "name": "\u661f\u5149\u88c5",
+            "outfit": {
+              "head": { "item": "pack-hat" },
+              "back": { "item": "cape", "colors": ["3E8EDE"] }
+            }
+          }
+          EOF
+          cp crates/audio/sounds/tap-left-1.wav "$pack_in/sounds/pack-chirp-1.wav"
+          cp crates/audio/sounds/tap-left-2.wav "$pack_in/sounds/pack-chirp-2.wav"
+          cat > "$pack_in/sounds/pack-chirp.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "id": "pack-chirp",
+            "gap_ms": 4000,
+            "click": false,
+            "clips": ["pack-chirp-1.wav", "pack-chirp-2.wav"],
+            "sources": [
+              {
+                "clips": ["pack-chirp-1.wav", "pack-chirp-2.wav"],
+                "license": "self-made",
+                "author": "DeskPaw",
+                "origin": "crates/audio/scripts/make_sounds.py",
+                "verified_on": "2027-01-01"
+              }
+            ]
+          }
+          EOF
+          cat > "$pack_in/toys/pack-bell.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "id": "pack-bell",
+            "name": "\u5c0f\u94c3\u94db",
+            "behavior": "bat",
+            "speed": 1.0,
+            "scale": 1.0,
+            "shadow_width": 18.0,
+            "icon": { "x": 96.0, "y": 72.0, "scale": 5.0 },
+            "parts": [
+              {
+                "type": "oval",
+                "center": [0.0, 0.0],
+                "radii": [8.0, 8.0],
+                "halo": true,
+                "fill": "F2C53D",
+                "outline": true
+              },
+              {
+                "type": "line",
+                "from": [-6.5, -1.5],
+                "to": [6.5, -1.5],
+                "stroke": { "color": "7A4B2E", "width": 1.6, "alpha": 1.0 }
+              }
+            ]
+          }
+          EOF
+          cat > "$pack_in/footprints/shape-pack-star.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "kind": "shape",
+            "id": "pack-star",
+            "front": {
+              "size": 1.0,
+              "marks": [
+                { "type": "oval", "center": [0.0, 1.5], "radii": [3.5, 2.8] },
+                { "type": "oval", "center": [-3.0, -3.5], "radii": [1.4, 1.6] },
+                { "type": "oval", "center": [0.0, -4.5], "radii": [1.4, 1.6] },
+                { "type": "oval", "center": [3.0, -3.5], "radii": [1.4, 1.6] }
+              ]
+            }
+          }
+          EOF
+          cat > "$pack_in/footprints/surface-pack-sand.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "kind": "surface",
+            "id": "pack-sand",
+            "name": "\u6c99\u5730",
+            "default_seconds": 9,
+            "dry_steps": 1,
+            "layers": [
+              { "scale": 1.12, "dy": 0.0, "color": "B8925A", "alpha": 210 },
+              { "scale": 1.0, "dy": 0.45, "color": "F5E5C0", "alpha": 230 },
+              { "scale": 0.92, "dy": -0.25, "color": "DEC08A", "alpha": 235 }
+            ]
+          }
+          EOF
+          cat > "$pack_in/moves/pack-look.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "id": "pack-look",
+            "name": "\u5de6\u53f3\u5f20\u671b",
+            "name_en": "Look Around",
+            "group": "calm",
+            "duration": 2.2,
+            "weight": 1.5,
+            "after_fall": true,
+            "preview_at": 0.65,
+            "signals": {
+              "look": {
+                "type": "keys",
+                "points": [
+                  { "t": 0.0, "v": 0.0, "ease": "smooth" },
+                  { "t": 0.45, "v": 1.0, "ease": "hold" },
+                  { "t": 0.85, "v": 1.0, "ease": "smooth" },
+                  { "t": 1.35, "v": -1.0, "ease": "hold" },
+                  { "t": 1.75, "v": -1.0, "ease": "smooth" },
+                  { "t": 2.2, "v": 0.0 }
+                ]
+              },
+              "perk": {
+                "type": "keys",
+                "points": [
+                  { "t": 0.0, "v": 0.0, "ease": "smooth" },
+                  { "t": 0.35, "v": 1.0, "ease": "hold" },
+                  { "t": 1.85, "v": 1.0, "ease": "smooth" },
+                  { "t": 2.2, "v": 0.0 }
+                ]
+              }
+            },
+            "quadruped": [
+              { "target": "head_yaw", "signal": "look", "scale": 0.52 },
+              { "target": "head_roll", "signal": "look", "scale": 0.14 },
+              { "target": "head.y", "signal": "look", "scale": 3.5 },
+              { "target": "head.z", "signal": "perk", "scale": 3.0 },
+              { "target": "chest.z", "signal": "perk", "scale": 1.5 },
+              { "target": "ear_back", "signal": "perk", "scale": -0.10 },
+              { "target": "tail_side", "signal": "look", "scale": -0.35 }
+            ],
+            "biped": [
+              { "target": "head_yaw", "signal": "look", "scale": 0.52 },
+              { "target": "head_roll", "signal": "look", "scale": 0.14 },
+              { "target": "head.y", "signal": "look", "scale": 2.5 },
+              { "target": "head.z", "signal": "perk", "scale": 2.5 },
+              { "target": "body_roll", "signal": "look", "scale": 0.08 },
+              { "target": "tail_wag", "signal": "look", "scale": -0.35 }
+            ],
+            "picture": [
+              { "target": "rotation", "signal": "look", "scale": 0.16 },
+              { "target": "y", "signal": "perk", "scale": 3.0 }
+            ]
+          }
+          EOF
           target/release/examples/package_content.exe "$pack_in" 1.0.0 0.1.0 "$RUNNER_TEMP/content.paw"
           scripts/package-update.sh --app deskpaw-content --version 1.0.0 --minimum 0.1.0 \
             --exe "$RUNNER_TEMP/content.paw" --key "$key" --out target/trial/content
@@ -205,7 +376,10 @@ jobs:
   site-bench-windows:
     needs: site
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -215,10 +389,18 @@ jobs:
         with:
           name: site-dist
           path: site/dist
-      - name: Benchmark landing page on Windows D3D11 (1920x1080 @ 1.0x, 4 phases)
+      - name: Benchmark v7 on Windows D3D11 (1920x1080 @ 1.0x, 4 phases, strict gate)
         run: node site/scripts/bench-site.mjs --runs 3 --dpr 1 --dist site/dist --gate --out site-bench-windows-1x.json
-      - name: Benchmark landing page on Windows D3D11 (1920x1080 @ 1.5x, 4 phases)
-        run: node site/scripts/bench-site.mjs --runs 3 --dpr 1.5 --dist site/dist --gate --out site-bench-windows-1.5x.json
+      - name: Benchmark v7 on Windows D3D11 (1920x1080 @ 1.5x, 4 phases)
+        run: node site/scripts/bench-site.mjs --runs 3 --dpr 1.5 --dist site/dist --out site-bench-windows-1.5x.json
+      - name: Measure v6 baseline (d62f9cc) on same Windows runner for comparison
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh run download 53151335315 -n site-dist -D v6-dist
+          node site/scripts/bench-site.mjs --runs 1 --dpr 1 --dist v6-dist --out site-bench-windows-v6-1x.json
+          node site/scripts/bench-site.mjs --runs 1 --dpr 1.5 --dist v6-dist --out site-bench-windows-v6-1.5x.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

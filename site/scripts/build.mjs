@@ -264,14 +264,15 @@ async function buildSingleFile(outPath, counts) {
   const thumbUri = `data:${thumbMime};base64,${fs.readFileSync(path.join(THUMBS_PKG_DIR, thumbMan.file)).toString('base64')}`;
 
   let html = renderIndexHtml(counts);
-  html = html.replace('<link rel="stylesheet" href="./style.css" />', `<style>${cssCode}</style>`);
+  html = html.replace('<link rel="stylesheet" href="./style.css" />', () => `<style>${cssCode}</style>`);
+  const safeJsCode = jsCode.replaceAll('</script>', '<\\/script>');
   const inlineScripts = [
     ...spriteScripts,
     `<script type="application/json" id="deskpaw-thumbs-manifest">${thumbManText}</script>`,
     `<script type="text/plain" id="deskpaw-thumbs-uri">${thumbUri}</script>`,
-    `<script>${jsCode}</script>`,
+    `<script>${safeJsCode}</script>`,
   ].join('\n');
-  html = html.replace('<script type="module" src="./main.js"></script>', inlineScripts);
+  html = html.replace('<script type="module" src="./main.js"></script>', () => inlineScripts);
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, html, 'utf8');

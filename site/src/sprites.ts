@@ -1,13 +1,13 @@
 /**
- * Zero-WebGL pre-rendered sprite-sheet store & compositor-only sprite player.
+ * Zero-WebGL pre-rendered sprite-sheet store & bounded 1-cell `<canvas>` sprite player.
  *
- * - First paint loads ONLY the Hero sheet (`marmalade__default`).
- * - Upcoming beats and Playground variants lazy-load and `img.decode()` ahead of
- *   time so switching animals/outfits never stalls or flashes.
- * - Single-file (`file://`) preview embeds each WebP lazily inside
- *   `<script type="text/plain" data-sprite="id">` and decodes only on demand.
- * - Frame changes update ONLY GPU-composited `transform: translate3d(...)` on a
- *   bounded `<img>` inside `overflow: hidden` — zero full-viewport canvases.
+ * Why a bounded 1-cell `<canvas>` + `createImageBitmap()` instead of a 400%×400% `<img>`?
+ * - A 4×4 sprite `<img>` inside `overflow: hidden` with `will-change: transform` forces
+ *   the compositor to rasterize & upload ALL 16 cells (e.g. 2700×2580 px at 1.5× DPR) on
+ *   every sheet swap, causing 120-170ms spikes on software/integrated GPUs.
+ * - A bounded 1-cell `<canvas>` is only ~360×344 px (Stage), ~120×114 px (Cursor), or
+ *   ~192×184 px (Playground) — up to 56× smaller — and `createImageBitmap()` decodes the
+ *   WebP completely off the main thread before blitting ONLY the single active cell!
  */
 
 export interface SheetMeta {
@@ -55,25 +55,46 @@ export interface SpriteManifest {
 
 interface LoadedSheet {
   id: string;
-  url: string;
   meta: SheetMeta;
-  img: HTMLImageElement;
+  source: ImageBitmap | HTMLImageElement;
 }
 
-function decodeBase64ToBlobUrl(b64: string, mime: string): string {
+function decodeBase64ToBlob(b64: string, mime: string): Blob {
   const bin = atob(b64.trim());
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) {
     bytes[i] = bin.charCodeAt(i);
   }
-  return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  return new Blob([bytes], { type: mime });
+}
+
+async function decodeBlobToSource(blob: Blob): Promise<ImageBitmap | HTMLImageElement> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      return await createImageBitmap(blob);
+    } catch {
+      // Fallback to HTMLImageElement below
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = url;
+  if (typeof img.decode === 'function') {
+    await img.decode();
+  } else {
+    await new Promise<void>((res, rej) => {
+      img.onload = () => res();
+      img.onerror = () => rej(new Error('Image decode failed'));
+    });
+  }
+  return img;
 }
 
 export class SpriteStore {
   readonly manifest: SpriteManifest;
   private readonly loaded = new Map<string, LoadedSheet>();
   private readonly inflight = new Map<string, Promise<LoadedSheet | null>>();
-  private readonly inlineCache = new Map<string, string>();
   private readonly basePath: string;
 
   constructor(manifest: SpriteManifest, basePath = './sprites/') {
@@ -107,21 +128,6 @@ export class SpriteStore {
     return this.loaded.size;
   }
 
-  private resolveUrl(id: string, meta: SheetMeta): string {
-    const cached = this.inlineCache.get(id);
-    if (cached) return cached;
-    const inlineScript = document.querySelector<HTMLScriptElement>(
-      `script[data-sprite="${id}"]`,
-    );
-    if (inlineScript && inlineScript.textContent) {
-      const mime = meta.file.endsWith('.webp') ? 'image/webp' : 'image/png';
-      const url = decodeBase64ToBlobUrl(inlineScript.textContent, mime);
-      this.inlineCache.set(id, url);
-      return url;
-    }
-    return `${this.basePath}${meta.file}`;
-  }
-
   preload(id: string, highPriority = false): Promise<LoadedSheet | null> {
     const existing = this.loaded.get(id);
     if (existing) return Promise.resolve(existing);
@@ -130,36 +136,32 @@ export class SpriteStore {
     const meta = this.manifest.sheets[id];
     if (!meta) return Promise.resolve(null);
 
-    const url = this.resolveUrl(id, meta);
-    const promise = new Promise<LoadedSheet | null>((resolve) => {
-      const img = new Image();
-      img.decoding = 'async';
-      if (highPriority && 'fetchPriority' in img) {
-        (img as HTMLImageElement & { fetchPriority: string }).fetchPriority = 'high';
-      }
-      img.src = url;
-      const done = () => {
-        const entry: LoadedSheet = { id, url, meta, img };
+    const promise = (async (): Promise<LoadedSheet | null> => {
+      try {
+        let blob: Blob;
+        const inlineScript = document.querySelector<HTMLScriptElement>(
+          `script[data-sprite="${id}"]`,
+        );
+        if (inlineScript && inlineScript.textContent) {
+          const mime = meta.file.endsWith('.webp') ? 'image/webp' : 'image/png';
+          blob = decodeBase64ToBlob(inlineScript.textContent, mime);
+        } else {
+          const fetchOpts: RequestInit & { priority?: string } = highPriority ? { priority: 'high' } : {};
+          const resp = await fetch(`${this.basePath}${meta.file}`, fetchOpts);
+          if (!resp.ok) return null;
+          blob = await resp.blob();
+        }
+        const source = await decodeBlobToSource(blob);
+        const entry: LoadedSheet = { id, meta, source };
         this.loaded.set(id, entry);
+        return entry;
+      } catch {
+        return null;
+      } finally {
         this.inflight.delete(id);
-        resolve(entry);
-      };
-      if (typeof img.decode === 'function') {
-        img.decode().then(done).catch(() => {
-          if (img.complete && img.naturalWidth > 0) done();
-          else {
-            this.inflight.delete(id);
-            resolve(null);
-          }
-        });
-      } else {
-        img.onload = done;
-        img.onerror = () => {
-          this.inflight.delete(id);
-          resolve(null);
-        };
       }
-    });
+    })();
+
     this.inflight.set(id, promise);
     return promise;
   }
@@ -167,57 +169,68 @@ export class SpriteStore {
   prefetchIdle(ids: string[]): void {
     const todo = ids.filter((id) => this.has(id) && !this.loaded.has(id) && !this.inflight.has(id));
     if (todo.length === 0) return;
-    const run = () => {
-      for (const id of todo) {
-        void this.preload(id, false);
-      }
+    // Stagger prefetches gently (1 at a time) so background decodes never bunch up
+    let i = 0;
+    const next = () => {
+      if (i >= todo.length) return;
+      const id = todo[i++];
+      void this.preload(id, false).then(() => {
+        if (i < todo.length) window.setTimeout(next, 45);
+      });
     };
     const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void })
       .requestIdleCallback;
     if (typeof ric === 'function') {
-      ric(run, { timeout: 600 });
+      ric(next, { timeout: 500 });
     } else {
-      window.setTimeout(run, 60);
+      window.setTimeout(next, 50);
     }
   }
 }
 
 /**
- * Bounded GPU-composited sprite element.
- * Skips DOM writes whenever sheet, frame, opacity, or transform is unchanged.
+ * Bounded 1-cell `<canvas>` sprite player.
+ * Draws ONLY when sheet or frame index actually changes; transforms are GPU-composited.
  */
 export class PetSprite {
   readonly root: HTMLElement;
-  private readonly img: HTMLImageElement;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
   private readonly store: SpriteStore;
-  private sheetId = '';
+  private current: LoadedSheet | null = null;
   private desiredSheetId = '';
-  private cols = 4;
-  private rows = 4;
   private frame = -1;
   private lastTransform = '';
   private lastOpacity = '';
   private lastVisible = true;
   private swapSeq = 0;
+  private cw = 0;
+  private ch = 0;
 
-  constructor(root: HTMLElement, store: SpriteStore) {
+  constructor(root: HTMLElement, store: SpriteStore, pixelW: number, pixelH: number) {
     this.root = root;
     this.store = store;
-    const existing = root.querySelector<HTMLImageElement>('img.pet-sheet');
+    const existing = root.querySelector<HTMLCanvasElement>('canvas.pet-cell-canvas');
     if (existing) {
-      this.img = existing;
+      this.canvas = existing;
     } else {
-      this.img = document.createElement('img');
-      this.img.className = 'pet-sheet';
-      this.img.alt = '';
-      this.img.decoding = 'async';
-      this.img.draggable = false;
-      root.appendChild(this.img);
+      this.canvas = document.createElement('canvas');
+      this.canvas.className = 'pet-cell-canvas';
+      root.appendChild(this.canvas);
     }
+    this.cw = Math.max(64, Math.round(pixelW));
+    this.ch = Math.max(64, Math.round(pixelH));
+    this.canvas.width = this.cw;
+    this.canvas.height = this.ch;
+    const ctx = this.canvas.getContext('2d', { alpha: true, willReadFrequently: true });
+    if (!ctx) throw new Error('2D canvas unavailable');
+    this.ctx = ctx;
+    this.ctx.imageSmoothingEnabled = true;
+    this.ctx.imageSmoothingQuality = 'medium';
   }
 
   get activeSheetId(): string {
-    return this.sheetId;
+    return this.current?.id ?? '';
   }
 
   setSheet(id: string, highPriority = false): void {
@@ -237,32 +250,36 @@ export class PetSprite {
   }
 
   private applyLoaded(loaded: LoadedSheet): void {
-    this.sheetId = loaded.id;
-    if (this.cols !== loaded.meta.cols || this.rows !== loaded.meta.rows) {
-      this.cols = loaded.meta.cols;
-      this.rows = loaded.meta.rows;
-      this.img.style.width = `${this.cols * 100}%`;
-      this.img.style.height = `${this.rows * 100}%`;
-    }
-    if (this.img.src !== loaded.url) {
-      this.img.src = loaded.url;
-    }
-    // Re-apply current frame clamped to the new sheet's frame count
+    this.current = loaded;
     const f = this.frame < 0 ? 0 : this.frame % loaded.meta.frames;
     this.frame = -1;
     this.setFrame(f);
   }
 
   setFrame(index: number): void {
-    const total = this.cols * this.rows;
+    const sheet = this.current;
+    if (!sheet) return;
+    const total = sheet.meta.frames;
     const clamped = ((Math.floor(index) % total) + total) % total;
     if (clamped === this.frame) return;
     this.frame = clamped;
-    const col = clamped % this.cols;
-    const row = Math.floor(clamped / this.cols);
-    const tx = -(col * 100) / this.cols;
-    const ty = -(row * 100) / this.rows;
-    this.img.style.transform = `translate3d(${tx}%, ${ty}%, 0)`;
+
+    const col = clamped % sheet.meta.cols;
+    const row = Math.floor(clamped / sheet.meta.cols);
+    const sx = col * sheet.meta.cellW;
+    const sy = row * sheet.meta.cellH;
+    this.ctx.clearRect(0, 0, this.cw, this.ch);
+    this.ctx.drawImage(
+      sheet.source,
+      sx,
+      sy,
+      sheet.meta.cellW,
+      sheet.meta.cellH,
+      0,
+      0,
+      this.cw,
+      this.ch,
+    );
   }
 
   setTransform(transform: string): void {

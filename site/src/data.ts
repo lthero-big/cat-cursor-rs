@@ -772,13 +772,13 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           tag: '独立内容更新',
-          title: '新动物与新衣服可单独更新',
-          body: '以后新增的动物与服饰会以经过数字签名校验的内容包单独推送，不用重新安装整个软件；在后台检查和加载，不耽误打开使用。',
+          title: '7 类内容可单独更新',
+          body: '以后新增的动物、服饰、主题套装、闲置小动作、声音、闲置玩具与脚印样式都会以经过数字签名校验的内容包单独推送，不用重新安装整个软件；在后台检查和加载，不耽误打开使用。',
         },
         {
           tag: '可控且克制',
-          title: '不挡点击、开机自启与快捷键',
-          body: '宠物画面点击穿透，隐藏系统箭头时可选保留点击位置小圆点；设置页支持可选的开机自动启动（默认关闭，开机后台出现不弹窗口、无需管理员权限），随时可用托盘或 Ctrl+Alt+Shift+C 开关，颜色与滑块数值都能直接输入。',
+          title: '不挡点击、开机自启与 6 项自定义快捷键',
+          body: '宠物画面点击穿透，隐藏系统箭头时可选保留点击位置小圆点；设置页支持可选的开机自动启动（默认关闭，开机后台出现不弹窗口、无需管理员权限），以及 6 项可自由录制的全局快捷键（默认 Ctrl+Alt+Shift+C 开关），颜色与滑块数值都能直接输入。',
         },
         {
           tag: '透明合规',
@@ -825,8 +825,8 @@ export const COPY: Record<Lang, CopyBundle> = {
           a: '绝对不会。键盘互动默认关闭，关闭时根本不监听键盘；开启后只按物理位置区分约 15 个小键盘区域，具体按键立刻丢弃，既不写入日志也不会离开本机。',
         },
         {
-          q: '以后新增动物或衣服，需要重新下载整个软件吗？',
-          a: '不需要重装整个程序。DeskPaw 已支持经过数字签名校验的独立内容包，新动物和新服饰可以单独更新；只有涉及新功能或全新动作形态时才需要更新软件。',
+          q: '以后新增动物、衣服或动作，需要重新下载整个软件吗？',
+          a: '不需要重装整个程序。DeskPaw 已支持经过数字签名校验的 7 类独立内容包，动物、服饰、主题套装、闲置小动作、声音、闲置玩具与脚印样式都可单独更新；只有涉及新功能或全新基础动作形态时才需要更新软件。',
         },
         {
           q: '现在有多少动物和衣服？为什么网页里只有几只？',
@@ -940,13 +940,13 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           tag: 'SEPARATE UPDATES',
-          title: 'Update Pets & Outfits Independently',
-          body: 'New animals and outfits arrive as digitally verified content packs without reinstalling the whole app, checking and loading quietly in the background.',
+          title: 'Update 7 Content Types Independently',
+          body: 'New animals, outfits, theme sets, idle moves, sounds, idle toys, and footprint styles arrive as digitally verified content packs without reinstalling the whole app, checking and loading quietly in the background.',
         },
         {
           tag: 'OUT OF YOUR WAY',
-          title: 'Click-Through, Auto-Start & Hotkey',
-          body: 'Click-through overlay with an optional click-point dot when hiding the system arrow, optional launch at startup in Settings (off by default, starts quietly in the background without admin rights), instant Ctrl+Alt+Shift+C toggle, and direct typing for every slider and color.',
+          title: 'Click-Through, Auto-Start & 6 Custom Hotkeys',
+          body: 'Click-through overlay with an optional click-point dot when hiding the system arrow, optional launch at startup in Settings (off by default, starts quietly in the background without admin rights), 6 customizable global hotkeys (default Ctrl+Alt+Shift+C toggle), and direct typing for every slider and color.',
         },
         {
           tag: 'HONEST & CLEAR',
@@ -993,8 +993,8 @@ export const COPY: Record<Lang, CopyBundle> = {
           a: 'Never. It is off by default and registers no keyboard listener while off. When turned on, a key press is converted immediately into one of ~15 rough physical zones and the actual key value is discarded—never stored, logged, or uploaded.',
         },
         {
-          q: 'Will I need to reinstall the whole app for new animals and outfits?',
-          a: 'Not for new animals and outfits built on existing styles. DeskPaw supports digitally verified content packs so pets and garments can update separately; only brand-new features or motion types require an app update.',
+          q: 'Will I need to reinstall the whole app for new animals, outfits, or moves?',
+          a: 'Not for content built on existing styles. DeskPaw supports digitally verified content packs across 7 types—animals, garments, theme sets, idle moves, sounds, idle toys, and footprint styles; only brand-new features or core motion types require an app update.',
         },
         {
           q: 'How many pets and outfits are included? Why does the website only show a few?',

@@ -6,6 +6,8 @@
   "id": "hamster",
   "name": "Hamster",
   "word": "SQUEAK!",
+  "voice": "hamster",
+  "purr": "purr",
   "accent": "F2A65A",
   "anchor": { "reach": 33, "scale": 0.9 },
   "body": { "chub": 1.28, "head": 1.1 },

@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "kind": "shape",
+  "id": "rabbit",
+  "front": {
+    "size": 0.78,
+    "marks": [
+      { "type": "oval", "center": [0.0, 2.0], "radii": [3.4, 3.0] },
+      { "type": "oval", "center": [-2.6, -3.0], "radii": [1.2, 1.8] },
+      { "type": "oval", "center": [0.0, -3.0], "radii": [1.2, 1.8] },
+      { "type": "oval", "center": [2.6, -3.0], "radii": [1.2, 1.8] }
+    ]
+  },
+  "rear": {
+    "size": 1.15,
+    "marks": [
+      { "type": "oval", "center": [0.0, 2.0], "radii": [3.4, 6.0] },
+      { "type": "oval", "center": [-2.6, -5.6], "radii": [1.2, 1.8] },
+      { "type": "oval", "center": [0.0, -5.6], "radii": [1.2, 1.8] },
+      { "type": "oval", "center": [2.6, -5.6], "radii": [1.2, 1.8] }
+    ]
+  }
+}

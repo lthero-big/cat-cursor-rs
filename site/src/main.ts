@@ -34,6 +34,7 @@ const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 // ── DOM References ───────────────────────────────────────────────────────────
 const rootHtml = document.documentElement;
 const themeColorMeta = $<HTMLMetaElement>('theme-color-meta');
+const colorBackdrop = $('color-backdrop');
 const colorBackdropWipe = $('color-backdrop-wipe');
 const printsLayer = $('prints-layer');
 const stagePetBox = $('stage-pet-box');
@@ -66,6 +67,7 @@ const playgroundJumpText = $('playground-jump-text');
 const modeNotice = $('mode-notice');
 
 const showcaseTrack = $('animals');
+const showcaseSticky = showcaseTrack.querySelector<HTMLElement>('.showcase-sticky')!;
 const showcaseEyebrow = $('showcase-eyebrow');
 const showcaseCounter = $('showcase-counter');
 const showcaseTitle = $('showcase-title');
@@ -298,17 +300,20 @@ function measureLayout(): void {
     pgArenaH = ar.height;
     pgFx?.resize(pgArenaW, pgArenaH, window.devicePixelRatio || 1);
     pgX = clamp(pgX, 86, Math.max(86, pgArenaW - 86));
-    pgY = clamp(pgY, 110, Math.max(110, pgArenaH - 64));
+    pgY = clamp(pgY, 118, Math.max(118, pgArenaH - 96));
     pgTargetX = clamp(pgTargetX, 86, Math.max(86, pgArenaW - 86));
-    pgTargetY = clamp(pgTargetY, 110, Math.max(110, pgArenaH - 64));
+    pgTargetY = clamp(pgTargetY, 118, Math.max(118, pgArenaH - 96));
   }
 }
 
 // ── Theme & Copy Sync ────────────────────────────────────────────────────────
+// Scope `--stage-*` CSS variables to `#color-backdrop` and `.showcase-sticky` ONLY
+// (never mutate `document.documentElement.style` during scroll — avoids full-page style recalc!).
 function applyBeatTheme(beat: StageBeat): void {
-  const s = rootHtml.style;
   if (lastAppliedBg !== beat.bg) {
     lastAppliedBg = beat.bg;
+    colorBackdrop.style.backgroundColor = beat.bg;
+    const s = showcaseSticky.style;
     s.setProperty('--stage-bg', beat.bg);
     s.setProperty('--stage-display', beat.display);
     s.setProperty('--stage-ink', beat.ink);
@@ -326,6 +331,7 @@ function setWipeLayer(nextBeat: StageBeat | null, progress: number): void {
   if (!nextBeat || progress <= 0.002) {
     if (lastWipePct !== 100) {
       lastWipePct = 100;
+      colorBackdropWipe.style.visibility = 'hidden';
       colorBackdropWipe.style.transform = 'translate3d(0, 100%, 0)';
       showcaseTitleWipe.style.opacity = '0';
       showcaseTitle.style.opacity = '1';
@@ -333,10 +339,13 @@ function setWipeLayer(nextBeat: StageBeat | null, progress: number): void {
     }
     return;
   }
+  if (lastWipePct === 100) {
+    colorBackdropWipe.style.visibility = 'visible';
+  }
   if (lastWipeBg !== nextBeat.bg) {
     lastWipeBg = nextBeat.bg;
-    rootHtml.style.setProperty('--stage-wipe-bg', nextBeat.bg);
-    rootHtml.style.setProperty('--stage-wipe-display', nextBeat.display);
+    colorBackdropWipe.style.backgroundColor = nextBeat.bg;
+    showcaseTitleWipe.style.color = nextBeat.display;
   }
   const pct = Number(((1 - progress) * 100).toFixed(2));
   if (pct !== lastWipePct) {
@@ -617,27 +626,22 @@ function updateScrollState(): void {
   const pastShowcase = scrollY > pgTop - viewH * 0.35;
   stageVisible = !pastShowcase;
 
-  // Update top navigation highlight
-  if (scrollY >= detailsTop - viewH * 0.45) {
-    updateTopNavHighlight('details');
-  } else if (scrollY >= pgTop - viewH * 0.45) {
-    updateTopNavHighlight('playground');
-  } else {
-    updateTopNavHighlight(activeSection);
-  }
-
-  // Lazy-load Playground thumbnail atlas & current pet variants once user nears Playground
-  if (scrollY > pgTop - viewH * 2.2) {
+  // Lazy-load tiny Playground thumbnail atlas well ahead of reaching Playground
+  if (scrollY > pgTop - viewH * 4.5) {
     ensureThumbAtlas();
-    prefetchPlaygroundSheets();
   }
 
   if (!stageVisible) {
-    stagePetBox.style.display = 'none';
+    stagePetBox.style.visibility = 'hidden';
     setWipeLayer(null, 0);
+    if (scrollY >= detailsTop - viewH * 0.45) {
+      updateTopNavHighlight('details');
+    } else {
+      updateTopNavHighlight('playground');
+    }
     return;
   }
-  stagePetBox.style.display = 'block';
+  stagePetBox.style.visibility = 'visible';
 
   // Compute exact bounded stage box position (Hero anchor -> Showcase sticky anchor)
   let bx = showcaseAnchorRect.x;
@@ -689,14 +693,17 @@ function updateScrollState(): void {
   const nextIdx = Math.min(STAGE_BEATS.length - 1, baseIdx + 1);
   const committed = frac >= 0.5 ? nextIdx : baseIdx;
 
+  // Snap displayed copy cleanly once past the wipe midpoint
+  const copyIdx = frac >= 0.70 ? nextIdx : baseIdx;
   if (committed !== activeBeatIndex) {
     activeBeatIndex = committed;
   }
-  syncBeatCopy(baseIdx);
+  syncBeatCopy(copyIdx);
+  updateTopNavHighlight(activeSection);
 
-  if (nextIdx !== baseIdx && frac > 0.01) {
-    // Smooth compositor-only rising color curtain
-    const wipeP = clamp((frac - 0.12) / 0.76, 0, 1);
+  if (nextIdx !== baseIdx && frac > 0.30 && frac < 0.72) {
+    // Crisp compositor-only rising color curtain (only active in middle 42% of beat)
+    const wipeP = clamp((frac - 0.30) / 0.40, 0, 1);
     const easedWipe = wipeP * wipeP * (3 - 2 * wipeP);
     setWipeLayer(STAGE_BEATS[nextIdx], easedWipe);
   } else {
@@ -891,7 +898,7 @@ function applyPlaygroundAppearance(markInteracted = true): void {
   pgPet?.setSheet(sheetId, true);
   setCursorAppearance(sheetId, ch?.printShape ?? 'cat');
   updatePlaygroundNameBadge();
-  renderPlaygroundDecks();
+  syncPlaygroundSelections();
   wakeActive(400);
 }
 
@@ -908,7 +915,7 @@ function feedPlayground(): void {
   pgFood.eatingT = null;
   const margin = 76;
   pgFood.x = margin + Math.random() * Math.max(40, pgArenaW - margin * 2);
-  pgFood.y = 128 + Math.random() * Math.max(40, pgArenaH - 200);
+  pgFood.y = 124 + Math.random() * Math.max(30, pgArenaH - 224);
   pgMoveMode = '';
   wakeActive(3500);
 }
@@ -980,7 +987,7 @@ function stepPlayground(dt: number): boolean {
 
       const padX = 36;
       const padTop = 76;
-      const padBot = 58;
+      const padBot = 92;
       if (pgBall.x < padX) {
         pgBall.x = padX;
         pgBall.vx = Math.abs(pgBall.vx) * 0.78;
@@ -1176,6 +1183,18 @@ function paintThumbSprites(): void {
   document.querySelectorAll<HTMLElement>('.thumb-sprite[data-thumb-key]').forEach((el) => {
     const key = el.dataset.thumbKey;
     if (key) applyThumbStyle(el, key);
+  });
+}
+
+function syncPlaygroundSelections(): void {
+  pgAnimalGrid.querySelectorAll<HTMLButtonElement>('.thumb-card').forEach((btn) => {
+    btn.classList.toggle('is-selected', btn.dataset.charId === pgPetId);
+  });
+  pgLookGrid.querySelectorAll<HTMLButtonElement>('.thumb-card').forEach((btn) => {
+    btn.classList.toggle('is-selected', pgCoatId === 'default' && btn.dataset.lookId === pgLookId);
+  });
+  pgCoatGrid.querySelectorAll<HTMLButtonElement>('.thumb-card').forEach((btn) => {
+    btn.classList.toggle('is-selected', btn.dataset.coatId === pgCoatId);
   });
 }
 
@@ -1479,7 +1498,7 @@ function setupEvents(): void {
       triggerPlaygroundMove('hop');
     } else {
       pgTargetX = clamp(x, 76, Math.max(76, pgArenaW - 76));
-      pgTargetY = clamp(y, 112, Math.max(112, pgArenaH - 64));
+      pgTargetY = clamp(y, 118, Math.max(118, pgArenaH - 96));
       wakeActive(1500);
     }
   });
@@ -1517,13 +1536,14 @@ function setupEvents(): void {
           pgVisible = entry.isIntersecting;
           if (pgVisible) {
             ensureThumbAtlas();
-            prefetchPlaygroundSheets();
-            measureLayout();
+            window.setTimeout(() => {
+              if (pgVisible) prefetchPlaygroundSheets();
+            }, 350);
             stepPlayground(0.016);
           }
         }
       },
-      { rootMargin: '140px 0px' },
+      { rootMargin: '220px 0px' },
     );
     io.observe(playgroundSection);
   } else {
@@ -1593,10 +1613,11 @@ async function boot(): Promise<void> {
   store = await SpriteStore.load();
   counts = { ...store.manifest.counts };
 
-  stagePetA = new PetSprite(stagePetElA, store);
-  stagePetB = new PetSprite(stagePetElB, store);
-  cursorPet = new PetSprite(cursorPetEl, store);
-  pgPet = new PetSprite(pgPetEl, store);
+  // Match native pre-rendered sprite cell density cleanly (zero wasted oversampling)
+  stagePetA = new PetSprite(stagePetElA, store, 294, 282);
+  stagePetB = new PetSprite(stagePetElB, store, 294, 282);
+  cursorPet = new PetSprite(cursorPetEl, store, 148, 142);
+  pgPet = new PetSprite(pgPetEl, store, 216, 208);
 
   renderEndingAndCopy();
   measureLayout();
@@ -1618,8 +1639,8 @@ async function boot(): Promise<void> {
   pgTargetX = pgX;
   pgTargetY = pgY;
 
-  // Low-frequency idle animation heartbeat (no 60fps idle rAF!)
-  idleIntervalId = window.setInterval(onIdleTick, 150);
+  // Low-frequency idle animation heartbeat (~5.5 fps = every 180 ms; zero 60fps idle rAF!)
+  idleIntervalId = window.setInterval(onIdleTick, 180);
   void idleIntervalId;
 }
 

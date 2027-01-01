@@ -210,20 +210,18 @@ export class PlaygroundFx {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true, willReadFrequently: true });
     if (!ctx) throw new Error('2D canvas unavailable');
     this.ctx = ctx;
   }
 
-  resize(cssW: number, cssH: number, dpr: number): void {
-    this.dpr = Math.min(1.5, Math.max(1, dpr));
+  resize(cssW: number, cssH: number, _dpr: number): void {
+    this.dpr = 1;
     this.width = Math.max(1, Math.round(cssW));
     this.height = Math.max(1, Math.round(cssH));
-    const pw = Math.round(this.width * this.dpr);
-    const ph = Math.round(this.height * this.dpr);
-    if (this.canvas.width !== pw || this.canvas.height !== ph) {
-      this.canvas.width = pw;
-      this.canvas.height = ph;
+    if (this.canvas.width !== this.width || this.canvas.height !== this.height) {
+      this.canvas.width = this.width;
+      this.canvas.height = this.height;
     }
   }
 

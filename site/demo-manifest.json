@@ -1,11 +1,11 @@
 {
   "characters": [
-    { "id": "marmalade", "file": "02-marmalade.json", "en": "Marmalade", "printShape": "cat" },
-    { "id": "bunny", "file": "08-bunny.json", "en": "Bunny", "printShape": "bunny_front" },
-    { "id": "fox", "file": "07-fox.json", "en": "Fox", "printShape": "fox" },
-    { "id": "shiba", "file": "14-shiba.json", "en": "Shiba Inu", "printShape": "dog" },
-    { "id": "duck", "file": "22-duck.json", "en": "Call Duck", "printShape": "web" },
-    { "id": "corgi", "file": "15-corgi.json", "en": "Corgi", "printShape": "dog" }
+    { "id": "marmalade", "file": "02-marmalade.json", "zh": "橘猫", "en": "Marmalade", "printShape": "cat" },
+    { "id": "bunny", "file": "08-bunny.json", "zh": "小兔", "en": "Bunny", "printShape": "bunny_front" },
+    { "id": "fox", "file": "07-fox.json", "zh": "狐狸", "en": "Fox", "printShape": "fox" },
+    { "id": "shiba", "file": "14-shiba.json", "zh": "柴犬", "en": "Shiba Inu", "printShape": "dog" },
+    { "id": "duck", "file": "22-duck.json", "zh": "柯尔鸭", "en": "Call Duck", "printShape": "web" },
+    { "id": "corgi", "file": "15-corgi.json", "zh": "柯基", "en": "Corgi", "printShape": "dog" }
   ],
   "looks": [
     {

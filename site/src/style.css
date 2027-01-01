@@ -79,7 +79,7 @@
   --footer-muted: #B6BECE;
   --footer-border: rgba(245, 246, 248, 0.16);
 
-  --font-display: 'DeskPaw Display', sans-serif;
+  --font-display: 'DeskPaw Display', 'DeskPaw Sans', sans-serif;
   --font-sans: 'DeskPaw Sans', sans-serif;
   --font-mono: 'DeskPaw Mono', monospace;
 
@@ -199,18 +199,10 @@ body.pet-cursor-active [contenteditable='true'] {
   contain: layout paint style;
 }
 
-.pet-sheet {
-  position: absolute;
-  top: 0;
-  left: 0;
+.pet-cell-canvas {
   display: block;
-  max-width: none;
-  max-height: none;
-  width: 400%;
-  height: 400%;
-  transform-origin: 0 0;
-  will-change: transform;
-  image-rendering: auto;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
   user-select: none;
 }
@@ -722,6 +714,7 @@ html[data-lang='en'] .hero-display {
   font-size: clamp(58px, min(17vw, 26svh), 280px);
   line-height: 0.88;
   letter-spacing: -0.02em;
+  contain: layout style;
   will-change: opacity, transform;
 }
 
@@ -939,6 +932,7 @@ html[data-lang='en'] .showcase-display {
   color: #141923;
   padding: clamp(76px, 9vh, 108px) clamp(16px, 3.5vw, 48px) clamp(64px, 8vh, 96px);
   border-top: 3px solid #141923;
+  contain: layout paint style;
 }
 
 .playground-grid {
@@ -960,11 +954,8 @@ html[data-lang='en'] .showcase-display {
   border-radius: 24px;
   border: 2.5px solid #141923;
   box-shadow: 0 6px 0 #141923;
-  background-color: #FFFFFF;
-  background-image:
-    radial-gradient(rgba(20, 25, 35, 0.1) 1.2px, transparent 1.2px),
-    linear-gradient(180deg, #EAF6FF 0%, #FFFDF8 62%, #F3EAD8 100%);
-  background-size: 20px 20px, 100% 100%;
+  background-color: #FFFDF8;
+  background-image: linear-gradient(180deg, #EAF6FF 0%, #FFFDF8 62%, #F3EAD8 100%);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1274,6 +1265,7 @@ html[data-lang='en'] .showcase-display {
   z-index: 30;
   padding: clamp(56px, 7.5vh, 88px) clamp(16px, 3.5vw, 48px);
   border-top: 3px solid #141923;
+  contain: layout paint style;
 }
 
 .features-band {
@@ -1485,6 +1477,7 @@ html[data-lang='en'] .showcase-display {
   color: var(--footer-fg);
   padding: clamp(48px, 7vh, 84px) clamp(16px, 4vw, 48px) 36px;
   border-top: 3px solid rgba(255, 255, 255, 0.14);
+  contain: layout paint style;
 }
 
 .footer-inner {

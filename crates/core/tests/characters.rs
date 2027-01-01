@@ -39,7 +39,6 @@ fn builtins_load() {
         "bunny",
         "bear",
         "puppy",
-        "santa",
         "hamster",
         "shiba",
         "corgi",
@@ -50,6 +49,7 @@ fn builtins_load() {
         "frenchie",
         "poodle",
         "duck",
+        "sleepy-duck",
     ];
     assert_eq!(ids, expected);
     assert!(!ids.contains(&"frog"), "内置青蛙应已移除");
@@ -181,7 +181,7 @@ fn anchor_moves_where_it_stands() {
 fn categories_parse_default_and_round_trip() {
     let all = builtins();
     let cats: std::collections::HashMap<_, _> = all.iter().map(|c| (c.id.as_str(), c.category)).collect();
-    for id in ["midnight", "marmalade", "tuxedo", "calico", "siamese", "smoke", "santa"] {
+    for id in ["midnight", "marmalade", "tuxedo", "calico", "siamese", "smoke"] {
         assert_eq!(cats[id], Category::Cat, "{id}");
     }
     for id in ["puppy", "shiba", "corgi", "golden", "husky", "border-collie", "samoyed", "frenchie", "poodle"] {
@@ -191,6 +191,7 @@ fn categories_parse_default_and_round_trip() {
         assert_eq!(cats[id], Category::Other, "{id}");
     }
     assert_eq!(cats["duck"], Category::Duck, "duck");
+    assert_eq!(cats["sleepy-duck"], Category::Duck, "sleepy-duck");
 
     // 省略 category 的旧四足文件归为 Other，图片角色归为 Custom
     let mut legacy: Value = serde_json::from_str(FOX).unwrap();
@@ -237,6 +238,10 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
         by_id("duck").color_slots().iter().map(|s| (s.key, s.label)).collect::<Vec<_>>(),
         vec![("fur", "羽毛"), ("fur2", "肚子"), ("bill", "嘴"), ("socks", "脚")]
     );
+    assert_eq!(
+        by_id("sleepy-duck").color_slots().iter().map(|s| (s.key, s.label)).collect::<Vec<_>>(),
+        vec![("fur", "羽毛"), ("fur2", "肚子"), ("mark", "背纹"), ("bill", "嘴"), ("socks", "脚")]
+    );
 
     // 图片角色不支持毛色定制，返回空列表且 set_coat 无副作用
     let pic = Character::parse("sticker.json", PICTURE.as_bytes(), |_| Ok(b"\x89PNG\r\n\x1a\nfake".to_vec())).unwrap();
@@ -246,7 +251,7 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
 
     // 未改过毛色与改后再恢复默认，Uniforms 逐比特一致；未知/被移除的部位键安全忽略（含两足柯尔鸭）
     let state = State::still(Act::Walk, 0.4, -0.85, 1.6);
-    for id in ["marmalade", "shiba", "hamster", "midnight", "duck"] {
+    for id in ["marmalade", "shiba", "hamster", "midnight", "duck", "sleepy-duck"] {
         let c = by_id(id);
         let mut p = Puppet::new(c);
         p.snap(&state);
@@ -262,7 +267,7 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
     }
 
     // 极端深毛色下：黑眼角色（含柯尔鸭）睁眼、闭眼、晕倒、默认鼻头/微笑嘴角都自动拉开对比
-    for id in ["shiba", "duck"] {
+    for id in ["shiba", "duck", "sleepy-duck"] {
         let c = by_id(id);
         let mut p = Puppet::new(c);
         p.set_coat([("fur", [0.02, 0.02, 0.02]), ("fur2", [0.02, 0.02, 0.02])]);

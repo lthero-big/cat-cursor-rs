@@ -172,11 +172,12 @@ fn toy_setting_defaults_fallbacks_and_persistence() -> io::Result<()> {
         assert_eq!(store.settings().toy, Plaything::Yarn);
     }
 
-    // 2. 无法识别的值（未知字符串、大小写不匹配、非字符串类型）-> 回退默认毛线球且不触发整文件备份重置
+    // 2. 无法识别的值（空串、大小写不匹配、非法字符、非字符串类型）-> 回退默认毛线球且不触发整文件备份重置
     for raw in [
-        r#"{"size":96.0,"toy":"laser"}"#,
         r#"{"size":96.0,"toy":""}"#,
         r#"{"size":96.0,"toy":"YARN"}"#,
+        r#"{"size":96.0,"toy":"bad space"}"#,
+        r#"{"size":96.0,"toy":"../escape"}"#,
         r#"{"size":96.0,"toy":123}"#,
         r#"{"size":96.0,"toy":null}"#,
         r#"{"size":96.0,"toy":true}"#,
@@ -193,18 +194,35 @@ fn toy_setting_defaults_fallbacks_and_persistence() -> io::Result<()> {
         assert!(!has_bak, "输入 {raw} 不应触发整份设置文件备份重置");
     }
 
-    // 3. 全部 6 个合法选项写入并在重启（重新打开 Store）后保留
-    for choice in Plaything::ALL {
+    // 3. 全部 6 个内置选项以及内容包自定义玩具 ID 写入并在重启后保留
+    for choice in Plaything::ALL.into_iter().chain([Plaything::Custom("pack-bell".into())]) {
         let dir = tempdir()?;
         {
             let mut store = Store::open(&dir)?;
-            store.update(|s| s.toy = choice)?;
+            store.update(|s| s.toy = choice.clone())?;
             store.flush()?;
         }
         let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
         assert_eq!(saved["toy"], json!(choice.as_str()));
         let reopened = Store::open(&dir)?;
         assert_eq!(reopened.settings().toy, choice);
+    }
+
+    // 4. 内容包自定义脚印地面类型与保留秒数写入并在重启后保留；非法值回退为 Off
+    {
+        let dir = tempdir()?;
+        {
+            let mut store = Store::open(&dir)?;
+            store.update(|s| {
+                s.track = cat_settings::Track::parse("pack-sand");
+                s.set_track_seconds(17);
+            })?;
+            store.flush()?;
+        }
+        let reopened = Store::open(&dir)?;
+        assert_eq!(reopened.settings().track, cat_settings::Track::Custom("pack-sand".into()));
+        assert_eq!(reopened.settings().track_seconds_for("pack-sand", 9), 17);
+        assert_eq!(reopened.settings().track_seconds_for("other-sand", 9), 9);
     }
     Ok(())
 }
@@ -238,6 +256,23 @@ fn desktop_mode_survives_restart() -> io::Result<()> {
     assert!(!reopened.settings().follow_cursor);
     assert_eq!(reopened.settings().pet_position, Some([-320.5, 250.0]));
     Ok(())
+}
+
+#[test]
+fn legacy_and_custom_hotkeys_survive_restart() {
+    use cat_settings::{DEFAULT_KEYS, Hotkey, Store};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("settings.json"), br#"{"followCursor":false}"#).unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    assert!(!store.settings().follow_cursor);
+    assert_eq!(store.settings().hotkeys, DEFAULT_KEYS);
+    let mut keys = DEFAULT_KEYS;
+    keys[0] = None;
+    keys[4] = Some(Hotkey { mods: 8, vk: b'Y' });
+    store.update(|s| s.hotkeys = keys).unwrap();
+    store.flush().unwrap();
+    drop(store);
+    assert_eq!(Store::open(root.path()).unwrap().settings().hotkeys, keys);
 }
 
 #[test]
@@ -587,5 +622,82 @@ fn coat_colors_persistence_compatibility_and_content_pack_safety() -> io::Result
     let reopened = Store::open(&dir)?;
     assert_eq!(reopened.settings().coat_hex("marmalade", "fur"), Some(0x3e8ede));
     assert_eq!(reopened.settings().coat_hex("removed-pack-pet", "wing"), Some(0xabcdef));
+    Ok(())
+}
+
+#[test]
+fn selected_santa_becomes_midnight_with_removable_hat() -> io::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"selected":"santa","outlineWidth":1.4,"outlineColor":"ABCDEF"}"#)?;
+    let mut store = Store::open(&dir)?;
+    let s = store.settings();
+    assert_eq!(s.selected, "midnight");
+    assert_eq!(
+        s.outfits["midnight"],
+        json!({
+            "schema_version": 1, "head": {"item":"santa-hat","colors":["D8392F"]}
+        })
+    );
+    assert_eq!(s.outline_width, 1.4);
+    assert_eq!(s.outline_color.as_deref(), Some("ABCDEF"));
+    let saved: Settings = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(&saved, s);
+
+    store.update(|s| {
+        s.outfits.remove("midnight");
+    })?;
+    store.flush()?;
+    drop(store);
+    let reopened = Store::open(&dir)?;
+    assert_eq!(reopened.settings().selected, "midnight");
+    assert!(reopened.settings().outfits.is_empty());
+    Ok(())
+}
+
+#[test]
+fn inactive_santa_transfers_saved_style_without_changing_current_pet() -> io::Result<()> {
+    let dir = tempdir()?;
+    let cap = json!({"schema_version":1,"head":{"item":"cap"}});
+    let fox = json!({"schema_version":1});
+    fs::write(
+        dir.path().join("settings.json"),
+        json!({
+            "selected":"fox", "outfits":{"santa":cap,"fox":fox},
+            "coats":{"santa":{"fur":"112233"},"fox":{"fur":"445566"}}
+        })
+        .to_string(),
+    )?;
+    let store = Store::open(&dir)?;
+    let s = store.settings();
+    assert_eq!(s.selected, "fox");
+    assert_eq!(s.outfits["fox"], fox);
+    assert_eq!(s.coat_hex("fox", "fur"), Some(0x445566));
+    assert_eq!(s.outfits["midnight"], cap);
+    assert_eq!(s.coat_hex("midnight", "fur"), Some(0x112233));
+    assert!(!s.outfits.contains_key("santa"));
+    assert!(!s.coats.contains_key("santa"));
+    Ok(())
+}
+
+#[test]
+fn existing_midnight_style_wins_even_when_explicitly_undressed() -> io::Result<()> {
+    let dir = tempdir()?;
+    let bare = json!({"schema_version":1});
+    fs::write(
+        dir.path().join("settings.json"),
+        json!({
+            "selected":"santa","outfits":{"midnight":bare,"santa":{"schema_version":1,"head":{"item":"cap"}}},
+            "coats":{"midnight":{"fur":"ABCDEF"},"santa":{"fur":"112233"}}
+        })
+        .to_string(),
+    )?;
+    let store = Store::open(&dir)?;
+    let s = store.settings();
+    assert_eq!(s.selected, "midnight");
+    assert_eq!(s.outfits["midnight"], bare);
+    assert_eq!(s.coat_hex("midnight", "fur"), Some(0xabcdef));
+    assert!(!s.outfits.contains_key("santa"));
+    assert!(!s.coats.contains_key("santa"));
     Ok(())
 }

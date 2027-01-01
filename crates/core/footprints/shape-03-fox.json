@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "shape",
+  "id": "fox",
+  "front": {
+    "size": 1.0,
+    "marks": [
+      { "type": "oval", "center": [0.0, 2.0], "radii": [2.772, 2.9] },
+      { "type": "oval", "center": [-1.54, 3.5], "radii": [2.0, 1.8] },
+      { "type": "oval", "center": [-1.5015, -4.5], "radii": [1.1935, 2.4] },
+      { "type": "oval", "center": [-3.85, -1.6], "radii": [1.155, 2.256] },
+      { "type": "oval", "center": [-1.5015, -7.06], "radii": [0.82, 0.82] },
+      { "type": "oval", "center": [-3.85, -4.016], "radii": [0.82, 0.82] },
+      { "type": "oval", "center": [1.54, 3.5], "radii": [2.0, 1.8] },
+      { "type": "oval", "center": [1.5015, -4.5], "radii": [1.1935, 2.4] },
+      { "type": "oval", "center": [3.85, -1.6], "radii": [1.155, 2.256] },
+      { "type": "oval", "center": [1.5015, -7.06], "radii": [0.82, 0.82] },
+      { "type": "oval", "center": [3.85, -4.016], "radii": [0.82, 0.82] }
+    ]
+  }
+}

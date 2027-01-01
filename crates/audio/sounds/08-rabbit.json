@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "rabbit",
+  "gap_ms": 4000,
+  "click": false,
+  "clips": ["rabbit-1.wav", "rabbit-2.wav", "rabbit-3.wav", "rabbit-4.wav", "rabbit-5.wav", "rabbit-6.wav"],
+  "sources": [
+    {
+      "clips": ["rabbit-1.wav", "rabbit-2.wav", "rabbit-3.wav", "rabbit-4.wav", "rabbit-5.wav", "rabbit-6.wav"],
+      "license": "public-domain",
+      "author": "The undertow",
+      "origin": "https://commons.wikimedia.org/wiki/File:Guinea_Pig_Happy.ogg",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

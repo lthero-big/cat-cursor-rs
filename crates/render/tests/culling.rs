@@ -1,6 +1,6 @@
 //! 只画角色所在的范围、跳过远处的骨头之后，画面必须与逐个计算时完全相同；
 //! 每帧做的事也不能悄悄变多。
-use cat_core::{builtins, Act, Character, Drawing, IdleMove, Look, Outfit, Puppet, Slot, State, Toy, Wardrobe, Worn};
+use cat_core::{builtins, Act, Character, Drawing, Look, MoveLibrary, Outfit, Puppet, Slot, State, Toy, Wardrobe, Worn};
 use cat_effects::{render_toy, Canvas, EffectInput, EffectKind, FontSet, RenderTarget, ToyInput, ToyKind};
 use cat_render::{Layer, Layers};
 
@@ -39,12 +39,9 @@ fn shortcuts_do_not_change_a_single_pixel() {
         .chain([Toy::Yarn, Toy::Mouse, Toy::Feather, Toy::Fish].into_iter().flat_map(|toy| {
             [(0.4, -2.3), (2.6, -0.8), (3.6, -2.3), (5.2, -0.8)].map(|(t, h)| State::still_play(toy, t, h))
         }))
-        .chain(IdleMove::ALL.into_iter().flat_map(|m| {
-            [(0.22, -2.35), (0.38, -0.8), (0.55, 0.0), (0.82, -1.57)].map(move |(u, h)| {
-                let mut s = State::still(Act::Idle, m.duration() * u, h, 1.6);
-                s.idle_move = Some(m);
-                s
-            })
+        .chain(MoveLibrary::builtin().items().iter().flat_map(|m| {
+            [(0.22, -2.35), (0.38, -0.8), (0.55, 0.0), (0.82, -1.57)]
+                .map(move |(u, h)| State::still_idle_move(m.clone(), m.duration() * u, h))
         }))
         .collect();
     let (fast, slow) = lock.pair();
@@ -81,6 +78,8 @@ fn picture_characters_skip_the_empty_part() {
         name: "Sticker".into(),
         category: cat_core::Category::Custom,
         word: "POP!".into(),
+        voice: None,
+        purr: None,
         accent: [0.9, 0.7, 0.2],
         anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
         look: Look::Picture(cat_core::PictureSpec {
@@ -122,21 +121,20 @@ fn characters_stay_within_budget() {
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
                 // 只画一部分角色，其余的面积规律相同
-                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck", "sleepy-duck"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);
                 }
             }
         }
-        for m in IdleMove::ALL {
-            let mut s = State::still(Act::Idle, m.duration() * 0.55, -0.8, 1.6);
-            s.idle_move = Some(m);
+        for m in MoveLibrary::builtin().items() {
+            let s = State::still_idle_move(m.clone(), m.duration() * 0.55, -0.8);
             for (outfit, most) in [(Outfit::default(), &mut bones), (heaviest(), &mut dressed_bones)] {
                 let drawing = posed(&c, &outfit, &s);
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
-                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck", "sleepy-duck"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);
@@ -243,13 +241,17 @@ fn base_outfits_never_create_extras_pipeline() {
     let skin = gpu.load(&cat).unwrap();
     let st = State::still(Act::Idle, 0.6, -0.8, 1.6);
 
-    // 1. 裸身绘制不创建扩展管线（四足与两足柯尔鸭）
+    // 1. 裸身绘制不创建扩展管线（四足与两足柯尔鸭、困困鸭）
     let duck = animals().into_iter().find(|c| c.id == "duck").unwrap();
     let duck_skin = gpu.load(&duck).unwrap();
+    let sleepy = animals().into_iter().find(|c| c.id == "sleepy-duck").unwrap();
+    let sleepy_skin = gpu.load(&sleepy).unwrap();
     let bare = posed(&cat, &Outfit::default(), &st);
     gpu.image(&bare, &skin, 1.0).unwrap();
     let duck_bare = posed(&duck, &Outfit::default(), &st);
     gpu.image(&duck_bare, &duck_skin, 1.0).unwrap();
+    let sleepy_bare = posed(&sleepy, &Outfit::default(), &st);
+    gpu.image(&sleepy_bare, &sleepy_skin, 1.0).unwrap();
     assert!(!gpu.renderer().extras_pipeline_created(), "裸身绘制创建了扩展管线");
 
     // 2. 全部旧服装（不含 Hood/Coat/Drape）逐件绘制都不创建扩展管线（四足与两足柯尔鸭）
@@ -301,7 +303,18 @@ fn base_and_extras_pipelines_match_pixel_for_pixel() {
         State::still(Act::Roll, 0.45, -0.5, 1.6),
     ];
     let breeds = [
-        "marmalade", "tuxedo", "calico", "siamese", "corgi", "husky", "frenchie", "samoyed", "bunny", "hamster", "duck",
+        "marmalade",
+        "tuxedo",
+        "calico",
+        "siamese",
+        "corgi",
+        "husky",
+        "frenchie",
+        "samoyed",
+        "bunny",
+        "hamster",
+        "duck",
+        "sleepy-duck",
     ];
     for (i, pid) in breeds.iter().enumerate() {
         let ch = all.iter().find(|c| c.id == *pid).unwrap();

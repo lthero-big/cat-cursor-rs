@@ -7,8 +7,8 @@
 //! `cargo run --release --locked -p cat-render --bin web_sprites -- <out_dir> --manifest <path> [--thumbs <dir>]`
 
 use cat_core::{
-    builtin_sets, builtins, quadruped::Rgb, Act, Character, IdleMove, Outfit, Puppet, State,
-    Wardrobe, Worn, CANVAS, ORIGIN,
+    builtin_sets, builtins, quadruped::Rgb, Act, Character, IdleMove, MoveLibrary, Outfit, Puppet,
+    State, Wardrobe, Worn, CANVAS, ORIGIN,
 };
 use cat_render::{Offscreen, Skin, View};
 use image::{imageops, RgbaImage};
@@ -185,6 +185,7 @@ fn parse_hex_rgb(hex: &str) -> Option<Rgb> {
 
 struct DemoChar {
     id: String,
+    zh: String,
     en: String,
     print_shape: String,
 }
@@ -219,6 +220,7 @@ fn parse_manifest(path: &Path) -> (Vec<DemoChar>, Vec<DemoLook>, Vec<DemoCoat>) 
         .iter()
         .map(|v| DemoChar {
             id: v.get("id").and_then(JVal::as_str).unwrap().to_owned(),
+            zh: v.get("zh").and_then(JVal::as_str).unwrap_or("").to_owned(),
             en: v.get("en").and_then(JVal::as_str).unwrap_or("").to_owned(),
             print_shape: v.get("printShape").and_then(JVal::as_str).unwrap_or("cat").to_owned(),
         })
@@ -292,12 +294,15 @@ fn build_outfit(items: &[String], wardrobe: &Wardrobe) -> Outfit {
 /// - Row 1 (4..7): Run 正右前方（4 步态相位；左跑用 CSS scaleX(-1) 镜像）
 /// - Row 2 (8..11): Run 右后上方（4 步态相位；左上方用 CSS scaleX(-1) 镜像）
 /// - Row 3 (12..15): 12=蹦跳高点, 13=咀嚼A, 14=咀嚼B, 15=揣手趴着
-fn standard_16_states() -> Vec<State> {
+fn standard_16_states(moves: &MoveLibrary) -> Vec<State> {
     let mut frames = Vec::with_capacity(16);
+    let sway = moves.get("sway").expect("builtin move sway").clone();
+    let hop = moves.get("hop").expect("builtin move hop").clone();
+    let loaf = moves.get("loaf").expect("builtin move loaf").clone();
     // Row 0: Idle sway loop (heading -1.12)
     for k in 0..4 {
-        let t = (k as f32 / 4.0) * IdleMove::Sway.duration();
-        frames.push(State::still_idle_move(IdleMove::Sway, t, -1.12));
+        let t = (k as f32 / 4.0) * sway.duration();
+        frames.push(State::still_idle_move(sway.clone(), t, -1.12));
     }
     // Row 1: Run front-right (heading -0.34)
     for k in 0..4 {
@@ -310,21 +315,21 @@ fn standard_16_states() -> Vec<State> {
         frames.push(State::still(Act::Run, 0.12 + k as f32 * 0.08, 0.58, gait));
     }
     // Row 3: Hop, Eat A, Eat B, Loaf
-    frames.push(State::still_idle_move(IdleMove::Hop, IdleMove::Hop.duration() * 0.42, -1.12));
+    frames.push(State::still_idle_move(hop.clone(), hop.duration() * 0.42, -1.12));
     frames.push(State::still(Act::Eat, 0.25, -1.12, 0.0));
     frames.push(State::still(Act::Eat, 0.65, -1.12, 0.0));
-    frames.push(State::still_idle_move(IdleMove::Loaf, IdleMove::Loaf.duration() * 0.50, -1.12));
+    frames.push(State::still_idle_move(loaf.clone(), loaf.duration() * 0.50, -1.12));
     frames
 }
 
 /// 8 帧（4×2）单动作高精度循环（用于大舞台换装步骤与闲置动作章节）。
-fn idle_move_8_states(mv: IdleMove, heading: f32) -> Vec<State> {
+fn idle_move_8_states(mv: &IdleMove, heading: f32) -> Vec<State> {
     let dur = mv.duration();
     (0..8)
         .map(|k| {
             // 留出起止小边距避免 t=dur 恰好回到 0 造成首尾重复帧
             let t = ((k as f32 + 0.25) / 8.0) * dur;
-            State::still_idle_move(mv, t, heading)
+            State::still_idle_move(mv.clone(), t, heading)
         })
         .collect()
 }
@@ -442,6 +447,7 @@ fn main() {
 
     let all_chars = builtins();
     let wardrobe = Wardrobe::builtin();
+    let moves = MoveLibrary::builtin();
     let char_by_id: HashMap<&str, &Character> =
         all_chars.iter().map(|c| (c.id.as_str(), c)).collect();
 
@@ -457,7 +463,7 @@ fn main() {
         skins.insert(dc.id.clone(), skin);
     }
 
-    let std_states = standard_16_states();
+    let std_states = standard_16_states(moves);
     let mut sheets: Vec<SheetMeta> = Vec::new();
 
     let mut save_sheet = |id: String,
@@ -493,7 +499,7 @@ fn main() {
             } else {
                 build_outfit(&look.items, wardrobe)
             };
-            let scale = if look.id == "default" { 1.6 } else { 1.18 };
+            let scale = if look.id == "default" { 1.5 } else { 1.05 };
             save_sheet(
                 format!("{}__{}", dc.id, look.id),
                 ch,
@@ -515,7 +521,7 @@ fn main() {
                 &coat.colors,
                 &std_states,
                 4,
-                1.18,
+                1.05,
             );
         }
     }
@@ -528,30 +534,31 @@ fn main() {
         .map(|c| c.colors.as_slice())
         .unwrap_or(&[]);
 
-    let dress_steps: &[(&str, &[&str], &[(String, Rgb)], IdleMove, f32)] = &[
-        ("stage__dress_hat", &["beret"], &[], IdleMove::Nod, -1.16),
-        ("stage__dress_glasses", &["beret", "heart-glasses"], &[], IdleMove::Sway, -1.12),
+    let dress_steps: &[(&str, &[&str], &[(String, Rgb)], &str, f32)] = &[
+        ("stage__dress_hat", &["beret"], &[], "nod", -1.16),
+        ("stage__dress_glasses", &["beret", "heart-glasses"], &[], "sway", -1.12),
         (
             "stage__dress_body",
             &["beret", "heart-glasses", "striped-shirt"],
             &[],
-            IdleMove::Hop,
+            "hop",
             -1.08,
         ),
         (
             "stage__dress_coat",
             &["beret", "heart-glasses", "striped-shirt", "rain-boots"],
             caramel_coat,
-            IdleMove::Sway,
+            "sway",
             -1.14,
         ),
     ];
 
-    for &(id, items, coat, mv, heading) in dress_steps {
+    for &(id, items, coat, mv_id, heading) in dress_steps {
         let item_strings: Vec<String> = items.iter().map(|s| (*s).to_owned()).collect();
         let outfit = build_outfit(&item_strings, wardrobe);
+        let mv = moves.get(mv_id).unwrap_or_else(|| panic!("missing builtin move {mv_id}"));
         let states = idle_move_8_states(mv, heading);
-        save_sheet(id.to_owned(), stage_ch, &outfit, coat, &states, 4, 1.6);
+        save_sheet(id.to_owned(), stage_ch, &outfit, coat, &states, 4, 1.5);
     }
 
     // 3. 大舞台动作与脚印章节（脱掉雨靴，露爪踩脚印 + 4 种原生 cat-core 闲置小动作）
@@ -568,18 +575,19 @@ fn main() {
         caramel_coat,
         &std_states,
         4,
-        1.6,
+        1.5,
     );
 
-    let act_specs: &[(&str, IdleMove, f32)] = &[
-        ("stage__act_sway", IdleMove::Sway, -1.14),
-        ("stage__act_pounce", IdleMove::Pounce, -1.12),
-        ("stage__act_spin", IdleMove::Spin, -1.14),
-        ("stage__act_loaf", IdleMove::Loaf, -1.14),
+    let act_specs: &[(&str, &str, f32)] = &[
+        ("stage__act_sway", "sway", -1.14),
+        ("stage__act_pounce", "pounce", -1.12),
+        ("stage__act_spin", "spin", -1.14),
+        ("stage__act_loaf", "loaf", -1.14),
     ];
-    for &(id, mv, heading) in act_specs {
+    for &(id, mv_id, heading) in act_specs {
+        let mv = moves.get(mv_id).unwrap_or_else(|| panic!("missing builtin move {mv_id}"));
         let states = idle_move_8_states(mv, heading);
-        save_sheet(id.to_owned(), stage_ch, &bare_paw_outfit, caramel_coat, &states, 4, 1.6);
+        save_sheet(id.to_owned(), stage_ch, &bare_paw_outfit, caramel_coat, &states, 4, 1.5);
     }
 
     // 4. 写出 sprites/manifest.json（包含全部实时统计数量，绝不硬编码）
@@ -590,7 +598,7 @@ fn main() {
         all_chars.len(),
         wardrobe.items().len(),
         builtin_sets().len(),
-        IdleMove::ALL.len(),
+        moves.items().len(),
         Act::ALL.len(),
         demo_chars.len(),
         demo_looks.len(),
@@ -602,10 +610,11 @@ fn main() {
     for (idx, dc) in demo_chars.iter().enumerate() {
         let ch = *char_by_id.get(dc.id.as_str()).unwrap();
         let comma = if idx + 1 < demo_chars.len() { "," } else { "" };
+        let zh_label = if dc.zh.is_empty() { ch.name.as_str() } else { dc.zh.as_str() };
         man.push_str(&format!(
             "    {{\"id\":\"{}\",\"zh\":\"{}\",\"en\":\"{}\",\"category\":\"{}\",\"printShape\":\"{}\"}}{comma}\n",
             json_escape(&dc.id),
-            json_escape(&ch.name),
+            json_escape(zh_label),
             json_escape(&dc.en),
             json_escape(ch.category.key()),
             json_escape(&dc.print_shape),

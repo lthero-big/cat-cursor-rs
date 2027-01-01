@@ -5,7 +5,7 @@
 //!
 //! 用法：`cargo run -p cat-cursor --example outfits_batch2_overview -- [输出目录]`
 
-use cat_core::{builtin_sets, builtins, math::PI, Act, Character, IdleMove, Outfit, Slot, State, Wardrobe, Worn};
+use cat_core::{builtin_sets, builtins, math::PI, Act, Character, MoveLibrary, Outfit, Slot, State, Wardrobe, Worn};
 use cat_effects::{FontData, FontSet};
 use cat_render::Offscreen;
 use std::path::{Path, PathBuf};
@@ -237,7 +237,7 @@ fn render_sets_sheet(gpu: &Offscreen, font: &FontSet, all: &[Character], out: &P
             font,
             pad as f32 + (label_w - pad) as f32 * 0.5,
             y as f32 + th as f32 * 0.5,
-            set.name,
+            &set.name,
             20.0,
             FG,
         );
@@ -284,10 +284,11 @@ fn render_maid_and_poses(gpu: &Offscreen, font: &FontSet, all: &[Character], out
     apron_with_sweater.set(Slot::Body, Some(Worn::new("sweater")));
     apron_with_sweater.set(Slot::Back, Some(Worn::new("maid-apron")));
 
-    let mut spin = State::still(Act::Idle, IdleMove::Spin.duration() * 0.45, -PI / 2.0, 1.6);
-    spin.idle_move = Some(IdleMove::Spin);
-    let mut loaf = State::still(Act::Idle, IdleMove::Loaf.duration() * 0.5, -0.8, 1.6);
-    loaf.idle_move = Some(IdleMove::Loaf);
+    let moves = MoveLibrary::builtin();
+    let spin_mv = moves.get("spin").unwrap().clone();
+    let loaf_mv = moves.get("loaf").unwrap().clone();
+    let spin = State::still_idle_move(spin_mv.clone(), spin_mv.duration() * 0.45, -PI / 2.0);
+    let loaf = State::still_idle_move(loaf_mv.clone(), loaf_mv.duration() * 0.5, -0.8);
     let mut roll = State::still(Act::Roll, 0.45, -0.5, 1.6);
     roll.roll_angle = 1.2;
     let cloak = single("grand-cloak");

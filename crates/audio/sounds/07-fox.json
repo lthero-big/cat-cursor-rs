@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "fox",
+  "gap_ms": 4000,
+  "click": false,
+  "clips": ["fox-1.wav", "fox-2.wav", "fox-3.wav", "fox-4.wav"],
+  "sources": [
+    {
+      "clips": ["fox-1.wav", "fox-2.wav", "fox-3.wav", "fox-4.wav"],
+      "license": "public-domain",
+      "author": "NPS / Shan Burson",
+      "origin": "https://www.nps.gov/yell/learn/photosmultimedia/sounds-redfox.htm",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

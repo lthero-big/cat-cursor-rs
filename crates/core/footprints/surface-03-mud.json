@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "kind": "surface",
+  "id": "mud",
+  "name": "泥",
+  "default_seconds": 10,
+  "dry_steps": 1,
+  "specks": [
+    [-7.0, 4.0, 1.0],
+    [5.0, 6.0, 0.74]
+  ],
+  "speck_every": 3,
+  "fade_per_step": 0.012,
+  "min_strength": 0.42,
+  "layers": [
+    { "scale": 1.13, "dy": 0.0, "color": "49291A", "alpha": 225 },
+    { "scale": 1.0, "dy": 0.55, "color": "C48751", "alpha": 170 },
+    { "scale": 0.94, "dy": -0.28, "color": "8C5733", "alpha": 245 }
+  ]
+}

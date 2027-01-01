@@ -56,7 +56,9 @@ pub struct Canvas {
     move_buf: Option<Pixmap>,
     icons: HashMap<(String, bool, String), (Vec<(String, u32)>, Pixmap)>,
     /// 动作卡片静止态缩略图缓存（仅在角色、服装、毛色、描边或缩放变化时重新生成）。
-    pub move_thumbs: HashMap<(String, String, u32, Option<u32>, cat_core::IdleMove), (Vec<(String, u32)>, Pixmap)>,
+    pub move_thumbs: HashMap<(String, String, u32, Option<u32>, String), (Vec<(String, u32)>, Pixmap)>,
+    /// 玩具卡片静态图标缓存（内容包更新后自动清空重绘）。
+    toy_icons: HashMap<String, Pixmap>,
     doll: Character,
     /// 每件服装在图片里的位置：中心和高度，单位是角色画布。
     crops: HashMap<String, [f32; 3]>,
@@ -123,6 +125,7 @@ impl Canvas {
             gpu,
             icons: HashMap::new(),
             move_thumbs: HashMap::new(),
+            toy_icons: HashMap::new(),
             doll: doll(),
             crops: HashMap::new(),
             garments: HashMap::new(),
@@ -137,10 +140,11 @@ impl Canvas {
         self.gpu = gpu;
         self.clear_catalog_cache();
     }
-    /// 内容包更新后清空角色和服装缩略图缓存。
+    /// 内容包更新后清空角色、服装、动作和玩具缩略图缓存。
     pub fn clear_catalog_cache(&mut self) {
         self.icons.clear();
         self.move_thumbs.clear();
+        self.toy_icons.clear();
         self.crops.clear();
         self.garments.clear();
     }
@@ -424,13 +428,21 @@ impl Canvas {
         }
         pixmap(image::imageops::crop_imm(&img, l, u, r - l + 1, b - u + 1).to_image())
     }
-    pub fn track(&mut self, style: cat_settings::Track, x: i32, y: i32) {
+    pub fn track(
+        &mut self,
+        surface: &std::sync::Arc<cat_core::TrackSurface>,
+        footprints: &cat_core::FootprintLibrary,
+        x: i32,
+        y: i32,
+    ) {
         use crate::prints::*;
         let k = self.scale;
+        let (shape_id, paw) = footprints.paw_for("cat", false);
         let image = Stamp {
             seconds: 1,
-            shape: Shape::Cat,
-            style,
+            shape_id,
+            paw,
+            surface: surface.clone(),
             scale: 2. * k,
             angle: 0.,
             at: [0; 2],
@@ -440,11 +452,9 @@ impl Canvas {
         .bitmap(0);
         blit(&mut self.base, &image, [x as f32 * k, y as f32 * k], [52. * k, 52. * k]);
     }
-    pub fn toy(&mut self, index: usize, x: i32, y: i32) {
-        use cat_effects::{render_toy_icon, ToyKind};
-        static TOYS: [std::sync::OnceLock<Pixmap>; 4] = [const { std::sync::OnceLock::new() }; 4];
-        let image = TOYS[index].get_or_init(|| {
-            let img = render_toy_icon(ToyKind::ALL[index]);
+    pub fn toy(&mut self, spec: &cat_core::ToySpec, x: i32, y: i32) {
+        let image = self.toy_icons.entry(spec.id().to_owned()).or_insert_with(|| {
+            let img = cat_effects::render_toy_spec_icon(spec);
             let size = tiny_skia::IntSize::from_wh(img.width, img.height).unwrap();
             Pixmap::from_vec(img.data, size).unwrap()
         });
@@ -497,12 +507,12 @@ impl Canvas {
         wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
-        m: cat_core::IdleMove,
+        m: &cat_core::IdleMove,
         r: Rect,
         top_r: i32,
     ) {
         let outline_hex = outline.1.map(wardrobe::hex);
-        let key = (c.id.clone(), format!("{o:?}"), (outline.0 * 100.).round() as u32, outline_hex, m);
+        let key = (c.id.clone(), format!("{o:?}"), (outline.0 * 100.).round() as u32, outline_hex, m.id().to_owned());
         let sig = coat_sig(coat);
         let hit = self.move_thumbs.get(&key).is_some_and(|(cached, _)| *cached == sig);
         if !hit {
@@ -511,7 +521,7 @@ impl Canvas {
             }
             let render_scale = ((r.h as f32 * self.scale) / MOVE_CROP[3]).clamp(1.0, 1.35);
             if let Some(img) =
-                self.render_move_frame(c, o, wardrobe, coat, outline, Some(m), m.spec().preview_at, render_scale)
+                self.render_move_frame(c, o, wardrobe, coat, outline, Some(m), m.preview_at(), render_scale)
             {
                 self.move_thumbs.insert(key.clone(), (sig, img));
             }
@@ -563,12 +573,12 @@ impl Canvas {
         wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
-        m: Option<cat_core::IdleMove>,
+        m: Option<&cat_core::IdleMove>,
         t: f32,
         scale: f32,
     ) -> Option<Pixmap> {
         let state = match m {
-            Some(mv) if t < mv.duration() => cat_core::State::still_idle_move(mv, t, -0.85),
+            Some(mv) if t < mv.duration() => cat_core::State::still_idle_move(mv.clone(), t, -0.85),
             _ => cat_core::State::still(cat_core::Act::Idle, 0.6, -0.85, 1.6),
         };
         let img = self.render_puppet(c, o, wardrobe, coat, Some(outline), &state, scale)?;
@@ -591,7 +601,7 @@ impl Canvas {
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
         time: f32,
-        active_move: Option<(cat_core::IdleMove, Rect, i32, f32)>,
+        active_move: Option<(&cat_core::IdleMove, Rect, i32, f32)>,
         full: bool,
     ) -> Patches<'_> {
         let [x, y] = [STAGE[0], STAGE[1]].map(|v| (v * self.scale).round() as i32);
