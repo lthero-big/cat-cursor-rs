@@ -23,6 +23,7 @@ const REPO_ROOT = path.resolve(SITE_DIR, '..');
 const PKG_DIR = path.join(SITE_DIR, 'src', 'pkg');
 const SPRITES_PKG_DIR = path.join(PKG_DIR, 'sprites');
 const THUMBS_PKG_DIR = path.join(PKG_DIR, 'thumbs');
+const OG_CARD_PKG = path.join(PKG_DIR, 'og-card.png');
 const DIST_DIR = path.join(SITE_DIR, 'dist');
 const PUBLIC_DIR = path.join(SITE_DIR, 'public');
 const DEMO_MANIFEST = path.join(SITE_DIR, 'demo-manifest.json');
@@ -124,6 +125,8 @@ async function buildSprites() {
       DEMO_MANIFEST,
       '--thumbs',
       THUMBS_PKG_DIR,
+      '--og-card',
+      OG_CARD_PKG,
     ],
     { stdio: 'inherit', cwd: REPO_ROOT },
   );
@@ -217,6 +220,9 @@ async function buildDist(counts, spriteManifest) {
   copyDir(path.join(PUBLIC_DIR, 'fonts'), path.join(DIST_DIR, 'fonts'));
   copyDir(SPRITES_PKG_DIR, path.join(DIST_DIR, 'sprites'));
   copyDir(THUMBS_PKG_DIR, path.join(DIST_DIR, 'thumbs'));
+  if (fs.existsSync(OG_CARD_PKG)) {
+    fs.copyFileSync(OG_CARD_PKG, path.join(DIST_DIR, 'og-card.png'));
+  }
 
   reportSizes(spriteManifest);
 }

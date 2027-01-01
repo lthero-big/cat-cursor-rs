@@ -11,7 +11,7 @@ use cat_core::{
     State, Wardrobe, Worn, CANVAS, ORIGIN,
 };
 use cat_render::{Offscreen, Skin, View};
-use image::{imageops, RgbaImage};
+use image::{imageops, Rgba, RgbaImage};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -418,6 +418,7 @@ fn main() {
     let out_dir = PathBuf::from(&args[0]);
     let mut manifest_path: Option<PathBuf> = None;
     let mut thumbs_dir: Option<PathBuf> = None;
+    let mut og_card_path: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -429,6 +430,10 @@ fn main() {
             "--thumbs" => {
                 i += 1;
                 thumbs_dir = args.get(i).map(PathBuf::from);
+            }
+            "--og-card" => {
+                i += 1;
+                og_card_path = args.get(i).map(PathBuf::from);
             }
             _ => {}
         }
@@ -490,7 +495,7 @@ fn main() {
         });
     };
 
-    // 1. 每个精选动物 × 全部预设穿搭 & 毛色（16 帧 4×4，默认造型用 1.5× 高清，其余用 1.25×）
+    // 1. 每个精选动物 × 全部预设穿搭 & 毛色（16 帧 4×4；大舞台默认造型用 2.25× 高清不发虚，其余体验区用 1.05×）
     for dc in &demo_chars {
         let ch = *char_by_id.get(dc.id.as_str()).unwrap();
         for look in &demo_looks {
@@ -499,7 +504,7 @@ fn main() {
             } else {
                 build_outfit(&look.items, wardrobe)
             };
-            let scale = if look.id == "default" { 1.5 } else { 1.05 };
+            let scale = if look.id == "default" { 2.25 } else { 1.05 };
             save_sheet(
                 format!("{}__{}", dc.id, look.id),
                 ch,
@@ -526,7 +531,8 @@ fn main() {
         }
     }
 
-    // 2. 大舞台换装渐进步骤（以 corgi 连续叠加帽子 → 眼镜 → 衣服 → 雨靴 → 焦糖奶油毛色）
+    // 2. 大舞台换装渐进步骤（以 corgi 连续叠加帽子 → 眼镜 → 衣服 → 雨靴 → 焦糖奶油毛色，2.25× 高清）
+    //    同时为每个中间换装步骤生成轻量 0.85× 光标宠物 16 帧走跑图集，确保光标与舞台穿戴/毛色 100% 同步！
     let stage_ch = *char_by_id.get("corgi").expect("corgi exists");
     let caramel_coat = demo_coats
         .iter()
@@ -534,18 +540,28 @@ fn main() {
         .map(|c| c.colors.as_slice())
         .unwrap_or(&[]);
 
-    let dress_steps: &[(&str, &[&str], &[(String, Rgb)], &str, f32)] = &[
-        ("stage__dress_hat", &["beret"], &[], "nod", -1.16),
-        ("stage__dress_glasses", &["beret", "heart-glasses"], &[], "sway", -1.12),
+    let dress_steps: &[(&str, &str, &[&str], &[(String, Rgb)], &str, f32)] = &[
+        ("stage__dress_hat", "cursor__dress_hat", &["beret"], &[], "nod", -1.16),
+        ("stage__dress_glasses", "cursor__dress_glasses", &["beret", "heart-glasses"], &[], "sway", -1.12),
         (
             "stage__dress_body",
+            "cursor__dress_body",
             &["beret", "heart-glasses", "striped-shirt"],
             &[],
             "hop",
             -1.08,
         ),
         (
+            "stage__dress_feet",
+            "",
+            &["beret", "heart-glasses", "striped-shirt", "rain-boots"],
+            &[],
+            "nod",
+            -1.12,
+        ),
+        (
             "stage__dress_coat",
+            "cursor__dress_coat",
             &["beret", "heart-glasses", "striped-shirt", "rain-boots"],
             caramel_coat,
             "sway",
@@ -553,15 +569,18 @@ fn main() {
         ),
     ];
 
-    for &(id, items, coat, mv_id, heading) in dress_steps {
+    for &(stage_id, cursor_id, items, coat, mv_id, heading) in dress_steps {
         let item_strings: Vec<String> = items.iter().map(|s| (*s).to_owned()).collect();
         let outfit = build_outfit(&item_strings, wardrobe);
         let mv = moves.get(mv_id).unwrap_or_else(|| panic!("missing builtin move {mv_id}"));
         let states = idle_move_8_states(mv, heading);
-        save_sheet(id.to_owned(), stage_ch, &outfit, coat, &states, 4, 1.5);
+        save_sheet(stage_id.to_owned(), stage_ch, &outfit, coat, &states, 4, 2.25);
+        if !cursor_id.is_empty() {
+            save_sheet(cursor_id.to_owned(), stage_ch, &outfit, coat, &std_states, 4, 0.85);
+        }
     }
 
-    // 3. 大舞台动作与脚印章节（脱掉雨靴，露爪踩脚印 + 4 种原生 cat-core 闲置小动作）
+    // 3. 大舞台动作与脚印章节（脱掉雨靴，露爪踩脚印 + 4 种原生 cat-core 闲置小动作，2.25× 高清）
     let bare_paw_items: Vec<String> = ["beret", "heart-glasses", "striped-shirt"]
         .iter()
         .map(|s| (*s).to_owned())
@@ -575,7 +594,7 @@ fn main() {
         caramel_coat,
         &std_states,
         4,
-        1.5,
+        2.25,
     );
 
     let act_specs: &[(&str, &str, f32)] = &[
@@ -587,7 +606,7 @@ fn main() {
     for &(id, mv_id, heading) in act_specs {
         let mv = moves.get(mv_id).unwrap_or_else(|| panic!("missing builtin move {mv_id}"));
         let states = idle_move_8_states(mv, heading);
-        save_sheet(id.to_owned(), stage_ch, &bare_paw_outfit, caramel_coat, &states, 4, 1.5);
+        save_sheet(id.to_owned(), stage_ch, &bare_paw_outfit, caramel_coat, &states, 4, 2.25);
     }
 
     // 4. 写出 sprites/manifest.json（包含全部实时统计数量，绝不硬编码）
@@ -767,6 +786,52 @@ fn main() {
             entries.len(),
             tdir.display()
         );
+    }
+
+    // 6. 生成 1200×630 静态分享卡片图（og-card.png，随站静态分发，零外链）
+    if let Some(og_path) = og_card_path {
+        if let Some(parent) = og_path.parent() {
+            fs::create_dir_all(parent).expect("failed to create og-card parent dir");
+        }
+        let mut card = RgbaImage::from_pixel(1200, 630, Rgba([0x3A, 0xA8, 0xFF, 0xFF]));
+        let trio: &[(&str, &[&str], f32, i64, i64)] = &[
+            ("marmalade", &[], -1.12, 165, 115),
+            ("corgi", &["beret", "heart-glasses", "striped-shirt", "rain-boots"], -1.15, 425, 105),
+            ("duck", &["wizard-hat", "eyepatch", "wizard-cloak", "rain-boots"], -2.00, 685, 115),
+        ];
+        for &(cid, items, heading, px, py) in trio {
+            let ch = *char_by_id.get(cid).unwrap();
+            let skin = skins.get(cid).expect("skin loaded");
+            let item_strings: Vec<String> = items.iter().map(|s| (*s).to_owned()).collect();
+            let outfit = if item_strings.is_empty() {
+                ch.outfit.clone()
+            } else {
+                build_outfit(&item_strings, wardrobe)
+            };
+            let mut st = State::default();
+            st.heading = heading;
+            st.play(Act::Idle, false);
+            let mut puppet = Puppet::new(ch);
+            puppet.wear(&outfit, wardrobe);
+            puppet.snap(&st);
+            let view = View {
+                scale: 2.0,
+                origin: [ORIGIN.0 - CROP_W * 0.50, ORIGIN.1 - CROP_H * 0.24],
+                height: (CROP_H * 2.0).round() as u32,
+            };
+            let tile = offscreen
+                .render_view(
+                    &puppet.draw(&st),
+                    skin,
+                    (CROP_W * 2.0).round() as u32,
+                    (CROP_H * 2.0).round() as u32,
+                    view,
+                )
+                .expect("failed to render og-card character");
+            imageops::overlay(&mut card, &tile, px, py);
+        }
+        card.save(&og_path).expect("failed to save og-card.png");
+        eprintln!("Generated 1200x630 share card -> {}", og_path.display());
     }
 
     eprintln!(

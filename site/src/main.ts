@@ -264,6 +264,35 @@ let pendingScrollRaf = 0;
 let lastScrollTs = 0;
 let pgPrefetchTimer = 0;
 
+function syncShowcaseAnchor(): void {
+  const sa = showcaseStageAnchor.getBoundingClientRect();
+  const stickyTop = showcaseSticky.getBoundingClientRect().top;
+  showcaseAnchorRect = {
+    x: sa.left,
+    y: sa.top - stickyTop,
+    w: Math.max(200, sa.width),
+    h: Math.max(191, sa.height),
+  };
+}
+
+function positionStageBox(bx: number, by: number, bw: number, bh: number): void {
+  const rx = Math.round(bx);
+  const ry = Math.round(by);
+  const rw = Math.round(bw);
+  const rh = Math.round(bh);
+  if (rw !== lastStageBoxW || rh !== lastStageBoxH) {
+    lastStageBoxW = rw;
+    lastStageBoxH = rh;
+    stagePetBox.style.width = `${rw}px`;
+    stagePetBox.style.height = `${rh}px`;
+  }
+  if (rx !== lastStageBoxX || ry !== lastStageBoxY) {
+    lastStageBoxX = rx;
+    lastStageBoxY = ry;
+    stagePetBox.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+  }
+}
+
 // ── Layout & Geometry Measurement (never called inside idle!) ────────────────
 function measureLayout(): void {
   const scrollY = window.scrollY;
@@ -287,14 +316,7 @@ function measureLayout(): void {
   };
 
   // Showcase anchor is inside position: sticky (top: 0), so its viewport Y is fixed when pinned!
-  const sa = showcaseStageAnchor.getBoundingClientRect();
-  const stickyTop = showcaseTrack.querySelector('.showcase-sticky')!.getBoundingClientRect().top;
-  showcaseAnchorRect = {
-    x: sa.left,
-    y: sa.top - stickyTop,
-    w: Math.max(200, sa.width),
-    h: Math.max(191, sa.height),
-  };
+  syncShowcaseAnchor();
 
   const ar = pgArena.getBoundingClientRect();
   if (ar.width > 0 && ar.height > 0) {
@@ -448,6 +470,21 @@ function syncBeatCopy(idx: number, force = false): void {
 
   if (beat.section === 'outfits' && firstDressUpMs === null) {
     firstDressUpMs = Math.round(performance.now() - bootStart);
+  }
+
+  // Re-measure .showcase-anchor AFTER text & #track-switcher change so narrow screens
+  // (e.g. 360x780 jumping between beats with different blurb line counts) have 0px pet offset.
+  syncShowcaseAnchor();
+  const scrollY = window.scrollY;
+  const inHeroNow = scrollY < trackTop - window.innerHeight * 0.12;
+  if (stageVisible && !inHeroNow) {
+    let by = showcaseAnchorRect.y;
+    if (reducedMotion) {
+      by = showcaseStageAnchor.getBoundingClientRect().top;
+    } else if (scrollY > trackTop + trackSpan) {
+      by = showcaseAnchorRect.y - (scrollY - (trackTop + trackSpan));
+    }
+    positionStageBox(showcaseAnchorRect.x, by, showcaseAnchorRect.w, showcaseAnchorRect.h);
   }
 }
 
@@ -665,21 +702,7 @@ function updateScrollState(): void {
     by = showcaseAnchorRect.y - extra;
   }
 
-  const rx = Math.round(bx);
-  const ry = Math.round(by);
-  const rw = Math.round(bw);
-  const rh = Math.round(bh);
-  if (rw !== lastStageBoxW || rh !== lastStageBoxH) {
-    lastStageBoxW = rw;
-    lastStageBoxH = rh;
-    stagePetBox.style.width = `${rw}px`;
-    stagePetBox.style.height = `${rh}px`;
-  }
-  if (rx !== lastStageBoxX || ry !== lastStageBoxY) {
-    lastStageBoxX = rx;
-    lastStageBoxY = ry;
-    stagePetBox.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
-  }
+  positionStageBox(bx, by, bw, bh);
 
   if (reducedMotion) {
     setWipeLayer(null, 0);
@@ -1626,10 +1649,10 @@ async function boot(): Promise<void> {
   store = await SpriteStore.load();
   counts = { ...store.manifest.counts };
 
-  // Match native pre-rendered sprite cell density cleanly (zero wasted oversampling)
-  stagePetA = new PetSprite(stagePetElA, store, 294, 282);
-  stagePetB = new PetSprite(stagePetElB, store, 294, 282);
-  cursorPet = new PetSprite(cursorPetEl, store, 148, 142);
+  // Match native pre-rendered sprite cell density cleanly (2.25x = 414x396 crisp on Hero/Stage!)
+  stagePetA = new PetSprite(stagePetElA, store, 414, 396);
+  stagePetB = new PetSprite(stagePetElB, store, 414, 396);
+  cursorPet = new PetSprite(cursorPetEl, store, 156, 150);
   pgPet = new PetSprite(pgPetEl, store, 216, 208);
 
   renderEndingAndCopy();
