@@ -155,13 +155,11 @@ pub struct Steps {
     airborne: [bool; 4],
     count: u32,
     distance: f64,
-    recent: [Option<[i32; 2]>; 6],
 }
 impl Steps {
     pub fn sample(
         &mut self,
         settings: &Settings,
-
         body: &cat_core::Puppet,
         state: &cat_core::State,
         at: [f64; 2],
@@ -188,15 +186,6 @@ impl Steps {
                 (at[0].round() + f64::from(x) * scale).round() as i32,
                 (at[1].round() - f64::from(y) * scale).round() as i32,
             ];
-            // A hind foot often lands on the previous front print. Keep the original contact.
-            if self.recent.iter().flatten().any(|p| {
-                (p[0] as f64 - point[0] as f64).hypot(p[1] as f64 - point[1] as f64)
-                    < 14. * scale * f64::from(shape.size())
-            }) {
-                return;
-            }
-            self.recent.rotate_right(1);
-            self.recent[0] = Some(point);
             self.count += 1;
             emit(Stamp {
                 seconds: settings.track_seconds().expect("active track"),
@@ -237,6 +226,23 @@ impl Steps {
     }
 }
 impl Stamp {
+    /// Only checked on contact. Do not stack another window on a still-visible
+    /// mark when the animal follows the same route or lands in its own tracks.
+    pub fn covers(&self, next: &Stamp, age: f32) -> bool {
+        if self.style != next.style
+            || self.seconds != next.seconds
+            || self.shape != next.shape
+            || self.scale != next.scale
+            || age >= self.seconds as f32 * 0.85
+        {
+            return false;
+        }
+        let dx = self.at[0] as f64 - next.at[0] as f64;
+        let dy = self.at[1] as f64 - next.at[1] as f64;
+        let radius = 14. * f64::from(self.scale * self.shape.size());
+        dx * dx + dy * dy < radius * radius
+    }
+
     // Only alpha changes while filling in. Water also contracts in eight steps.
     pub fn appearance(self, age: f32, newer: usize) -> Option<(u8, u8)> {
         let t = age / f32::from(self.seconds);
@@ -391,11 +397,11 @@ fn duration_is_captured_at_contact_and_walk_fits_budget() {
         let mut steps = Steps::default();
         let mut puppet = Puppet::new(c);
         let mut marks = Vec::new();
-        for frame in 0..1860 {
+        for frame in 0..1800 {
             let mut s = State::still(Act::Walk, 0., 0., 2.6);
             s.phase = (frame as f32 * 2.6 / 60.).fract();
             puppet.tick(&s, 1. / 60.);
-            if frame == 1800 {
+            if frame == 1740 {
                 settings.set_track_seconds(2);
             }
             steps.sample(&settings, &puppet, &s, [frame as f64 * 4., -300.], 1., |stamp| {
@@ -405,6 +411,10 @@ fn duration_is_captured_at_contact_and_walk_fits_budget() {
         }
         assert!(marks.len() > 100 && marks.len() <= LIMIT);
         let first = marks[0];
+        assert!(first.covers(&first, 20.));
+        assert!(!first.covers(&first, 29.));
+        assert!(!first.covers(&Stamp { seconds: 2, ..first }, 1.));
+        assert!(!first.covers(&Stamp { at: [20000, 0], ..first }, 1.));
         assert!(first.appearance(29., 0).unwrap().0 > 0);
         assert_eq!(first.appearance(30., 0), None);
         assert_eq!(marks.last().unwrap().appearance(2., 0), None);

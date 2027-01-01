@@ -42,7 +42,7 @@ fn main() {
     for (name, speed) in [("walk", 115.), ("run", 430.)] {
         let mut body = cat_core::Puppet::new(c);
         let mut steps = Steps::default();
-        let mut trail = Vec::new();
+        let mut trail: Vec<(i32, Stamp)> = Vec::new();
         let mut snow = cat_settings::Settings::default();
         snow.track = Track::Snow;
         let mut cat = cat_core::Follower::new(c.anchor, 42);
@@ -69,7 +69,11 @@ fn main() {
             let s = &cat.state;
             *acts.entry(format!("{:?}", s.act)).or_insert(0) += 1;
             let (x, y) = (cat.pos.x, -cat.pos.y);
-            steps.sample(&snow, &body, s, [x, y], cat.scale(), |stamp| trail.push((i, stamp)));
+            steps.sample(&snow, &body, s, [x, y], cat.scale(), |stamp| {
+                if !trail.iter().rev().any(|(born, old)| old.covers(&stamp, (i - born) as f32 / 60.)) {
+                    trail.push((i, stamp));
+                }
+            });
             if i % 3 != 0 {
                 continue;
             }
@@ -126,7 +130,7 @@ fn benchmark(style: Track) {
     let c = &all[0];
     let mut body = cat_core::Puppet::new(c);
     let mut steps = Steps::default();
-    let mut marks = Vec::new();
+    let mut marks: Vec<(i32, Stamp, Option<u8>)> = Vec::new();
     let mut cost = Duration::ZERO;
     let mut count = 0;
     let scenario = std::env::args().nth(2).unwrap_or_default();
@@ -177,6 +181,9 @@ fn benchmark(style: Track) {
             ],
             1.,
             |stamp| {
+                if marks.iter().rev().any(|(born, old, _)| old.covers(&stamp, (i - born) as f32 / 60.)) {
+                    return;
+                }
                 let born = *first.get_or_insert(i);
                 if make_room(&mut marks).is_some() {
                     lifetime.get_or_insert((i - born) as f32 / 60.);

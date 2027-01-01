@@ -40,6 +40,9 @@ impl Trail {
                 i += 1;
             });
             for stamp in pending.into_iter().flatten() {
+                if self.tiles.iter().rev().any(|t| t.stamp.covers(&stamp, now.duration_since(t.born).as_secs_f32())) {
+                    continue;
+                }
                 let tile = if let Some(mut old) = make_room(&mut self.tiles) {
                     old.stamp = stamp;
                     old.born = now;
