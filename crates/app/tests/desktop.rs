@@ -1321,7 +1321,8 @@ fn working_set_kib(pid: u32) -> Option<u64> {
         .output()
         .ok()?;
     let line = String::from_utf8_lossy(&out.stdout);
-    let mem = line.trim().rsplit(',').next()?.trim_matches('"');
+    // CSV 列用 `","` 分隔，避免把内存数字里的千位逗号（如 `"45,400 K"`）误当成列分隔符。
+    let mem = line.trim().rsplit("\",\"").next()?.trim_matches('"');
     let digits: String = mem.chars().filter(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
