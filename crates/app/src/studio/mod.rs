@@ -49,7 +49,6 @@ pub fn name(c: &Character) -> &str {
         "bunny" => "兔子",
         "bear" => "小熊",
         "puppy" => "小狗",
-        "santa" => "圣诞猫",
         "hamster" => "仓鼠",
         "shiba" => "柴犬",
         "corgi" => "柯基",
@@ -1673,7 +1672,7 @@ mod tests {
         assert_eq!(ui.scroll, 0);
         // 角色页超过三行时可以滚动选到底部新狗和柯尔鸭，滚出顶部的卡片不再响应点击
         press(&mut ui, Page(0));
-        assert_eq!(ui.all.len(), 21);
+        assert_eq!(ui.all.len(), 20);
         assert!(ui.all.iter().all(|c| c.id != "frog"));
         let poodle = ui.all.iter().position(|c| c.id == "poodle").unwrap();
         let duck = ui.all.iter().position(|c| c.id == "duck").unwrap();

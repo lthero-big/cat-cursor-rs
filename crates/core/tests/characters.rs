@@ -39,7 +39,6 @@ fn builtins_load() {
         "bunny",
         "bear",
         "puppy",
-        "santa",
         "hamster",
         "shiba",
         "corgi",
@@ -181,7 +180,7 @@ fn anchor_moves_where_it_stands() {
 fn categories_parse_default_and_round_trip() {
     let all = builtins();
     let cats: std::collections::HashMap<_, _> = all.iter().map(|c| (c.id.as_str(), c.category)).collect();
-    for id in ["midnight", "marmalade", "tuxedo", "calico", "siamese", "smoke", "santa"] {
+    for id in ["midnight", "marmalade", "tuxedo", "calico", "siamese", "smoke"] {
         assert_eq!(cats[id], Category::Cat, "{id}");
     }
     for id in ["puppy", "shiba", "corgi", "golden", "husky", "border-collie", "samoyed", "frenchie", "poodle"] {
@@ -284,7 +283,7 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
 fn generic_body_parts_parse_round_trip_validate_and_stay_out_of_builtins() {
     // 1. 内置角色列表不变，不含测试用的五种新动物，且现有内置角色均不使用扩展着色器。
     let all = builtins();
-    assert_eq!(all.len(), 21);
+    assert_eq!(all.len(), 20);
     for id in ["beaver", "shark", "crocodile", "panda", "cabbage-dog", "cabbage-dog-a"] {
         assert!(!all.iter().any(|c| c.id == id), "正式角色列表不应出现 {id}");
     }

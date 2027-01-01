@@ -933,7 +933,7 @@ mod tests {
     #[test]
     fn cues_are_edges_for_every_character() {
         let all = cat_core::builtins();
-        assert_eq!(all.len(), 21);
+        assert_eq!(all.len(), 20);
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
         for c in &all {
             for input in [
