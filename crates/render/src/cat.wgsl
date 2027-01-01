@@ -151,50 +151,50 @@ fn draw_face(base: vec3f, l: f32, up: f32, f: f32, hv: vec3f, hq: vec2f, aa: f32
     var col = base;
     let radius = u.head_c.w; let pupil = u.p2.z; let size = 0.245 * u.p2.w;
     if abs(l) < 1 {
+        let e = vec2f(abs(l) - u.head_l.w, up - 0.03) / size;
         let lid = u.head_f.w;
-        var e = vec2f(abs(l) - u.head_l.w, up - 0.03) / size;
-        var r_e = length(e);
-        var fw = max(aa / radius / size * 1.1 / max(0.3, abs(f)), 0.02);
-        var eye_vis = 1.0;
-        // 半睁眼角色（lid > 0.01）才计算 3D 球面眼心正交基与屏幕正上方向眼皮，其余角色零额外开销、零像素变化。
-        if lid > 0.01 {
-            let sgn = select(-1.0, 1.0, l >= 0.0);
-            let sep = u.head_l.w;
-            let ef0 = sqrt(max(1.0 - sep * sep - 0.0009, 0.05));
-            let ec = normalize(u.head_f.xyz * ef0 + u.head_l.xyz * (sgn * sep) + u.head_u.xyz * 0.03);
-            let q = hv - ec;
-            let ex_axis = normalize(u.head_l.xyz * sgn - ec * dot(u.head_l.xyz * sgn, ec));
-            let up_2d = normalize(vec2f(u.head_u.x, max(u.head_u.y, 0.45)));
-            e = vec2f(dot(q, ex_axis), dot(hq - ec.xy, up_2d)) / size;
-            r_e = length(q) / size;
-            eye_vis = ramp(0.10, 0.20, ec.z);
-            fw = max(aa / radius / size * 1.1 / max(ec.z, 0.42), 0.02);
-        }
+        let lid_on = step(0.01, lid);
+        // 半睁眼角色（lid > 0.01）采用精确 3D 球面眼心局部坐标系 + 屏幕正上方向眼皮；
+        // head_f/head_l/head_u 已单位正交，省去两次 normalize 与 dot；零新增 if 分支，lid == 0 时退回原公式。
+        let sgn = select(-1.0, 1.0, l >= 0.0);
+        let sep = u.head_l.w;
+        let ef0 = sqrt(max(1.0 - sep * sep - 0.0009, 0.05));
+        let ec = u.head_f.xyz * ef0 + u.head_l.xyz * (sgn * sep) + u.head_u.xyz * 0.03;
+        let q = hv - ec;
+        let ex_axis = (u.head_l.xyz * sgn - ec * sep) / sqrt(max(1.0 - sep * sep, 0.05));
+        let ex = dot(q, ex_axis) / size;
+        let up_2d = normalize(vec2f(u.head_u.x, max(u.head_u.y, 0.45)));
+        let ey = dot(hq - ec.xy, up_2d) / size;
+        let eye_vis = select(1.0, ramp(0.10, 0.20, ec.z), lid > 0.01);
+        let fw = max(aa / radius / size * 1.1 / select(max(0.3, abs(f)), max(ec.z, 0.42), lid > 0.01), 0.02);
         let open = u.p1.w;
         var mode = i32(u.p1.z);
         if mode == 0 && open < 0.25 { mode = 2; }
         if mode == 0 {
-            let sh_r = select(0.15, 0.24, pupil > 0.8);
-            if lid > 0.01 {
-                // B 版柔和浅盖放空上眼皮（约盖上方 25%，闭眼过渡时随 open 降低平滑下垂）
-                let lid_eff = clamp(lid + (1.0 - open) * 0.65, 0.0, 0.95);
-                let cut = e.y - ((1.0 - lid_eff * 1.14) - 0.06 * e.x - 0.12 * e.x * e.x);
-                col = mix(col, u.eye.rgb, cover(max(r_e - 1.0, cut), fw) * eye_vis);
-                col = mix(col, u.pupil.rgb, cover(max(r_e - pupil, cut), fw) * eye_vis);
-                col = mix(col, vec3f(1), cover(max(length(vec2f(e.x + 0.22, e.y + 0.02)) - sh_r, cut), fw) * eye_vis); // 高光
-                col = mix(col, base * vec3f(0.92, 0.85, 0.72), cover(r_e - 1.0, fw) * cover(-cut, fw) * eye_vis);
-            } else {
-                let g = vec2f(e.x, e.y / mix(0.4, 1.0, open)); let r = length(g);
-                col = mix(col, u.eye.rgb, cover(r - 1.0, fw));
-                col = mix(col, u.pupil.rgb, cover(r - pupil, fw));
-                col = mix(col, vec3f(1), cover(length(g - vec2f(-0.24, 0.30)) - sh_r, fw)); // 高光
-            }
+            let g0 = vec2f(e.x, e.y / mix(0.4, 1.0, open));
+            let r = select(length(g0), length(q) / size, lid > 0.01);
+            // B 版柔和浅盖放空上眼皮（约盖上方 25%，闭眼过渡时随 open 降低平滑下垂）
+            let lid_eff = clamp(lid + (1.0 - open) * 0.65, 0.0, 0.95);
+            let lid_y = select(9.0, (1.0 - lid_eff * 1.14) - 0.06 * ex - 0.12 * ex * ex, lid > 0.01);
+            let cut = ey - lid_y;
+            let shine_pos = select(g0 - vec2f(-0.24, 0.30), vec2f(ex + 0.22, ey + 0.02), lid > 0.01);
+            col = mix(col, u.eye.rgb, cover(max(r - 1.0, cut), fw) * eye_vis);
+            col = mix(col, u.pupil.rgb, cover(max(r - pupil, cut), fw) * eye_vis);
+            col = mix(col, vec3f(1), cover(max(length(shine_pos) - select(0.15, 0.24, pupil > 0.8), cut), fw) * eye_vis); // 高光
+            let lid_col = base * vec3f(0.92, 0.85, 0.72);
+            col = mix(col, lid_col, cover(r - 1.0, fw) * cover(-cut, fw) * eye_vis * lid_on);
         } else if mode == 3 {
-            let a = atan2(e.y, e.x) / TURN * select(-1.0, 1.0, l > 0);
-            let spiral = stripes(r_e * 2.1 - a - u.view.w * 1.5);
-            col = mix(col, u.eye.rgb, cover(r_e - 1.05, fw) * ramp(0.35, 0.6, spiral) * eye_vis);
+            let p_d = select(e, vec2f(ex, ey), lid > 0.01);
+            let r = select(length(e), length(q) / size, lid > 0.01);
+            let a = atan2(p_d.y, p_d.x) / TURN * select(-1.0, 1.0, l > 0);
+            let spiral = stripes(r * 2.1 - a - u.view.w * 1.5);
+            col = mix(col, u.eye.rgb, cover(r - 1.05, fw) * ramp(0.35, 0.6, spiral) * eye_vis);
         } else {
-            let g = vec2f(e.x, e.y * select(-1.0, 1.0, mode == 1) + select(0.45, 0.48, lid > 0.01));
+            let g = select(
+                vec2f(e.x, e.y * select(-1.0, 1.0, mode == 1) + 0.45),
+                vec2f(ex, ey * select(-1.0, 1.0, mode == 1) + 0.48),
+                lid > 0.01,
+            );
             let arc = max(abs(length(g) - select(1.0, 0.92, lid > 0.01)) - select(0.17, 0.16, lid > 0.01), -(g.y - select(0.25, 0.28, lid > 0.01)));
             // 选一个在毛色上看得清的颜色
             var c = u.pupil.rgb;
@@ -340,48 +340,23 @@ fn shade(at: vec2f) -> vec4f {
         }
         if part < PAW && part != HEAD { // 染在身上的衣服，然后是鞋子
             // 用立体的位置计算，骨头正对镜头时边缘也不会乱；两足角色轮廓外侧过渡像素未命中表面时回落到骨头深度，避免条纹衫/毛衣边缘杂点；
-            // 两足角色躯干正对镜头（跑/走正面等）时解析求 3D 圆台胶囊的真实最前表面高度，消除 2D 投影 t 跳变导致的条纹竖缝与无条纹块。
+            // 两足角色躯干正对镜头（跑/走正面等）时用两端球面高度取前值并按 nz 估算条纹掠射密度，消除竖缝、空白块与下缘白点且不增加重型求交开销。
             let bone = w.b.xyz - w.a.xyz; let len = max(length(bone), 1e-3);
             var z_pos = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3 && u.head_u.w > 0.5);
-            var cloth_light = nrm.y;
             var cloth_grad = 1.0;
             if part == BODY && u.head_u.w > 0.5 && u.paint[0].color.w > 0.0 {
-                let da = p - w.a.xy; let db = p - w.b.xy;
-                let ra = w.a.w; let rb = w.b.w; let dr = rb - ra;
-                let q0 = ra * ra - dot(da, da);
-                let q1 = ra * dr + dot(da, bone.xy);
-                let q2 = dr * dr - dot(bone.xy, bone.xy);
-                let denom = min(q2 - bone.z * bone.z, -1e-4);
-                let disc = bone.z * bone.z * (q2 * q0 - q1 * q1) / denom;
-                let u_s = select(1.0, -1.0, bone.z >= 0.0) * sqrt(max(disc, 0.0));
-                let s_d = u_s + q1;
-                let t_c = select(
-                    (u_s - q1) / select(q2, 1e-4, abs(q2) < 1e-4),
-                    (bone.z * bone.z * q0 - q1 * q1) / (denom * select(s_d, 1e-4, abs(s_d) < 1e-4)),
-                    u_s * q1 >= 0.0,
-                );
-                let ts = clamp(select(win_t, t_c, disc >= 0.0), 0.0, 1.0);
-                let ds = p - mix(w.a.xy, w.b.xy, ts); let rs = mix(ra, rb, ts);
-                let hs2 = rs * rs - dot(ds, ds); let hb2 = rb * rb - dot(db, db);
-                let hs = sqrt(max(hs2, 0.0)); let ha = sqrt(max(q0, 0.0)); let hb = sqrt(max(hb2, 0.0));
-                let zs = select(-1e4, mix(w.a.z, w.b.z, ts) + hs, hs2 > 0.0);
-                let za = select(-1e4, w.a.z + ha, q0 > 0.0);
-                let zb = select(-1e4, w.b.z + hb, hb2 > 0.0);
-                let pa = za > zs;
-                var zt = select(zs, za, pa); var tw = select(ts, 0.0, pa); var hw = select(hs, ha, pa);
-                let pb = zb > zt;
-                zt = select(zt, zb, pb); tw = select(tw, 1.0, pb); hw = select(hw, hb, pb);
-                let hit = zt > -9e3;
-                let off = p - mix(w.a.xy, w.b.xy, tw);
-                let inv_r = 1.0 / max(mix(ra, rb, tw), 1e-3);
-                let nz = hw * inv_r;
-                z_pos = select(z_pos, zt, hit);
-                cloth_light = select(cloth_light, off.y * inv_r, hit);
-                cloth_grad = select(10.0, length(bone.xy * nz - bone.z * off * inv_r) / (len * max(nz, 0.04)), hit);
+                let ha = sqrt(max(w.a.w * w.a.w - dot(p - w.a.xy, p - w.a.xy), 0.0));
+                let hb = sqrt(max(w.b.w * w.b.w - dot(p - w.b.xy, p - w.b.xy), 0.0));
+                let za = select(-1e4, w.a.z + ha, ha > 0.0);
+                let zb = select(-1e4, w.b.z + hb, hb > 0.0);
+                let zm = max(best, max(za, zb));
+                let nz = select(select(nrm.z, ha / w.a.w, za > best), hb / w.b.w, zb > max(best, za));
+                z_pos = select(z_pos, zm, zm > -9e3);
+                cloth_grad = select(10.0, abs(bone.z) / (len * max(nz, 0.04)), zm > -9e3);
             }
             let along = dot(vec3f(p, z_pos) - w.a.xyz, bone) / len;
-            col = wear(u.paint[part], col, along, len, cloth_light, aa, cloth_grad);
-            col = wear(u.paint[part + 7], col, along, len, cloth_light, aa, 1.0);
+            col = wear(u.paint[part], col, along, len, nrm.y, aa, cloth_grad);
+            col = wear(u.paint[part + 7], col, along, len, nrm.y, aa, 1.0);
         }
     }
 
