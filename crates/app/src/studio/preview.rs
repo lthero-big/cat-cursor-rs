@@ -8,8 +8,8 @@ use super::{
 };
 use cat_core::{
     math::{p2, wrap_angle, P2, PI},
-    Act, Ball, Body, Character, Drawing, Follower, IdleMove, Look, MouseSample, Outfit, Puppet, Screen, State,
-    Wardrobe,
+    Act, Ball, Body, Character, Drawing, Follower, IdleMove, Look, MouseSample, MoveLibrary, Outfit, Puppet, Screen,
+    State, Wardrobe,
 };
 use cat_effects::{
     render_effect, render_food, Anchors, EffectInput, EffectKind, FontSet, RenderTarget, Rgb, Vec2, WorkArea, Yarn,
@@ -287,12 +287,23 @@ impl Preview {
         self.set_hover_outfit(None, wardrobe)
     }
 
+    /// 同步最新动作库（支持内容包热更新新增/覆盖/移除闲置小动作）。
+    pub fn set_moves(&mut self, moves: MoveLibrary) {
+        self.follower.set_moves(moves.clone());
+        if let Some(cur) = self.action_sync.as_ref() {
+            let next = moves.get(cur.id()).cloned();
+            if next != self.action_sync {
+                self.set_action_sync(next);
+            }
+        }
+    }
+
     /// 与动作页联动：点击或悬停动作卡片时，左侧大预览同步播放同一动作。
     pub fn set_action_sync(&mut self, mv: Option<IdleMove>) -> bool {
         if self.action_sync == mv {
             return false;
         }
-        self.action_sync = mv;
+        self.action_sync = mv.clone();
         self.action_loop_pause = 0.0;
         if let Some(m) = mv {
             self.wake_interactive();
@@ -668,7 +679,7 @@ impl Preview {
             let heading = self.follower.state.heading;
             let act = self.follower.state.act;
             let t = self.follower.state.t;
-            let mv = self.follower.state.idle_move;
+            let mv = self.follower.state.idle_move.clone();
             self.follower.set_home(Some(stage_to_core(layout.center.0, layout.center.1)));
             self.follower.jump(stage_to_core(px, py));
             self.follower.state.heading = heading;
@@ -748,15 +759,15 @@ impl Preview {
         }
 
         // 3. 动作页同步循环播放
-        if let Some(mv) = self.action_sync {
+        if let Some(mv) = self.action_sync.as_ref() {
             if self.follower.home().is_none() {
                 self.follower.set_home(Some(stage_to_core(layout.center.0, layout.center.1)));
             }
-            if self.follower.state.idle_move != Some(mv) {
+            if self.follower.state.idle_move.as_ref() != Some(mv) {
                 self.action_loop_pause += dt;
                 if self.action_loop_pause >= 0.30 {
                     self.action_loop_pause = 0.0;
-                    self.follower.try_idle_move(mv);
+                    self.follower.try_idle_move(mv.clone());
                 }
             } else {
                 self.action_loop_pause = 0.0;
@@ -844,8 +855,8 @@ impl Preview {
             let (dir, deg) = heading_label(self.follower.state.heading);
             return StatusBadge::Orbiting(format!("转身 · {dir} {deg}°"));
         }
-        if let Some(mv) = self.action_sync {
-            return StatusBadge::ActionSync(mv.spec().name.to_owned());
+        if let Some(mv) = &self.action_sync {
+            return StatusBadge::ActionSync(mv.name().to_owned());
         }
         if self.follower.food().is_some() || self.follower.state.act == Act::Eat {
             return StatusBadge::Feeding;
@@ -1353,13 +1364,16 @@ pub fn measure_extents(c: &Character, outfit: &Outfit, wardrobe: &Wardrobe, outl
         top = top.max(e.top);
         bottom = bottom.max(e.bottom);
     }
-    let hop = State::still_idle_move(IdleMove::Hop, IdleMove::Hop.spec().preview_at, -0.85);
-    puppet.snap(&hop);
-    let hop_e = drawing_extents(&puppet.draw(&hop));
-    let jump_top = top.max(hop_e.top);
-    left = left.max(hop_e.left);
-    right = right.max(hop_e.right);
-    bottom = bottom.max(hop_e.bottom);
+    let mut jump_top = top;
+    if let Some(hop_mv) = MoveLibrary::builtin().get("hop") {
+        let hop = State::still_idle_move(hop_mv.clone(), hop_mv.preview_at(), -0.85);
+        puppet.snap(&hop);
+        let hop_e = drawing_extents(&puppet.draw(&hop));
+        jump_top = top.max(hop_e.top);
+        left = left.max(hop_e.left);
+        right = right.max(hop_e.right);
+        bottom = bottom.max(hop_e.bottom);
+    }
 
     Extents { left, right, top, bottom, jump_top }
 }

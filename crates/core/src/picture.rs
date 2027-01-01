@@ -163,7 +163,7 @@ pub(crate) fn draw(spec: &PictureSpec, s: &State) -> PictureFrame {
         shadow_alpha: 33.0 / 255.0,
     };
     if s.act == Act::Idle {
-        if let Some(m) = s.idle_move {
+        if let Some(m) = &s.idle_move {
             m.picture(s.t, -left as f32, &mut frame);
         }
     }

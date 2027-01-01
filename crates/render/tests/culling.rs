@@ -1,6 +1,6 @@
 //! 只画角色所在的范围、跳过远处的骨头之后，画面必须与逐个计算时完全相同；
 //! 每帧做的事也不能悄悄变多。
-use cat_core::{builtins, Act, Character, Drawing, IdleMove, Look, Outfit, Puppet, Slot, State, Toy, Wardrobe, Worn};
+use cat_core::{builtins, Act, Character, Drawing, Look, MoveLibrary, Outfit, Puppet, Slot, State, Toy, Wardrobe, Worn};
 use cat_effects::{render_toy, Canvas, EffectInput, EffectKind, FontSet, RenderTarget, ToyInput, ToyKind};
 use cat_render::{Layer, Layers};
 
@@ -39,12 +39,9 @@ fn shortcuts_do_not_change_a_single_pixel() {
         .chain([Toy::Yarn, Toy::Mouse, Toy::Feather, Toy::Fish].into_iter().flat_map(|toy| {
             [(0.4, -2.3), (2.6, -0.8), (3.6, -2.3), (5.2, -0.8)].map(|(t, h)| State::still_play(toy, t, h))
         }))
-        .chain(IdleMove::ALL.into_iter().flat_map(|m| {
-            [(0.22, -2.35), (0.38, -0.8), (0.55, 0.0), (0.82, -1.57)].map(move |(u, h)| {
-                let mut s = State::still(Act::Idle, m.duration() * u, h, 1.6);
-                s.idle_move = Some(m);
-                s
-            })
+        .chain(MoveLibrary::builtin().items().iter().flat_map(|m| {
+            [(0.22, -2.35), (0.38, -0.8), (0.55, 0.0), (0.82, -1.57)]
+                .map(move |(u, h)| State::still_idle_move(m.clone(), m.duration() * u, h))
         }))
         .collect();
     let (fast, slow) = lock.pair();
@@ -129,9 +126,8 @@ fn characters_stay_within_budget() {
                 }
             }
         }
-        for m in IdleMove::ALL {
-            let mut s = State::still(Act::Idle, m.duration() * 0.55, -0.8, 1.6);
-            s.idle_move = Some(m);
+        for m in MoveLibrary::builtin().items() {
+            let s = State::still_idle_move(m.clone(), m.duration() * 0.55, -0.8);
             for (outfit, most) in [(Outfit::default(), &mut bones), (heaviest(), &mut dressed_bones)] {
                 let drawing = posed(&c, &outfit, &s);
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };

@@ -1,6 +1,6 @@
 //! 渲染「扑」与「点头」加大前后的对比帧（黑猫、小狗、柯基），以及耳机在点头/转圈/蹦跳下的穿模检查图。
 //! 用法：`cargo run -p cat-render --example idle_compare -- before|after`
-use cat_core::{builtins, Act, Body, IdleMove, Outfit, Puppet, Rng, Slot, State, Wardrobe, Worn};
+use cat_core::{builtins, Act, Body, MoveLibrary, Outfit, Puppet, Rng, Slot, State, Wardrobe, Worn};
 use cat_render::Offscreen;
 use image::{imageops, Rgba, RgbaImage};
 
@@ -18,11 +18,13 @@ fn main() {
     let total_steps = 168usize;
     let frame_count = total_steps / 3;
 
+    let moves = MoveLibrary::builtin();
     for id in ["midnight", "puppy", "corgi"] {
         let c = all.iter().find(|c| c.id == id).unwrap();
         let skin = gpu.load(c).unwrap();
-        for m in [IdleMove::Pounce, IdleMove::Nod] {
-            let dir = format!("idle-compare/{tag}/{id}/{m:?}");
+        for mv_id in ["pounce", "nod"] {
+            let m = moves.get(mv_id).unwrap();
+            let dir = format!("idle-compare/{tag}/{id}/{mv_id}");
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
 
@@ -35,7 +37,7 @@ fn main() {
             for n in 0..total_steps {
                 if n == lead_in {
                     s.play(Act::Idle, true);
-                    s.idle_move = Some(m);
+                    s.idle_move = Some(m.clone());
                 } else if n == lead_in + end {
                     s.play(Act::Idle, true);
                 }
@@ -55,11 +57,11 @@ fn main() {
     if tag == "after" {
         // 耳机检查拼图：6 种体型 × (头戴式/入耳式) × (点头峰值/转圈侧面/蹦跳最高点/扑起跳)
         let animals = ["midnight", "bunny", "puppy", "fox", "bear", "hamster"];
-        let poses: [(IdleMove, f32, f32); 4] = [
-            (IdleMove::Nod, 0.375, -0.94),
-            (IdleMove::Spin, 0.35, -0.94),
-            (IdleMove::Hop, 0.55, -0.94),
-            (IdleMove::Pounce, 0.55, -2.55),
+        let poses: [(&str, f32, f32); 4] = [
+            ("nod", 0.375, -0.94),
+            ("spin", 0.35, -0.94),
+            ("hop", 0.55, -0.94),
+            ("pounce", 0.55, -2.55),
         ];
         for gear in ["headphones", "earbuds"] {
             let mut outfit = Outfit::default();
@@ -70,9 +72,9 @@ fn main() {
                 let skin = gpu.load(c).unwrap();
                 let mut body = Puppet::new(c);
                 assert!(body.wear(&outfit, Wardrobe::builtin()).is_empty());
-                for (col, (m, u, h)) in poses.iter().enumerate() {
-                    let mut s = State::still(Act::Idle, m.duration() * u, *h, 1.6);
-                    s.idle_move = Some(*m);
+                for (col, (mv_id, u, h)) in poses.iter().enumerate() {
+                    let m = moves.get(mv_id).unwrap();
+                    let s = State::still_idle_move(m.clone(), m.duration() * u, *h);
                     body.snap(&s);
                     let tile = gpu.image(&body.draw(&s), &skin, 1.0).unwrap();
                     imageops::overlay(&mut sheet, &tile, (col as u32 * TILE_W) as i64, (r as u32 * TILE_H) as i64);

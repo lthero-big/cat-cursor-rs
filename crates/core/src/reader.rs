@@ -34,7 +34,8 @@ pub(crate) fn document(file: &str, json: &[u8], version: u64) -> Result<Map<Stri
     match map.get("schema_version") {
         None => Err(LoadError::one(file, "schema_version 缺少这个字段")),
         Some(v) if v.as_u64() != Some(version) => {
-            Err(LoadError::one(file, format!("schema_version 应为 {version}，实际是 {v}")))
+            let hint = if v.as_u64().is_some_and(|n| n > version) { "，请更新软件" } else { "" };
+            Err(LoadError::one(file, format!("schema_version 应为 {version}，实际是 {v}{hint}")))
         }
         _ => Ok(map),
     }
@@ -147,9 +148,49 @@ impl<'a> Obj<'a> {
     pub fn num_or(&self, key: &str, min: f32, max: f32, default: f32) -> f32 {
         self.optional(key).map_or(default, |v| self.parse_num(key, v, min, max))
     }
+    pub fn maybe_num(&self, key: &str, min: f32, max: f32) -> Option<f32> {
+        self.optional(key).map(|v| self.parse_num(key, v, min, max))
+    }
+    pub fn num_f64(&self, key: &str, min: f64, max: f64) -> f64 {
+        self.required(key).map_or(min, |v| match v.as_f64() {
+            Some(x) if x.is_finite() && x >= min && x <= max => x,
+            _ => {
+                self.wrong(key, format!(" {min} 到 {max} 之间的数字"), v);
+                min
+            }
+        })
+    }
+    pub fn flag_required(&self, key: &str) -> bool {
+        match self.required(key) {
+            Some(Value::Bool(b)) => *b,
+            Some(v) => {
+                self.wrong(key, " true 或 false", v);
+                false
+            }
+            None => false,
+        }
+    }
+    pub fn has(&self, key: &str) -> bool {
+        self.map.is_some_and(|m| m.get(key).is_some_and(|v| !v.is_null()))
+    }
+    pub fn map_entries<T>(&self, key: &str, read: impl Fn(&str, &Obj) -> T) -> Option<Vec<(String, T)>> {
+        let v = self.optional(key)?;
+        let Some(map) = v.as_object() else {
+            self.wrong(key, "一组命名字段 { … }", v);
+            return Some(Vec::new());
+        };
+        let mut out = Vec::with_capacity(map.len());
+        for (name, val) in map {
+            let o = self.nested(&format!("{key}.{name}"), Some(val));
+            let item = read(name, &o);
+            o.finish();
+            out.push((name.clone(), item));
+        }
+        Some(out)
+    }
     fn parse_num(&self, key: &str, v: &Value, min: f32, max: f32) -> f32 {
         match v.as_f64().map(|x| x as f32) {
-            Some(x) if x >= min && x <= max => x,
+            Some(x) if x.is_finite() && x >= min && x <= max => x,
             _ => {
                 self.wrong(key, format!(" {min} 到 {max} 之间的数字"), v);
                 min
@@ -238,27 +279,27 @@ impl<'a> Obj<'a> {
     }
 
     /// 至少有一项的列表，每项是一组字段。
-    pub fn list<T>(&self, key: &str, read: impl Fn(&Obj) -> T) -> Vec<T> {
+    pub fn list<T>(&self, key: &str, read: impl FnMut(&Obj) -> T) -> Vec<T> {
         let Some(v) = self.required(key) else { return Vec::new() };
         self.parse_list(key, v, false, read)
     }
     /// 可以没有的列表，每项是一组字段。
-    pub fn maybe_list<T>(&self, key: &str, read: impl Fn(&Obj) -> T) -> Option<Vec<T>> {
+    pub fn maybe_list<T>(&self, key: &str, read: impl FnMut(&Obj) -> T) -> Option<Vec<T>> {
         let v = self.optional(key)?;
         Some(self.parse_list(key, v, true, read))
     }
-    fn parse_list<T>(&self, key: &str, v: &'a Value, allow_empty: bool, read: impl Fn(&Obj) -> T) -> Vec<T> {
+    fn parse_list<T>(&self, key: &str, v: &'a Value, allow_empty: bool, mut read: impl FnMut(&Obj) -> T) -> Vec<T> {
         let Some(items) = v.as_array().filter(|a| allow_empty || !a.is_empty()) else {
             self.wrong(key, if allow_empty { "列表 [ … ]" } else { "至少有一项的列表 [ … ]" }, v);
             return Vec::new();
         };
-        let one = |(i, v): (usize, &'a Value)| {
+        let mut one = |(i, v): (usize, &'a Value)| {
             let o = self.nested(&format!("{key}[{i}]"), Some(v));
             let out = read(&o);
             o.finish();
             out
         };
-        items.iter().enumerate().map(one).collect()
+        items.iter().enumerate().map(|pair| one(pair)).collect()
     }
 
     fn nested(&self, key: &str, v: Option<&'a Value>) -> Obj<'a> {
@@ -284,11 +325,11 @@ impl<'a> Obj<'a> {
         o.finish();
         Some(out)
     }
-    /// 报告不认识的字段，多半是写错了名字。
+    /// 报告不认识的字段，多半是写错了名字或需要更新软件。
     pub fn finish(&self) {
         let seen = self.seen.borrow();
         for k in self.map.into_iter().flat_map(|m| m.keys()).filter(|k| !seen.contains(*k)) {
-            self.problem(k, "是不认识的字段，请检查拼写");
+            self.problem(k, "是不认识的字段，请检查拼写或更新软件");
         }
     }
 }

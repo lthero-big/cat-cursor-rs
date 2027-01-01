@@ -57,7 +57,7 @@ pub struct Canvas {
     move_buf: Option<Pixmap>,
     icons: HashMap<(String, bool, String), (Vec<(String, u32)>, Pixmap)>,
     /// 动作卡片静止态缩略图缓存（仅在角色、服装、毛色、描边或缩放变化时重新生成）。
-    pub move_thumbs: HashMap<(String, String, u32, Option<u32>, cat_core::IdleMove), (Vec<(String, u32)>, Pixmap)>,
+    pub move_thumbs: HashMap<(String, String, u32, Option<u32>, String), (Vec<(String, u32)>, Pixmap)>,
     doll: Character,
     /// 每件服装在图片里的位置：中心和高度，单位是角色画布。
     crops: HashMap<String, [f32; 3]>,
@@ -512,12 +512,12 @@ impl Canvas {
         wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
-        m: cat_core::IdleMove,
+        m: &cat_core::IdleMove,
         r: Rect,
         top_r: i32,
     ) {
         let outline_hex = outline.1.map(wardrobe::hex);
-        let key = (c.id.clone(), format!("{o:?}"), (outline.0 * 100.).round() as u32, outline_hex, m);
+        let key = (c.id.clone(), format!("{o:?}"), (outline.0 * 100.).round() as u32, outline_hex, m.id().to_owned());
         let sig = coat_sig(coat);
         let hit = self.move_thumbs.get(&key).is_some_and(|(cached, _)| *cached == sig);
         if !hit {
@@ -526,7 +526,7 @@ impl Canvas {
             }
             let render_scale = ((r.h as f32 * self.scale) / MOVE_CROP[3]).clamp(1.0, 1.35);
             if let Some(img) =
-                self.render_move_frame(c, o, wardrobe, coat, outline, Some(m), m.spec().preview_at, render_scale)
+                self.render_move_frame(c, o, wardrobe, coat, outline, Some(m), m.preview_at(), render_scale)
             {
                 self.move_thumbs.insert(key.clone(), (sig, img));
             }
@@ -578,12 +578,12 @@ impl Canvas {
         wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
-        m: Option<cat_core::IdleMove>,
+        m: Option<&cat_core::IdleMove>,
         t: f32,
         scale: f32,
     ) -> Option<Pixmap> {
         let state = match m {
-            Some(mv) if t < mv.duration() => cat_core::State::still_idle_move(mv, t, -0.85),
+            Some(mv) if t < mv.duration() => cat_core::State::still_idle_move(mv.clone(), t, -0.85),
             _ => cat_core::State::still(cat_core::Act::Idle, 0.6, -0.85, 1.6),
         };
         let img = self.render_puppet(c, o, wardrobe, coat, Some(outline), &state, scale)?;
@@ -606,7 +606,7 @@ impl Canvas {
         wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
-        active_move: Option<(cat_core::IdleMove, Rect, i32, f32)>,
+        active_move: Option<(&cat_core::IdleMove, Rect, i32, f32)>,
         full: bool,
     ) -> Patches<'_> {
         let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };

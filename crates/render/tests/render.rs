@@ -380,13 +380,12 @@ fn idle_moves_stay_whole_and_in_bounds() {
             } else {
                 puppet.wear(&c.outfit, Wardrobe::builtin());
             }
-            for m in cat_core::IdleMove::ALL {
+            for m in cat_core::MoveLibrary::builtin().items() {
                 for (u, h) in samples {
-                    let mut s = State::still(Act::Idle, m.duration() * u, h, 1.6);
-                    s.idle_move = Some(m);
+                    let s = State::still_idle_move(m.clone(), m.duration() * u, h);
                     puppet.snap(&s);
                     let img = gpu.image(&puppet.draw(&s), &skin, 1.0).unwrap();
-                    let what = format!("{} {m:?} u={u} h={h} variant={vi}", c.id);
+                    let what = format!("{} {} u={u} h={h} variant={vi}", c.id, m.id());
                     assert_eq!(pieces(&img), 1, "{what}");
                     for (x, y, p) in img.enumerate_pixels() {
                         if x == 0 || y == 0 || x + 1 == img.width() || y + 1 == img.height() {
@@ -475,12 +474,10 @@ fn butt_x_position_visibility_and_clothing_occlusion() {
 
     // 2. 各动作背面：走、跑、坐、趴、扑、伸懒腰、喂食、玩玩具、转圈都紧贴臀部不漂移。
     let cat = quadrupeds.iter().find(|c| c.id == "marmalade").unwrap();
-    let mut idle_pounce = State::still(Act::Idle, 0.6, PI / 2.0, 1.6);
-    idle_pounce.idle_move = Some(cat_core::IdleMove::Pounce);
-    let mut idle_loaf = State::still(Act::Idle, 2.0, PI / 2.0, 1.6);
-    idle_loaf.idle_move = Some(cat_core::IdleMove::Loaf);
-    let mut idle_spin = State::still(Act::Idle, 0.8, -PI / 2.0, 1.6);
-    idle_spin.idle_move = Some(cat_core::IdleMove::Spin);
+    let moves = cat_core::MoveLibrary::builtin();
+    let idle_pounce = State::still_idle_move(moves.get("pounce").unwrap().clone(), 0.6, PI / 2.0);
+    let idle_loaf = State::still_idle_move(moves.get("loaf").unwrap().clone(), 2.0, PI / 2.0);
+    let idle_spin = State::still_idle_move(moves.get("spin").unwrap().clone(), 0.8, -PI / 2.0);
     let poses = [
         ("walk", State::still(Act::Walk, 0.3, PI / 2.0, 1.6)),
         ("run", State::still(Act::Run, 0.3, PI / 2.0, 1.6)),
@@ -597,10 +594,9 @@ fn outline_width_zero_max_and_custom_color() {
                 check_bounds(&img, &format!("{} {act:?} t={t} h={heading}", c.id));
             }
         }
-        for m in cat_core::IdleMove::ALL {
+        for m in cat_core::MoveLibrary::builtin().items() {
             for (u, heading) in [(0.38, -0.8), (0.63, PI / 2.0)] {
-                let mut s = State::still(Act::Idle, m.duration() * u, heading, 1.6);
-                s.idle_move = Some(m);
+                let s = State::still_idle_move(m.clone(), m.duration() * u, heading);
                 puppet.snap(&s);
                 let img = gpu.image(&puppet.draw(&s), &skin, 1.0).unwrap();
                 check_bounds(&img, &format!("{} {m:?} u={u} h={heading}", c.id));
@@ -771,8 +767,8 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
     };
 
     // 1. 斜侧面（静止/走/跑/拖动/打字/左右扭动）近侧睁眼应保持圆润豆豆眼，宽高比接近 1:1 且核心像素清晰深黑
-    let mut sway = State::still(Act::Idle, cat_core::IdleMove::Sway.duration() * 0.35, -0.85, 1.6);
-    sway.idle_move = Some(cat_core::IdleMove::Sway);
+    let sway_mv = cat_core::MoveLibrary::builtin().get("sway").unwrap().clone();
+    let sway = State::still_idle_move(sway_mv.clone(), sway_mv.duration() * 0.35, -0.85);
     let mut typing_s = State::still(Act::Type, 0.4, -0.85, 1.6);
     typing_s.key_show = 1.0;
     let eye_cases = [
@@ -1419,9 +1415,8 @@ fn batch2_sets_and_garments_stay_whole_and_in_bounds() {
         ("roll", State::still(Act::Roll, 1.05, -2.3, 1.6)),
         ("yarn", State::still_play(Toy::Yarn, 0.55, -0.8)),
         ("spin", {
-            let mut s = State::still(Act::Idle, cat_core::IdleMove::Spin.duration() * 0.45, -PI / 2.0, 1.6);
-            s.idle_move = Some(cat_core::IdleMove::Spin);
-            s
+            let spin_mv = cat_core::MoveLibrary::builtin().get("spin").unwrap().clone();
+            State::still_idle_move(spin_mv.clone(), spin_mv.duration() * 0.45, -PI / 2.0)
         }),
     ];
 
@@ -2028,10 +2023,9 @@ fn generic_body_parts_full_actions_toys_outline_and_outfits() {
             }
         }
         // 2. 全 6 种闲置小动作（最粗描边）
-        for m in cat_core::IdleMove::ALL {
+        for m in cat_core::MoveLibrary::builtin().items() {
             for (u, h) in [(0.38, -0.8), (0.63, PI / 2.0)] {
-                let mut s = State::still(Act::Idle, m.duration() * u, h, 1.6);
-                s.idle_move = Some(m);
+                let s = State::still_idle_move(m.clone(), m.duration() * u, h);
                 thick.snap(&s);
                 check_bounds(&gpu.image(&thick.draw(&s), &skin, 1.0).unwrap(), &format!("{} {m:?} outline=2", ch.id));
             }
