@@ -19,6 +19,11 @@ pub fn work_area(at: POINT) -> Result<RECT> {
     Ok(info.rcWork)
 }
 
+/// 桌面显示设备是否已就绪（至少有一块有效屏幕）。开机早期显示驱动尚未初始化完成时可能暂不可用。
+pub fn ready() -> bool {
+    work_area(POINT::default()).is_ok_and(|r| r.right > r.left && r.bottom > r.top)
+}
+
 /// “大小”调到最大、放在缩放比例最高的屏幕上时，角色画多大。
 pub fn largest_scale() -> f64 {
     extern "system" fn visit(_: HMONITOR, _: HDC, area: *mut RECT, most: LPARAM) -> BOOL {
@@ -49,7 +54,11 @@ pub fn fit(scene: &mut Scene, store: &mut Store) -> Result<()> {
     let Some(home) = scene.cat.home() else { return Ok(()) };
     let at = point(scene.physical(home));
     scene.cursor(at.x, at.y, scale_at(at));
-    scene.cat.fit_home(&[screen(scene, at)?]);
+    let Ok(area) = screen(scene, at) else {
+        super::log("暂时读不到显示区域，跳过位置校正");
+        return Ok(());
+    };
+    scene.cat.fit_home(&[area]);
     if scene.cat.home().map(|p| scene.physical(p)) != Scene::saved_feet(store.settings()) {
         store.update(|s| scene.save_home(s))?;
     }

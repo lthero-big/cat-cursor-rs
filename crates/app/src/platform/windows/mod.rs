@@ -4,6 +4,7 @@ mod pointer;
 mod present;
 mod window;
 
+mod autostart;
 mod ball;
 mod desktop;
 mod fault;
@@ -85,6 +86,8 @@ pub fn run(command: Command) -> Result<()> {
         Command::Open if open_running()? => Ok(()),
         Command::Open => update::launch(Options::default(), update::Entry::Manual),
         Command::Run(options) => update::launch(options, update::Entry::Manual),
+        // 开机自动启动或重复后台启动时，若本程序已在运行则直接退出，不开第二只也不打扰当前桌宠。
+        Command::Background(options) if options == Options::default() && is_current_running()? => Ok(()),
         Command::Background(options) => update::launch(options, update::Entry::Background),
         Command::Updated(options) => update::launch(options, update::Entry::Updated),
         Command::RolledBack(options, version) => update::launch(options, update::Entry::RolledBack(version)),
@@ -178,6 +181,10 @@ fn signal_quit(name: PCWSTR) -> Result<bool> {
         return Ok(true);
     }
     Ok(false)
+}
+
+fn is_current_running() -> Result<bool> {
+    Ok(MutexLock::claim(MUTEX, 0)?.is_none())
 }
 
 fn quit_running() -> Result<()> {
@@ -381,56 +388,119 @@ fn follow_mouse(
     let mut volume = system::Volume::new();
 
     // 着色器和第一帧都在窗口显示之前准备好，否则启动时窗口会被系统当作无响应而盖上黑框。
-    let preparation = present::prepare(selected, None, store.settings())?;
-    while !preparation.is_finished() {
-        if pump(quit, &overlay, 10).is_none() {
-            return Ok(Exit::Quit);
-        }
-        startup.tick();
-    }
-    let mut first = Presenter::new(options.display, &overlay, Frame::new(largest.max(scale)), preparation)?;
+    // 开机早期桌面或显示设备可能还没就绪：期间只等不显示窗口、不碰系统指针，并保持响应退出信号。
+    let mut startup_backoff = Backoff::for_startup(*entry == update::Entry::Background);
+    let mut waited_content = false;
     let mut early_notices = Vec::new();
-    if let Some(updates) = &mut early_updates {
-        let deadline = Instant::now() + crate::update::CONTENT_STARTUP_WAIT;
-        loop {
-            while let Some(text) = updates.poll() {
-                early_notices.push(text);
+    let first = loop {
+        let ready = !fault::startup_not_ready("startup-display", 2) && desktop::ready();
+        let attempt: Result<Presenter> = if !ready {
+            Err("桌面或显示设备尚未就绪".into())
+        } else {
+            largest = desktop::largest_scale();
+            if startup_backoff.failures > 0 {
+                at = origin.or_else(cursor).unwrap_or(at);
+                desktop::restore(&mut scene, &mut store, at)?;
+                scale = scene.scale();
             }
-            if updates.initial_load_done() || Instant::now() >= deadline {
-                break;
+            match present::prepare(selected, None, store.settings()) {
+                Err(e) => Err(e.into()),
+                Ok(preparation) => {
+                    while !preparation.is_finished() {
+                        if pump(quit, &overlay, 10).is_none() {
+                            return Ok(Exit::Quit);
+                        }
+                        startup.tick();
+                    }
+                    let created =
+                        Presenter::new(options.display, &overlay, Frame::new(largest.max(scale)), preparation);
+                    match created {
+                        Err(e) => Err(e),
+                        Ok(mut first) => {
+                            if !waited_content {
+                                waited_content = true;
+                                if let Some(updates) = &mut early_updates {
+                                    let deadline = Instant::now() + crate::update::CONTENT_STARTUP_WAIT;
+                                    loop {
+                                        while let Some(text) = updates.poll() {
+                                            early_notices.push(text);
+                                        }
+                                        if updates.initial_load_done() || Instant::now() >= deadline {
+                                            break;
+                                        }
+                                        if pump(quit, &overlay, 10).is_none() {
+                                            return Ok(Exit::Quit);
+                                        }
+                                        startup.tick();
+                                    }
+                                    if let Some(next_catalog) = updates.take_catalog() {
+                                        log(&format!(
+                                            "已加载内容包 {}（{} 个角色，{} 件服装）",
+                                            next_catalog.version,
+                                            next_catalog.characters.len(),
+                                            next_catalog.wardrobe.items().len()
+                                        ));
+                                        scene.apply_initial_catalog(next_catalog.clone(), store.settings());
+                                        desktop::restore(&mut scene, &mut store, at)?;
+                                        scale = scene.scale();
+                                        catalog = Some(next_catalog);
+                                    }
+                                }
+                            }
+                            first
+                                .show(&overlay, desktop::point(scene.feet()), Frame::new(largest.max(scale)), &scene, scale)
+                                .map(|()| first)
+                        }
+                    }
+                }
             }
-            if pump(quit, &overlay, 10).is_none() {
-                return Ok(Exit::Quit);
+        };
+        match attempt {
+            Ok(first) => break first,
+            Err(e) => {
+                let Some(wait) = startup_backoff.fail(Instant::now()) else {
+                    return Err(e);
+                };
+                log(&format!(
+                    "启动等待显示设备就绪（第 {} 次，{} 毫秒后重试）：{e}",
+                    startup_backoff.failures,
+                    wait.as_millis()
+                ));
+                let until = Instant::now() + wait;
+                while Instant::now() < until {
+                    let left = until.saturating_duration_since(Instant::now()).as_millis().min(50) as u32;
+                    if pump(quit, &overlay, left).is_none() {
+                        return Ok(Exit::Quit);
+                    }
+                }
+                startup = PumpGap::new("启动");
             }
-            startup.tick();
         }
-        if let Some(next_catalog) = updates.take_catalog() {
-            log(&format!(
-                "已加载内容包 {}（{} 个角色，{} 件服装）",
-                next_catalog.version,
-                next_catalog.characters.len(),
-                next_catalog.wardrobe.items().len()
-            ));
-            scene.apply_initial_catalog(next_catalog.clone(), store.settings());
-            desktop::restore(&mut scene, &mut store, at)?;
-            scale = scene.scale();
-            catalog = Some(next_catalog);
-        }
-    }
-    first.show(&overlay, desktop::point(scene.feet()), Frame::new(largest.max(scale)), &scene, scale)?;
+    };
     let gpu_name = first.gpu_name().to_owned();
     // 显卡出错后、重建之前为空。
     let mut presenter = Some(first);
     startup.frames = 1;
     let mut gap = Some(startup);
     let mut preparing: Option<present::Preparation> = None;
-    let tray = tray::Tray::new(&overlay)?;
+    let mut tray = tray::Tray::new(&overlay)?;
     window::RESTART.set(tray.restart);
     overlay.show(store.settings().enabled);
+    let mut pending_notices = Vec::new();
     for text in early_notices {
-        tray.notify(&text);
+        if tray.is_added() {
+            tray.notify(&text);
+        } else {
+            pending_notices.push(text);
+        }
     }
     log(&format!("已启动：{:?}，{}，跟随 {}/{}", options.display, gpu_name, options.follow, options.follow_dragging));
+    // 首帧显示后在后台线程核对开机启动路径，不拖慢首帧；性能测量、关闭或被任务管理器禁用时不写注册表。
+    if !measuring {
+        if let Ok(path) = exe() {
+            autostart::sync_moved_exe_async(path);
+        }
+    }
 
     let mut studio = studio::Host::default();
     if let Some(loaded) = &catalog {
@@ -449,6 +519,7 @@ fn follow_mouse(
     let mut fault = fault::Display::new();
     let mut dot: Option<(f64, bool)> = None; // 圆点当前的缩放比例，以及是否显示
     let mut dot_checked = Instant::now();
+    let mut tray_retry = Instant::now();
     let mut raised = Instant::now();
     let mut before = Instant::now();
     let mut last_alpha = 255;
@@ -460,7 +531,12 @@ fn follow_mouse(
         }
     });
     if let update::Entry::RolledBack(version) = entry {
-        tray.notify(&format!("新版本 {version} 启动失败，已换回 {}", crate::update::VERSION));
+        let msg = format!("新版本 {version} 启动失败，已换回 {}", crate::update::VERSION);
+        if tray.is_added() {
+            tray.notify(&msg);
+        } else {
+            pending_notices.push(msg);
+        }
     }
     let mut unconfirmed = (*entry == update::Entry::Updated).then(Instant::now);
     let short_nap = std::env::var_os("DESKPAW_TRIAL_NAP").is_some();
@@ -528,7 +604,18 @@ fn follow_mouse(
         }
 
         if news.restart {
-            tray.add()?;
+            tray.readd();
+            tray_retry = Instant::now();
+        } else if !tray.is_added() && tray_retry.elapsed() >= Duration::from_secs(1) {
+            if tray.try_add() {
+                log("托盘图标已就绪");
+            }
+            tray_retry = Instant::now();
+        }
+        if tray.is_added() && !pending_notices.is_empty() {
+            for text in pending_notices.drain(..) {
+                tray.notify(&text);
+            }
         }
         let s = store.settings();
         if news.clicks.iter().any(|&c| c > 0) {
@@ -735,10 +822,10 @@ fn follow_mouse(
                 pointer::restore();
             }
         } else if replace_pointer && (dot != Some((dot_scale, show)) || stale) {
-            if let Err(e) = pointer::replace(dot_scale, show) {
-                log(&format!("替换系统箭头失败：{e}"));
+            match pointer::replace(dot_scale, show) {
+                Ok(()) => dot = Some((dot_scale, show)),
+                Err(e) => log(&format!("替换系统箭头失败：{e}")),
             }
-            dot = Some((dot_scale, show));
             dot_checked = now;
         }
         // 其他置顶窗口（例如任务栏）可能会盖住猫。

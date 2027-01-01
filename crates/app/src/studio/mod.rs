@@ -131,6 +131,8 @@ pub enum Field {
     SleepWait,
     FallWait,
     Chase,
+    /// 开机自动启动（以系统实际登记为准，不保存在 settings.json）。
+    Autostart,
     /// 启动时打开设置。
     Startup,
 }
@@ -356,6 +358,7 @@ impl MovePlay {
 pub struct Studio {
     pub settings: Settings,
     update: crate::update::UpdateInfo,
+    autostart: crate::autostart::AutostartState,
     all: Vec<Character>,
     wardrobe: Wardrobe,
     page: usize,
@@ -402,6 +405,7 @@ impl Studio {
         Ok(Self {
             settings,
             update: crate::update::UpdateInfo::off(),
+            autostart: crate::autostart::AutostartState::off(),
             all: cat_core::builtins(),
             wardrobe: Wardrobe::builtin().clone(),
             page: PAGE_CHARACTERS,
@@ -451,6 +455,15 @@ impl Studio {
     pub fn update_info(&mut self, info: crate::update::UpdateInfo) {
         self.update = info;
         self.dirty = true;
+    }
+    pub fn autostart(&self) -> &crate::autostart::AutostartState {
+        &self.autostart
+    }
+    pub fn set_autostart(&mut self, state: crate::autostart::AutostartState) {
+        if self.autostart != state {
+            self.autostart = state;
+            self.dirty = true;
+        }
     }
     /// 运行中收到新的内容包目录：立即刷新角色页、换装页和缓存缩略图。
     pub fn set_catalog(&mut self, catalog: &cat_update::content::Catalog) {
@@ -2410,6 +2423,13 @@ mod tests {
             });
             ui.wheel(100);
             shot(&mut ui, "14-update");
+            ui.set_autostart(crate::autostart::AutostartState::on());
+            shot(&mut ui, "25-autostart-on");
+            ui.set_autostart(
+                crate::autostart::AutostartState::off().with_error("无法开启：系统拒绝写入启动项"),
+            );
+            shot(&mut ui, "26-autostart-error");
+            ui.set_autostart(crate::autostart::AutostartState::off());
             ui.update_info(crate::update::UpdateInfo {
                 software: crate::update::Status::NoRelease,
                 content: crate::update::ContentStatus::NoRelease,
@@ -2457,6 +2477,8 @@ mod tests {
             assert_eq!(ui.settings.sound_volume, 1.);
             click(&mut ui, 890, 494);
             assert!(ui.settings.click_sound);
+            ui.wheel(1);
+            ui.frame(0.6);
             click(&mut ui, 890, 586);
             assert!(!ui.settings.open_settings_on_start);
             let mut ui = studio(z, "midnight").unwrap();
@@ -2550,6 +2572,7 @@ mod tests {
 
     #[test]
     fn content_pack_wardrobe_supports_head_filter_requires_and_removal() {
+        let _alone = alone();
         use cat_update::content::Catalog;
         let gpu = cat_render::Offscreen::new().expect("无可用显卡或软件渲染");
         let mut ui = Studio::new(Settings::default(), 1., gpu).unwrap();
@@ -2607,5 +2630,45 @@ mod tests {
         ui.set_catalog(&v3);
         ui.frame(0.6);
         assert!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Back).is_none());
+    }
+
+    #[test]
+    fn autostart_setting_ui_does_not_persist_to_settings_json() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(PAGE_SETTINGS));
+        ui.wheel(100);
+        ui.frame(0.6);
+
+        // 「开机自动启动」和「启动时打开设置」并列出现在「启动」一栏
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Autostart)));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Startup)));
+        let before_settings = ui.settings.clone();
+        let emitted = press(&mut ui, Toggle(Autostart));
+        assert!(matches!(emitted, Some((Toggle(Autostart), _, _))));
+        assert_eq!(ui.settings, before_settings, "开机自动启动不写入 settings.json");
+        let serialized = serde_json::to_string(&ui.settings).unwrap();
+        assert!(!serialized.contains("autostart") && !serialized.contains("autoStart"));
+
+        // 外部状态（开启 / 任务管理器禁用 / 写入失败 / 不支持）会实时刷新界面
+        let off_pixels = ui.frame(0.6).2.data().to_vec();
+        ui.set_autostart(crate::autostart::AutostartState::on());
+        let on_pixels = ui.frame(0.6).2.data().to_vec();
+        assert_ne!(off_pixels, on_pixels, "开启后开关外观应更新");
+
+        ui.set_autostart(
+            crate::autostart::AutostartState::off().with_error("无法开启：系统拒绝写入启动项"),
+        );
+        let err_pixels = ui.frame(0.6).2.data().to_vec();
+        assert_ne!(off_pixels, err_pixels, "写入失败时应显示简短原因");
+
+        ui.set_autostart(crate::autostart::AutostartState::disabled_by_system());
+        let tm_pixels = ui.frame(0.6).2.data().to_vec();
+        assert_ne!(on_pixels, tm_pixels, "任务管理器禁用时开关应显示关闭");
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Autostart)));
+
+        ui.set_autostart(crate::autostart::AutostartState::unsupported());
+        ui.frame(0.6);
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Autostart)));
     }
 }

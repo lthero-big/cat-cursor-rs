@@ -1,6 +1,6 @@
 //! A separate message queue keeps preview readback off the overlay thread.
 use super::{desktop, fault, log, scale_at, Result};
-use crate::studio::{Action, Edit, Key, Studio, NAME};
+use crate::studio::{Action, Edit, Field, Key, Studio, NAME};
 use cat_render::Offscreen;
 use cat_settings::Settings;
 use std::{
@@ -118,10 +118,11 @@ impl Host {
     }
 }
 
-// 每个设置窗口独占一个线程。同步发送的 WM_PAINT / WM_KILLFOCUS 不经过 PeekMessageW。
+// 每个设置窗口独占一个线程。同步发送的 WM_PAINT / WM_KILLFOCUS / WM_ACTIVATE 不经过 PeekMessageW。
 thread_local! {
     static EXPOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LOST_FOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ACTIVATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -133,6 +134,12 @@ extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_KILLFOCUS => {
                 LOST_FOCUS.set(true);
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+            WM_ACTIVATE => {
+                if (w.0 & 0xffff) != WA_INACTIVE as usize {
+                    ACTIVATED.set(true);
+                }
                 DefWindowProcW(hwnd, msg, w, l)
             }
             WM_DESTROY => {
@@ -259,8 +266,18 @@ unsafe fn flush_studio(
         set_clipboard(hwnd, &text);
         *dirty = true;
     }
-    for e in first.into_iter().chain(std::iter::from_fn(|| ui.take_edit())) {
-        if e.0 == Action::Close || events.send(e).is_err() {
+    let mut next = first;
+    while let Some(e) = next.take().or_else(|| ui.take_edit()) {
+        if e.0 == Action::Close {
+            return false;
+        }
+        if e.0 == Action::Toggle(Field::Autostart) {
+            let target = !ui.autostart().enabled;
+            ui.set_autostart(super::autostart::set_enabled(target));
+            *dirty = true;
+            continue;
+        }
+        if events.send(e).is_err() {
             return false;
         }
         *dirty = true;
@@ -289,6 +306,7 @@ fn run(
     step("正在读取字体");
     let mut ui = Studio::new(s, width as f32 / 960., gpu)?;
     ui.update_info(info);
+    ui.set_autostart(super::autostart::read_state());
     if let Some(catalog) = catalog {
         ui.set_catalog(&catalog);
     }
@@ -346,6 +364,7 @@ fn run(
                         Request::Focus => {
                             let _ = ShowWindow(hwnd, SW_RESTORE);
                             let _ = SetForegroundWindow(hwnd);
+                            ui.set_autostart(super::autostart::read_state());
                         }
                         Request::Info(info) => ui.update_info(info),
                         Request::Catalog(catalog) => ui.set_catalog(&catalog),
@@ -491,6 +510,18 @@ fn run(
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
+                }
+            }
+            if ACTIVATED.replace(false) {
+                let current = super::autostart::read_state();
+                let prev = ui.autostart();
+                // 回到设置窗口时以系统最新登记为准（例如用户刚在任务管理器里改过），但不冲掉当前显示的写入错误。
+                if prev.error.is_none()
+                    || current.enabled != prev.enabled
+                    || current.disabled_by_system != prev.disabled_by_system
+                {
+                    ui.set_autostart(current);
+                    dirty = true;
                 }
             }
             if LOST_FOCUS.replace(false) {

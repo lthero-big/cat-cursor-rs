@@ -22,7 +22,8 @@ A lightweight desktop pet that runs alongside your mouse cursor by default, or s
 
 ### Quick Controls
 
-- **Launch & Settings**: Double-click `deskpaw.exe` to start; the settings window opens automatically (can be disabled via "Open settings on start"). Double-clicking while running brings up Settings instead of starting a second instance. You can also double-click or right-click the tray paw icon.
+- **Launch & Settings**: Double-click `deskpaw.exe` to start; the settings window opens automatically (can be disabled under "Startup" on the Settings page). Double-clicking while running brings up Settings instead of starting a second instance. You can also double-click or right-click the tray paw icon.
+- **Launch at Startup**: Off by default. Toggle it under "Startup" on the Settings page—turning it off removes the startup entry immediately. It registers only for the current user (no administrator privileges required) and starts the pet quietly in the background without opening Settings. If disabled in Windows Task Manager's Startup Apps, Settings reflects it as off and toggling it back on restores it.
 - **Global Hotkey**: Press `Ctrl+Alt+Shift+C` or use the tray menu to toggle the pet on/off.
 - **Desktop Pet Mode**: Uncheck "Follow Cursor" in the tray menu, then drag your pet anywhere on screen (position persists across restarts). Right-click the pet for the quick menu: Feed, Toss/Stow Yarn Ball, Random Outfit, Follow Cursor, or Settings.
 - **Feeding & Yarn Ball**: "Feed" drops dried fish—move your cursor near it (or wait in desktop mode) and the pet walks over to eat. Tossing a yarn ball makes the pet chase, pounce, and swat it; you can also grab and fling the ball yourself.

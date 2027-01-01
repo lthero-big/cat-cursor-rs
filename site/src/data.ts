@@ -1035,8 +1035,8 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           tag: '可控且克制',
-          title: '不挡点击、多屏适配与快捷键',
-          body: '宠物画面点击穿透，隐藏系统箭头时可选保留点击位置小圆点；提供两种窗口显示方式，随时用托盘或 Ctrl+Alt+Shift+C 开关，颜色与滑块数值都能直接输入。',
+          title: '不挡点击、开机自启与快捷键',
+          body: '宠物画面点击穿透，隐藏系统箭头时可选保留点击位置小圆点；设置页支持可选的开机自动启动（默认关闭，开机后台出现不弹窗口、无需管理员权限），随时可用托盘或 Ctrl+Alt+Shift+C 开关，颜色与滑块数值都能直接输入。',
         },
         {
           tag: '透明合规',
@@ -1206,8 +1206,8 @@ export const COPY: Record<Lang, CopyBundle> = {
         },
         {
           tag: 'OUT OF YOUR WAY',
-          title: 'Click-Through, Multi-Monitor & Hotkey',
-          body: 'Click-through overlay with an optional click-point dot when hiding the system arrow, two display modes, instant Ctrl+Alt+Shift+C toggle, and direct typing for every slider and color.',
+          title: 'Click-Through, Auto-Start & Hotkey',
+          body: 'Click-through overlay with an optional click-point dot when hiding the system arrow, optional launch at startup in Settings (off by default, starts quietly in the background without admin rights), instant Ctrl+Alt+Shift+C toggle, and direct typing for every slider and color.',
         },
         {
           tag: 'HONEST & CLEAR',
