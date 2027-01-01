@@ -12,10 +12,88 @@ pub enum IdleMove {
     Loaf,
 }
 
+/// 闲置小动作分类，用于「动作」页分组展示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IdleGroup {
+    Calm,
+    Lively,
+}
+
+impl IdleGroup {
+    pub const ALL: [Self; 2] = [Self::Calm, Self::Lively];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Calm => "calm",
+            Self::Lively => "lively",
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Calm => "安静",
+            Self::Lively => "活泼",
+        }
+    }
+}
+
+/// 哪些闲置小动作处于开启状态，默认全部开启。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleMoveSet(u64);
+
+impl Default for IdleMoveSet {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl IdleMoveSet {
+    pub const ALL: Self = Self(u64::MAX);
+    pub const NONE: Self = Self(0);
+
+    pub const fn contains(self, m: IdleMove) -> bool {
+        (self.0 & (1u64 << (m as u32))) != 0
+    }
+
+    pub fn set(&mut self, m: IdleMove, enabled: bool) {
+        if enabled {
+            self.0 |= 1u64 << (m as u32);
+        } else {
+            self.0 &= !(1u64 << (m as u32));
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        IdleMove::SPECS.iter().all(|spec| !self.contains(spec.kind))
+    }
+
+    pub fn enabled_count(self) -> usize {
+        IdleMove::SPECS.iter().filter(|spec| self.contains(spec.kind)).count()
+    }
+
+    pub fn from_disabled<'a>(ids: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut set = Self::ALL;
+        for id in ids {
+            if let Some(m) = IdleMove::from_id(id) {
+                set.set(m, false);
+            }
+        }
+        set
+    }
+}
+
 /// 单个闲置动作的参数描述；新增动作时只需在 [`IdleMove::SPECS`] 补一条并写曲线。
 #[derive(Clone, Copy, Debug)]
 pub struct IdleSpec {
     pub kind: IdleMove,
+    /// 稳定标识，用于保存单独开关状态。
+    pub id: &'static str,
+    /// 界面显示名称。
+    pub name: &'static str,
+    /// 动作分类（安静 / 活泼）。
+    pub group: IdleGroup,
+    /// 静止卡片展示的代表帧时刻（秒）。
+    pub preview_at: f32,
     pub duration: f32,
     /// 随机权重：安静动作更常见，剧烈动作更少。
     pub weight: f64,
@@ -39,14 +117,68 @@ struct Motion {
 }
 
 impl IdleMove {
-    /// 全部闲置动作的参数表：新增动作只改这里与对应的姿态曲线。
+    /// 全部闲置动作的参数表：新增动作只改这里与对应的姿态曲线，动作页自动出现。
     pub const SPECS: [IdleSpec; 6] = [
-        IdleSpec { kind: Self::Sway, duration: 2.4, weight: 2.0, after_fall: true },
-        IdleSpec { kind: Self::Pounce, duration: 2.2, weight: 1.0, after_fall: false },
-        IdleSpec { kind: Self::Nod, duration: 2.0, weight: 2.0, after_fall: true },
-        IdleSpec { kind: Self::Hop, duration: 1.8, weight: 1.0, after_fall: false },
-        IdleSpec { kind: Self::Spin, duration: 1.6, weight: 1.0, after_fall: false },
-        IdleSpec { kind: Self::Loaf, duration: 4.0, weight: 3.0, after_fall: true },
+        IdleSpec {
+            kind: Self::Sway,
+            id: "sway",
+            name: "左右扭动",
+            group: IdleGroup::Calm,
+            preview_at: 1.0,
+            duration: 2.4,
+            weight: 2.0,
+            after_fall: true,
+        },
+        IdleSpec {
+            kind: Self::Pounce,
+            id: "pounce",
+            name: "扭屁股再扑",
+            group: IdleGroup::Lively,
+            preview_at: 1.2,
+            duration: 2.2,
+            weight: 1.0,
+            after_fall: false,
+        },
+        IdleSpec {
+            kind: Self::Nod,
+            id: "nod",
+            name: "跟节奏点头",
+            group: IdleGroup::Calm,
+            preview_at: 0.75,
+            duration: 2.0,
+            weight: 2.0,
+            after_fall: true,
+        },
+        IdleSpec {
+            kind: Self::Hop,
+            id: "hop",
+            name: "开心蹦跳",
+            group: IdleGroup::Lively,
+            preview_at: 0.99,
+            duration: 1.8,
+            weight: 1.0,
+            after_fall: false,
+        },
+        IdleSpec {
+            kind: Self::Spin,
+            id: "spin",
+            name: "原地转圈",
+            group: IdleGroup::Lively,
+            preview_at: 0.56,
+            duration: 1.6,
+            weight: 1.0,
+            after_fall: false,
+        },
+        IdleSpec {
+            kind: Self::Loaf,
+            id: "loaf",
+            name: "揣手趴着",
+            group: IdleGroup::Calm,
+            preview_at: 2.0,
+            duration: 4.0,
+            weight: 3.0,
+            after_fall: true,
+        },
     ];
 
     pub const ALL: [Self; 6] = [Self::Sway, Self::Pounce, Self::Nod, Self::Hop, Self::Spin, Self::Loaf];
@@ -62,27 +194,51 @@ impl IdleMove {
         }
     }
 
+    pub const fn id(self) -> &'static str {
+        self.spec().id
+    }
+
+    pub const fn name(self) -> &'static str {
+        self.spec().name
+    }
+
+    pub const fn group(self) -> IdleGroup {
+        self.spec().group
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::SPECS.iter().find(|s| s.id == id).map(|s| s.kind)
+    }
+
     pub const fn duration(self) -> f32 {
         self.spec().duration
     }
 
     /// 按权重随机抽取一个闲置动作，避开上一次 `last`；`max_secs` 为 `Some` 时仅选能放进该时长的动作。
     pub fn pick(rng: &mut Rng, last: Option<Self>, after_fall: bool, max_secs: Option<f64>) -> Option<Self> {
+        Self::pick_from(rng, last, after_fall, max_secs, IdleMoveSet::ALL)
+    }
+
+    /// 从 `allowed` 允许的动作集合里按权重抽取一个闲置动作；若仅剩 `last` 可用则复用它，全部关闭时返回 `None`。
+    pub fn pick_from(
+        rng: &mut Rng,
+        last: Option<Self>,
+        after_fall: bool,
+        max_secs: Option<f64>,
+        allowed: IdleMoveSet,
+    ) -> Option<Self> {
+        let eligible = |spec: IdleSpec| {
+            allowed.contains(spec.kind)
+                && (!after_fall || spec.after_fall)
+                && max_secs.is_none_or(|limit| f64::from(spec.duration) <= limit + 1e-6)
+        };
         let mut total = 0.0;
-        let mut candidates = [Self::Sway; 6];
-        let mut weights = [0.0; 6];
+        let mut candidates = [Self::Sway; Self::SPECS.len()];
+        let mut weights = [0.0; Self::SPECS.len()];
         let mut count = 0usize;
         for spec in Self::SPECS {
-            if Some(spec.kind) == last {
+            if Some(spec.kind) == last || !eligible(spec) {
                 continue;
-            }
-            if after_fall && !spec.after_fall {
-                continue;
-            }
-            if let Some(limit) = max_secs {
-                if f64::from(spec.duration) > limit + 1e-6 {
-                    continue;
-                }
             }
             candidates[count] = spec.kind;
             weights[count] = spec.weight;
@@ -90,7 +246,7 @@ impl IdleMove {
             count += 1;
         }
         if count == 0 {
-            return None;
+            return last.filter(|&m| eligible(m.spec()));
         }
         let mut roll = rng.range(0.0, total);
         for i in 0..count {

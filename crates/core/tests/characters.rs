@@ -172,3 +172,39 @@ fn anchor_moves_where_it_stands() {
     let (near, far) = (stand(Anchor { reach: 33.0, scale: 1.0 }).0, stand(Anchor { reach: 33.0, scale: 2.0 }).0);
     assert!((far / near - 2.0).abs() < 0.01);
 }
+
+#[test]
+fn categories_parse_default_and_round_trip() {
+    let all = builtins();
+    let cats: std::collections::HashMap<_, _> = all.iter().map(|c| (c.id.as_str(), c.category)).collect();
+    for id in ["midnight", "marmalade", "tuxedo", "calico", "siamese", "smoke", "santa"] {
+        assert_eq!(cats[id], Category::Cat, "{id}");
+    }
+    for id in ["puppy", "shiba", "corgi", "golden", "husky", "border-collie", "samoyed", "frenchie", "poodle"] {
+        assert_eq!(cats[id], Category::Dog, "{id}");
+    }
+    for id in ["fox", "bunny", "bear", "hamster"] {
+        assert_eq!(cats[id], Category::Other, "{id}");
+    }
+
+    // 省略 category 的旧四足文件归为 Other，图片角色归为 Custom
+    let mut legacy: Value = serde_json::from_str(FOX).unwrap();
+    legacy.as_object_mut().unwrap().remove("category");
+    let parsed_legacy = load(&legacy.to_string()).unwrap();
+    assert_eq!(parsed_legacy.category, Category::Other);
+
+    let pic = Character::parse("sticker.json", PICTURE.as_bytes(), |_| Ok(b"\x89PNG\r\n\x1a\nfake".to_vec())).unwrap();
+    assert_eq!(pic.category, Category::Custom);
+
+    // 显式写 duck / custom 可解析并原样写回
+    let mut duck: Value = serde_json::from_str(FOX).unwrap();
+    duck["id"] = json!("call-duck");
+    duck["category"] = json!("duck");
+    let parsed_duck = load(&duck.to_string()).unwrap();
+    assert_eq!(parsed_duck.category, Category::Duck);
+    assert_eq!(parsed_duck.to_json()["category"], "duck");
+
+    // 写错分类应明确报错
+    let err = broken(|v| v["category"] = json!("dragon"));
+    assert!(err.contains("category") && err.contains("cat、dog、other、duck、custom"), "{err}");
+}

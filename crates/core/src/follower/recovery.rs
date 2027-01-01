@@ -117,11 +117,16 @@ impl Follower {
                 }
                 let fall = act == Act::Fall;
                 let length = if fall { self.fall_wait } else { self.sleep_wait };
+                let has_idle = self.has_idle_moves();
+                let allowed_moves = self.enabled_idle_moves;
                 let last = &mut self.last_kind[fall as usize];
                 let mut kinds = pool(fall, length, self.toy != Plaything::None && self.ball.is_none()).to_vec();
-                if self.idle_moves {
+                if has_idle {
                     for spec in IdleMove::SPECS {
-                        if (!fall || spec.after_fall) && f64::from(spec.duration) <= length + 1e-6 {
+                        if allowed_moves.contains(spec.kind)
+                            && (!fall || spec.after_fall)
+                            && f64::from(spec.duration) <= length + 1e-6
+                        {
                             kinds.push(Kind::Move(spec.kind));
                         }
                     }

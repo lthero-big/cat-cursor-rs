@@ -63,6 +63,8 @@ impl<'a> Scene<'a> {
         cat.chase_limit = settings.chase_limit;
         cat.bat_cursor = settings.bat_cursor;
         cat.idle_moves = settings.idle_moves;
+        cat.enabled_idle_moves =
+            cat_core::IdleMoveSet::from_disabled(settings.disabled_idle_moves.iter().map(String::as_str));
     }
     pub fn apply(&mut self, settings: &cat_settings::Settings, clothes: bool) {
         Self::configure(&mut self.cat, settings);
@@ -611,6 +613,7 @@ mod tests {
         cases.push(Character {
             id: "custom-picture".into(),
             name: "Sticker".into(),
+            category: cat_core::Category::Custom,
             word: "POP!".into(),
             accent: [0.9, 0.7, 0.2],
             anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },

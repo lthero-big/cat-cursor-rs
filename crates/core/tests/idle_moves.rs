@@ -205,3 +205,93 @@ fn wake_and_fall_waits_reuse_scheduler_with_idle_moves() {
         assert!(!saw_move.is_empty(), "from={from:?} wait={wait} 应能用闲置小动作填充等待时间");
     }
 }
+
+#[test]
+fn per_move_subset_and_all_disabled_behave_safely() {
+    // 1. 只开启一个动作时，只会出现该动作，且能再次触发不卡死
+    let (mut f, mut body) = new_enabled("midnight", 11);
+    let mut only_loaf = IdleMoveSet::NONE;
+    only_loaf.set(IdleMove::Loaf, true);
+    f.enabled_idle_moves = only_loaf;
+    let still = at(500.0, 500.0);
+    let mut loaf_starts = 0usize;
+    let mut active = None;
+    for _ in 0..7200 {
+        f.step(DT, &still, &mut body);
+        if let Some(m) = f.state.idle_move {
+            assert_eq!(m, IdleMove::Loaf, "已关闭的动作不应触发");
+            if active != Some(m) {
+                loaf_starts += 1;
+            }
+        }
+        active = f.state.idle_move;
+    }
+    assert!(loaf_starts >= 2, "仅开一个动作时也应能正常多次触发，实际 {loaf_starts}");
+
+    // 2. 运行中单独关掉当前动作，下一帧立即让位收起
+    let (mut f, mut body) = new_enabled("midnight", 13);
+    let mut playing = None;
+    for _ in 0..1500 {
+        f.step(DT, &still, &mut body);
+        if f.state.idle_move.is_some() {
+            playing = f.state.idle_move;
+            break;
+        }
+    }
+    let m = playing.expect("应触发一个闲置动作");
+    f.enabled_idle_moves.set(m, false);
+    f.step(DT, &still, &mut body);
+    assert_eq!(f.state.idle_move, None);
+
+    // 3. 所有动作全部关掉时，等同关闭闲置小动作，静置和醒后等待都不触发且不报错
+    let (mut f, mut body) = new_enabled("midnight", 17);
+    f.enabled_idle_moves = IdleMoveSet::NONE;
+    assert!(!f.has_idle_moves());
+    for _ in 0..6000 {
+        f.step(DT, &still, &mut body);
+        assert_eq!(f.state.idle_move, None);
+    }
+    f.sleep_wait = 4.0;
+    f.state.play(Act::Sleep, true);
+    f.state.t = 4.0;
+    for _ in 0..400 {
+        f.step(DT, &at(900.0, 500.0), &mut body);
+        assert_eq!(f.state.idle_move, None);
+    }
+}
+
+#[test]
+fn try_idle_move_runs_smoothly_even_when_toggled_off() {
+    for desktop in [false, true] {
+        for m in IdleMove::ALL {
+            let (mut f, mut body) = new_enabled("marmalade", 23);
+            f.idle_moves = false;
+            f.enabled_idle_moves = IdleMoveSet::NONE;
+            if desktop {
+                f.set_home(Some(p2(500.0, 500.0)));
+            }
+            // 桌面宠物模式下设置窗口按钮在宠物之外；跟随模式下光标与宠物相邻。
+            let click_at = if desktop { at(900.0, 500.0) } else { at(500.0, 500.0) };
+            f.try_idle_move(m);
+            assert_eq!(f.state.idle_move, Some(m));
+
+            // 模拟点击「试一下」按钮时同帧传来的左键点击，不应把刚触发的演示立刻打断
+            f.step(DT, &MouseSample { left: true, left_clicks: 1, ..click_at }, &mut body);
+            assert_eq!(f.state.idle_move, Some(m), "desktop={desktop} {m:?} 被触发按钮的点击误打断");
+
+            let mut played_frames = 0usize;
+            let total = ((m.duration() + 0.6) * 60.0).ceil() as usize;
+            for _ in 0..total {
+                f.step(DT, &click_at, &mut body);
+                if f.state.idle_move == Some(m) {
+                    played_frames += 1;
+                }
+            }
+            assert!(
+                played_frames as f32 / 60.0 >= m.duration() - 0.1,
+                "desktop={desktop} {m:?} 应完整播放，仅播了 {played_frames} 帧"
+            );
+            assert_eq!(f.state.idle_move, None, "desktop={desktop} {m:?} 播完后应恢复待机");
+        }
+    }
+}
