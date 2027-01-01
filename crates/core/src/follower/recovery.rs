@@ -2,7 +2,7 @@ use super::*;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 /// 原地活动的种类。具体做哪几个动作见 [`Pause::acts`]。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Kind {
     Look,
     Walk,
@@ -13,8 +13,14 @@ pub(super) enum Kind {
     Move(IdleMove),
 }
 
+impl Kind {
+    pub(super) fn is_missing_move(&self, moves: &MoveLibrary) -> bool {
+        matches!(self, Self::Move(m) if moves.get(m.id()).is_none())
+    }
+}
+
 /// 醒来后先在原地活动，时间到了再追光标。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Pause {
     pub origin: P2,
     fall: bool,
@@ -23,20 +29,28 @@ pub(super) struct Pause {
     kind: Kind,
 }
 
+impl Pause {
+    pub(super) fn drop_missing_move(&mut self, moves: &MoveLibrary) {
+        if self.kind.is_missing_move(moves) {
+            self.kind = Kind::Look;
+        }
+    }
+}
+
 const WAKE: f64 = 0.9;
 const STRETCH: f64 = 1.3;
 
 /// 等待时间越长，可选的动作越丰富。每个池至少两种，这样总能避开上一次。
-fn pool(fall: bool, secs: f64, toy: bool) -> &'static [Kind] {
+fn pool(fall: bool, secs: f64, toy: bool) -> Vec<Kind> {
     use Kind::*;
     match (fall, toy) {
-        (true, true) if secs >= 3.5 => &[Daze, Walk, Toy],
-        (true, _) => &[Daze, Walk],
-        (false, true) if secs >= 3.5 => &[Nap, Toy],
-        (false, false) if secs >= 3.5 => &[Nap, Stretch],
-        (false, true) if secs >= 2. => &[Stretch, Walk, Toy],
-        (false, _) if secs >= 1.5 => &[Stretch, Walk],
-        (false, _) => &[Look, Walk],
+        (true, true) if secs >= 3.5 => vec![Daze, Walk, Toy],
+        (true, _) => vec![Daze, Walk],
+        (false, true) if secs >= 3.5 => vec![Nap, Toy],
+        (false, false) if secs >= 3.5 => vec![Nap, Stretch],
+        (false, true) if secs >= 2. => vec![Stretch, Walk, Toy],
+        (false, _) if secs >= 1.5 => vec![Stretch, Walk],
+        (false, _) => vec![Look, Walk],
     }
 }
 
@@ -46,7 +60,7 @@ impl Pause {
         let d = self.length;
         let rest = if self.fall { Act::Sit } else { Act::Idle };
         let none = (Act::Walk, 0.);
-        match self.kind {
+        match &self.kind {
             Kind::Walk if d < 1. => [(Act::Walk, d), none, none],
             Kind::Look | Kind::Daze if d < 1. => [(rest, d), none, none],
             Kind::Walk => [(Act::Walk, d * 0.55), (rest, d * 0.45), none],
@@ -118,29 +132,28 @@ impl Follower {
                 let fall = act == Act::Fall;
                 let length = if fall { self.fall_wait } else { self.sleep_wait };
                 let has_idle = self.has_idle_moves();
-                let allowed_moves = self.enabled_idle_moves;
-                let last = &mut self.last_kind[fall as usize];
-                let mut kinds = pool(fall, length, self.toy != Plaything::None && self.ball.is_none()).to_vec();
+                let mut kinds = pool(fall, length, self.toy != Plaything::None && self.ball.is_none());
                 if has_idle {
-                    for spec in IdleMove::SPECS {
-                        if allowed_moves.contains(spec.kind)
-                            && (!fall || spec.after_fall)
-                            && f64::from(spec.duration) <= length + 1e-6
+                    for mv in self.moves.items() {
+                        if self.enabled_idle_moves.contains(mv.id())
+                            && (!fall || mv.after_fall())
+                            && f64::from(mv.duration()) <= length + 1e-6
                         {
-                            kinds.push(Kind::Move(spec.kind));
+                            kinds.push(Kind::Move(mv.clone()));
                         }
                     }
                 }
-                kinds.retain(|k| Some(*k) != *last);
-                let kind = kinds[self.recovery_rng.range(0., kinds.len() as f64) as usize];
-                *last = Some(kind);
-                if let Kind::Move(m) = kind {
-                    self.last_idle_move = Some(m);
+                let last = &mut self.last_kind[fall as usize];
+                kinds.retain(|k| Some(k) != last.as_ref());
+                let kind = kinds[self.recovery_rng.range(0., kinds.len() as f64) as usize].clone();
+                *last = Some(kind.clone());
+                if let Kind::Move(m) = &kind {
+                    self.last_idle_move = Some(m.id().to_owned());
                 }
                 self.pause = Some(Pause { origin: self.pos, fall, elapsed: 0., length, kind });
             }
         }
-        let Some(mut p) = self.pause else { return false };
+        let Some(mut p) = self.pause.take() else { return false };
         // 桌面上有了真的毛线球，就不再拿着玩具玩。
         let duplicate = p.kind == Kind::Toy && self.ball.is_some();
         if input || self.hurry || duplicate || p.elapsed + 1e-8 >= p.length {
@@ -154,13 +167,13 @@ impl Follower {
         let trips = (len / 1.8).round().max(1.);
         let phase = t / len * trips * TAU;
         // 走路时朝向前进方向，做闲置小动作时稳住朝向，其他动作轻轻左右看。
-        if let Kind::Move(m) = p.kind {
+        if let Kind::Move(m) = &p.kind {
             if action == Act::Idle {
                 let front = if cos(self.state.heading) <= 0.0 { -2.35 } else { -0.8 };
                 self.face(front, dt);
-                if self.state.act != Act::Idle || self.state.idle_move != Some(m) {
+                if self.state.act != Act::Idle || self.state.idle_move.as_ref() != Some(m) {
                     self.state.play(Act::Idle, true);
-                    self.state.idle_move = Some(m);
+                    self.state.idle_move = Some(m.clone());
                 }
             } else {
                 let swing = 1.;
