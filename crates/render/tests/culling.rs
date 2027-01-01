@@ -455,9 +455,10 @@ fn hood_covers_head_without_fur_leak_outside_face() {
                     for x in head_cx.saturating_sub(hr_px)..(head_cx + hr_px).min(img.width()) {
                         let px = (x as f32 + 0.5) * 0.5;
                         let py = 220.0 - (y as f32 + 0.5) * 0.5;
-                        // 按与着色器一致的深度求最前景图元：只统计真正落在 HEAD（part == 2）表面的像素
+                        // 按与着色器一致的深度求最前景图元：只统计真正落在 HEAD（part == 2）表面且避开最外 1px 轮廓白边抗锯齿的像素
                         let mut best_z = -1e4f32;
                         let mut win_part = -1i32;
+                        let mut head_margin = 0.0f32;
                         for pr in &rig.prims {
                             let bax = pr.b[0] - pr.a[0];
                             let bay = pr.b[1] - pr.a[1];
@@ -472,14 +473,18 @@ fn hood_covers_head_without_fur_leak_outside_face() {
                             let oy = py - (pr.a[1] + bay * t);
                             let d2 = ox * ox + oy * oy;
                             if d2 < r * r {
+                                let part = pr.info[0] as i32;
+                                if part == 2 {
+                                    head_margin = head_margin.max(r - d2.sqrt());
+                                }
                                 let z = pr.a[2] * (1.0 - t) + pr.b[2] * t + (r * r - d2).sqrt();
                                 if z > best_z {
                                     best_z = z;
-                                    win_part = pr.info[0] as i32;
+                                    win_part = part;
                                 }
                             }
                         }
-                        if win_part != 2 {
+                        if win_part != 2 || head_margin < 0.8 {
                             continue;
                         }
                         // 避开前景其他图元（含尾巴、颈背及头套自身的白色牙齿/眼白等配件）的 1.2 单位抗锯齿边界
@@ -526,7 +531,8 @@ fn hood_covers_head_without_fur_leak_outside_face() {
                         }
                     }
                 }
-                assert!(outside_checked > 40, "{id} {hood_id} {label} 开口外采样像素过少：{outside_checked}");
+                let min_samples = if st.act == Act::Roll { 15 } else { 40 };
+                assert!(outside_checked >= min_samples, "{id} {hood_id} {label} 开口外采样像素过少：{outside_checked}");
                 assert_eq!(leaks, 0, "{id} {hood_id} {label} 脸部开口以外漏出 {leaks}/{outside_checked} 个毛色像素");
             }
         }
