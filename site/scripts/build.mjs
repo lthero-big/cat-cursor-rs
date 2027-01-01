@@ -22,11 +22,13 @@ const PUBLIC_DIR = path.join(SITE_DIR, 'public');
 
 const args = process.argv.slice(2);
 const skipWasm = args.includes('--skip-wasm');
+const skipThumbs = args.includes('--skip-thumbs');
 const serveMode = args.includes('--serve');
 const singleFileIdx = args.indexOf('--single-file');
 const singleFileOut = singleFileIdx >= 0 ? path.resolve(process.cwd(), args[singleFileIdx + 1]) : null;
+const THUMBS_PKG_DIR = path.join(PKG_DIR, 'thumbs');
 
-function findTool(name) {
+function findTool(name, versionFlag = '--version') {
   const candidates = [
     path.join(process.env.HOME || '', '.local', 'bin', name),
     path.join(process.env.HOME || '', '.cargo', 'bin', name),
@@ -34,7 +36,7 @@ function findTool(name) {
   ];
   for (const c of candidates) {
     try {
-      execFileSync(c, ['--version'], { stdio: 'ignore' });
+      execFileSync(c, [versionFlag], { stdio: 'ignore' });
       return c;
     } catch {
       // try next
@@ -105,6 +107,52 @@ function copyDir(src, dst) {
   }
 }
 
+function buildThumbs() {
+  const manifestPath = path.join(THUMBS_PKG_DIR, 'manifest.json');
+  if (skipThumbs && fs.existsSync(manifestPath)) {
+    console.log('[2/4] Skipping thumbnail atlas generation (--skip-thumbs).');
+    return;
+  }
+  console.log('[2/4] Generating build-time thumbnail atlas via cat-render (web_thumbs)...');
+  fs.rmSync(THUMBS_PKG_DIR, { recursive: true, force: true });
+  fs.mkdirSync(THUMBS_PKG_DIR, { recursive: true });
+  const repoRoot = path.resolve(SITE_DIR, '..');
+  execFileSync(
+    'cargo',
+    ['run', '--release', '--locked', '-p', 'cat-render', '--bin', 'web_thumbs', '--', THUMBS_PKG_DIR, '96'],
+    { stdio: 'inherit', cwd: repoRoot },
+  );
+
+  const pngPath = path.join(THUMBS_PKG_DIR, 'atlas.png');
+  const webpPath = path.join(THUMBS_PKG_DIR, 'atlas.webp');
+  let finalFile = 'atlas.png';
+  const ffmpeg = findTool('ffmpeg', '-version');
+  if (ffmpeg) {
+    try {
+      execFileSync(
+        ffmpeg,
+        ['-y', '-loglevel', 'error', '-i', pngPath, '-c:v', 'libwebp', '-quality', '82', '-compression_level', '6', webpPath],
+        { stdio: 'inherit' },
+      );
+      if (fs.existsSync(webpPath) && fs.statSync(webpPath).size < fs.statSync(pngPath).size) {
+        finalFile = 'atlas.webp';
+        fs.unlinkSync(pngPath);
+      }
+    } catch {
+      // Keep PNG fallback if libwebp encoder is unavailable.
+    }
+  }
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.file = finalFile;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
+  const imgBytes = fs.statSync(path.join(THUMBS_PKG_DIR, finalFile)).size;
+  const manBytes = fs.statSync(manifestPath).size;
+  console.log(
+    `      Thumbnail atlas ready: ${Object.keys(manifest.entries).length} entries, ${finalFile} ${(imgBytes / 1024).toFixed(1)} KB + manifest ${(manBytes / 1024).toFixed(1)} KB`,
+  );
+}
+
 async function generateCatalogCounts() {
   const pkgJs = path.join(PKG_DIR, 'deskpaw_web.js');
   const pkgWasm = path.join(PKG_DIR, 'deskpaw_web_bg.wasm');
@@ -141,7 +189,7 @@ function renderIndexHtml(counts) {
 }
 
 async function buildDist(counts) {
-  console.log('[2/3] Bundling site into site/dist/...');
+  console.log('[3/4] Bundling site + render worker into site/dist/...');
   fs.rmSync(DIST_DIR, { recursive: true, force: true });
   fs.mkdirSync(path.join(DIST_DIR, 'pkg'), { recursive: true });
 
@@ -155,6 +203,16 @@ async function buildDist(counts) {
   });
 
   await esbuild.build({
+    entryPoints: [path.join(SITE_DIR, 'src', 'render-worker.ts')],
+    bundle: true,
+    format: 'iife',
+    target: 'es2020',
+    minify: true,
+    define: { 'import.meta.url': '"http://deskpaw.local/"' },
+    outfile: path.join(DIST_DIR, 'render-worker.js'),
+  });
+
+  await esbuild.build({
     entryPoints: [path.join(SITE_DIR, 'src', 'style.css')],
     bundle: false,
     minify: true,
@@ -164,12 +222,13 @@ async function buildDist(counts) {
   fs.writeFileSync(path.join(DIST_DIR, 'index.html'), renderIndexHtml(counts), 'utf8');
   fs.copyFileSync(path.join(PKG_DIR, 'deskpaw_web_bg.wasm'), path.join(DIST_DIR, 'pkg', 'deskpaw_web_bg.wasm'));
   copyDir(PUBLIC_DIR, DIST_DIR);
+  copyDir(THUMBS_PKG_DIR, path.join(DIST_DIR, 'thumbs'));
 
   reportSizes();
 }
 
 async function buildSingleFile(outPath, counts) {
-  console.log(`[3/3] Packing double-click single-file preview -> ${outPath}`);
+  console.log(`[4/4] Packing double-click single-file preview -> ${outPath}`);
 
   // Build classic IIFE bundle (works directly on file:// without module CORS restrictions!).
   const jsRes = await esbuild.build({
@@ -178,9 +237,22 @@ async function buildSingleFile(outPath, counts) {
     format: 'iife',
     target: 'es2020',
     minify: true,
+    define: { 'import.meta.url': '"http://deskpaw.local/"' },
     write: false,
   });
   const jsCode = jsRes.outputFiles[0].text;
+
+  // Build classic IIFE render worker so file:// preview can launch an OffscreenCanvas Blob Worker.
+  const workerRes = await esbuild.build({
+    entryPoints: [path.join(SITE_DIR, 'src', 'render-worker.ts')],
+    bundle: true,
+    format: 'iife',
+    target: 'es2020',
+    minify: true,
+    define: { 'import.meta.url': '"http://deskpaw.local/"' },
+    write: false,
+  });
+  const workerCodeSafe = workerRes.outputFiles[0].text.replaceAll('</script>', '<\\/script>');
 
   // Inline all self-hosted WOFF2 fonts as data URIs into minified CSS.
   const cssRes = await esbuild.build({
@@ -209,6 +281,22 @@ async function buildSingleFile(outPath, counts) {
     }
   }
 
+  // Inline build-time thumbnail atlas as lazy text/plain scripts (not decoded until user approaches Playground).
+  const thumbsManifestPath = path.join(THUMBS_PKG_DIR, 'manifest.json');
+  let thumbsScripts = [];
+  let thumbsAddedBytes = 0;
+  if (fs.existsSync(thumbsManifestPath)) {
+    const manifestText = fs.readFileSync(thumbsManifestPath, 'utf8').trim();
+    const manifest = JSON.parse(manifestText);
+    const atlasPath = path.join(THUMBS_PKG_DIR, manifest.file);
+    const atlasMime = manifest.file.endsWith('.webp') ? 'image/webp' : 'image/png';
+    const atlasUri = `data:${atlasMime};base64,${fs.readFileSync(atlasPath).toString('base64')}`;
+    const s1 = `<script type="application/json" id="deskpaw-thumbs-manifest">${manifestText}</script>`;
+    const s2 = `<script type="text/plain" id="deskpaw-thumbs-uri">${atlasUri}</script>`;
+    thumbsScripts = [s1, s2];
+    thumbsAddedBytes = Buffer.byteLength(s1 + '\n' + s2, 'utf8');
+  }
+
   const wasmB64 = fs.readFileSync(path.join(PKG_DIR, 'deskpaw_web_bg.wasm')).toString('base64');
 
   let html = renderIndexHtml(counts);
@@ -220,6 +308,8 @@ async function buildSingleFile(outPath, counts) {
   const inlineScripts = [
     `<script>window.__DESKPAW_FALLBACKS__=${JSON.stringify(fallbackMap)};</script>`,
     `<script type="text/plain" id="deskpaw-wasm-b64">${wasmB64}</script>`,
+    `<script type="text/plain" id="deskpaw-worker-js">${workerCodeSafe}</script>`,
+    ...thumbsScripts,
     `<script>${jsCode}</script>`,
   ].join('\n');
   html = html.replace('<script type="module" src="./main.js"></script>', inlineScripts);
@@ -227,7 +317,9 @@ async function buildSingleFile(outPath, counts) {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, html, 'utf8');
   const bytes = fs.statSync(outPath).size;
-  console.log(`      Single-file HTML ready: ${(bytes / (1024 * 1024)).toFixed(2)} MB (${outPath})`);
+  console.log(
+    `      Single-file HTML ready: ${(bytes / (1024 * 1024)).toFixed(2)} MB (thumbnail atlas adds ${(thumbsAddedBytes / 1024).toFixed(1)} KB) (${outPath})`,
+  );
 }
 
 function reportSizes() {
@@ -263,6 +355,8 @@ function serveDist() {
     '.wasm': 'application/wasm',
     '.woff2': 'font/woff2',
     '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.json': 'application/json; charset=utf-8',
     '.txt': 'text/plain; charset=utf-8',
   };
   const server = http.createServer((req, res) => {
@@ -285,6 +379,7 @@ async function main() {
   if (!skipWasm) {
     buildWasm();
   }
+  buildThumbs();
   const counts = await generateCatalogCounts();
   await buildDist(counts);
   if (singleFileOut) {

@@ -117,7 +117,20 @@ interface StartupTimings {
   staticCatMs: number | null;
   wasmLoadMs: number | null;
   shaderCompileMs: number | null;
+  extrasCompileMs: number | null;
+  extrasPrecompileMs: number | null;
+  extrasCommitMs: number | null;
   liveCatMs: number | null;
+}
+
+interface ThumbAtlasManifest {
+  cell: number;
+  cols: number;
+  rows: number;
+  width: number;
+  height: number;
+  file: string;
+  entries: Record<string, [number, number]>;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -256,6 +269,28 @@ class LandingApp {
   private counts: CatalogCounts = { ...DEFAULT_COUNTS };
   private catalog: FullCatalog | null = null;
   private engine: DeskPawEngine | null = null;
+  private worker: Worker | null = null;
+  private compilerWorker: Worker | null = null;
+  private workerBlobUrl: string | null = null;
+  private wasmBytes: ArrayBuffer | null = null;
+  private renderMode: 'worker' | 'main' | 'fallback' = 'worker';
+  private extrasReady = false;
+  private extrasCompilePending = false;
+  private workerDebug: Record<string, unknown> | null = null;
+  private workerAvgFrameMs = 0;
+  private workerP95FrameMs = 0;
+  private workerFrameCount = 0;
+  private resScale = 1.0;
+  private mainBaseDpr = 1.0;
+  private mainScaleIdx = 0;
+  private mainEmaIntervalMs = 16.67;
+  private mainSlowFrames = 0;
+  private mainFastFrames = 0;
+  private mainLastScaleChangeMs = 0;
+  private mainClearedIdle = false;
+  private lastStagePatrol = false;
+  private lastCursorFootprints = false;
+  private lastStageWalkPhase = 0;
   private fx: FxOverlay | null = null;
   private webglFailed = false;
   private liveEngineReady = false;
@@ -271,6 +306,7 @@ class LandingApp {
   private renderedPillsSection: StageSection | null = null;
   private lastScrollY = -1;
   private lastScrollChangeMs = 0;
+  private scrollWalkTimer: number | null = null;
   private stageWalking = false;
   private stillTracked = false;
   private stillAnimalId = STAGE_BEATS[0].characterId;
@@ -312,15 +348,16 @@ class LandingApp {
   private pgThumbActivated = false;
   private pgOwnsCursor = false;
 
-  // Lazy WebRigRenderer thumbnail cache + sequential render queue
-  private thumbCache = new Map<string, string>();
-  private thumbQueue: Array<{ key: string; kind: 'character' | 'garment' | 'set'; id: string; slot: string }> = [];
-  private thumbQueuedKeys = new Set<string>();
-  private thumbRunning = false;
-  private thumbCanvas: HTMLCanvasElement | null = null;
-  private thumbCtx: CanvasRenderingContext2D | null = null;
+  // Build-time sprite atlas (lazy-loaded only when approaching Playground)
+  private thumbAtlas: ThumbAtlasManifest | null = null;
+  private thumbAtlasUrl: string | null = null;
+  private thumbAtlasLoading = false;
+  private thumbAtlasReady = false;
 
   private rafId: number | null = null;
+  private fxRafId: number | null = null;
+  private lastFxMs = 0;
+  private latestPgFx: PlaygroundFxState | null = null;
   private lastFrameMs = 0;
   private frameTimes: number[] = [];
   private backendInfo = '';
@@ -329,6 +366,9 @@ class LandingApp {
     staticCatMs: null,
     wasmLoadMs: null,
     shaderCompileMs: null,
+    extrasCompileMs: null,
+    extrasPrecompileMs: null,
+    extrasCommitMs: null,
     liveCatMs: null,
   };
   private debugEl: HTMLDivElement | null = null;
@@ -461,69 +501,420 @@ class LandingApp {
       const inlineWasm =
         window.__DESKPAW_INLINE_WASM_B64__ ??
         document.getElementById('deskpaw-wasm-b64')?.textContent?.trim();
+      let wasmBytes: ArrayBuffer;
       if (inlineWasm) {
-        const bytes = await decodeWasmBase64Async(inlineWasm);
+        wasmBytes = await decodeWasmBase64Async(inlineWasm);
         await nextTask();
-        await initWasm({ module_or_path: bytes });
       } else {
         const resp = await fetch('./pkg/deskpaw_web_bg.wasm');
         if (!resp.ok) {
           throw new Error(`WASM HTTP ${resp.status}`);
         }
-        await initWasm({ module_or_path: resp });
+        wasmBytes = await resp.arrayBuffer();
       }
+      this.wasmBytes = wasmBytes;
       this.timings.wasmLoadMs = Math.round(performance.now() - wasmStart);
       this.renderDebugPanel();
 
-      const rawCatalog = JSON.parse(catalog_json()) as FullCatalog;
-      this.catalog = rawCatalog;
-      const nextCounts: CatalogCounts = {
-        characters: rawCatalog.character_count,
-        outfits: rawCatalog.outfit_count,
-        sets: rawCatalog.set_count,
-        idleMoves: rawCatalog.idle_move_count,
-        acts: rawCatalog.act_count,
-      };
-      const countsChanged =
-        nextCounts.characters !== this.counts.characters ||
-        nextCounts.outfits !== this.counts.outfits ||
-        nextCounts.sets !== this.counts.sets ||
-        nextCounts.idleMoves !== this.counts.idleMoves ||
-        nextCounts.acts !== this.counts.acts;
-      this.counts = nextCounts;
-      if (countsChanged) {
-        this.applyLanguage();
+      const startedInWorker = await this.tryStartInWorker(wasmBytes);
+      if (!startedInWorker) {
+        await this.startOnMainThread(wasmBytes);
       }
-      this.renderPlaygroundControls();
-
-      await nextTask();
-
-      this.resizeCanvas();
-      this.engine = await DeskPawEngine.create(this.canvas);
-      this.backendInfo = this.engine.backend_info();
-      this.timings.shaderCompileMs = Math.round(this.engine.shader_compile_ms());
-      this.renderDebugPanel();
-
-      this.engine.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
-      this.engine.set_reduced_motion(this.reducedMotion);
-      this.engine.set_cursor_enabled(this.cursorEnabled);
-      this.pgState = JSON.parse(this.engine.playground_state_json()) as PlaygroundState;
-      this.syncPlaygroundUiState();
-      this.updateShowcaseFromScroll();
-
-      if (!this.isCoarsePointer) {
-        const ix = Math.min(window.innerWidth - 96, window.innerWidth * 0.74);
-        const iy = Math.max(110, window.innerHeight * 0.36);
-        this.engine.pointer_move(ix, iy, false);
-      }
-
-      await nextTask();
-      this.scheduleNextFrame();
     } catch (err) {
       console.warn('DeskPaw WebGL/WebGPU fallback activated:', err);
       this.activateFallback();
     }
   }
+
+  private getWorkerScriptUrl(): string | null {
+    const inlineWorker = document.getElementById('deskpaw-worker-js')?.textContent;
+    if (inlineWorker && inlineWorker.trim().length > 0) {
+      if (!this.workerBlobUrl) {
+        const blob = new Blob([inlineWorker], { type: 'application/javascript' });
+        this.workerBlobUrl = URL.createObjectURL(blob);
+      }
+      return this.workerBlobUrl;
+    }
+    return './render-worker.js';
+  }
+
+  private hasEngine(): boolean {
+    return this.worker !== null || this.engine !== null;
+  }
+
+  private applyCatalog(rawCatalog: FullCatalog): void {
+    this.catalog = rawCatalog;
+    const nextCounts: CatalogCounts = {
+      characters: rawCatalog.character_count,
+      outfits: rawCatalog.outfit_count,
+      sets: rawCatalog.set_count,
+      idleMoves: rawCatalog.idle_move_count,
+      acts: rawCatalog.act_count,
+    };
+    const countsChanged =
+      nextCounts.characters !== this.counts.characters ||
+      nextCounts.outfits !== this.counts.outfits ||
+      nextCounts.sets !== this.counts.sets ||
+      nextCounts.idleMoves !== this.counts.idleMoves ||
+      nextCounts.acts !== this.counts.acts;
+    this.counts = nextCounts;
+    if (countsChanged) {
+      this.applyLanguage();
+    }
+    this.renderPlaygroundControls();
+  }
+
+  private async tryStartInWorker(wasmBytes: ArrayBuffer): Promise<boolean> {
+    if (
+      typeof Worker !== 'function' ||
+      typeof OffscreenCanvas !== 'function' ||
+      typeof this.canvas.transferControlToOffscreen !== 'function'
+    ) {
+      return false;
+    }
+    const workerUrl = this.getWorkerScriptUrl();
+    if (!workerUrl) return false;
+
+    let worker: Worker;
+    try {
+      worker = new Worker(workerUrl);
+    } catch (err) {
+      console.warn('DeskPaw Worker unavailable, falling back to main thread:', err);
+      return false;
+    }
+
+    const baseDpr = Math.min(2.0, Math.max(1, window.devicePixelRatio || 1));
+    this.fx?.resize(window.innerWidth, window.innerHeight, baseDpr);
+    const pw = Math.max(1, Math.round(window.innerWidth * baseDpr));
+    const ph = Math.max(1, Math.round(window.innerHeight * baseDpr));
+    this.canvas.width = pw;
+    this.canvas.height = ph;
+
+    let offscreen: OffscreenCanvas;
+    try {
+      offscreen = this.canvas.transferControlToOffscreen();
+    } catch (err) {
+      worker.terminate();
+      console.warn('OffscreenCanvas transfer failed, falling back to main thread:', err);
+      return false;
+    }
+
+    this.worker = worker;
+    this.renderMode = 'worker';
+
+    const initialPointer = !this.isCoarsePointer
+      ? {
+          x: Math.min(window.innerWidth - 96, window.innerWidth * 0.74),
+          y: Math.max(110, window.innerHeight * 0.36),
+        }
+      : null;
+
+    return await new Promise<boolean>((resolve, reject) => {
+      let settled = false;
+      worker.onerror = (ev) => {
+        if (!settled) {
+          settled = true;
+          worker.terminate();
+          this.worker = null;
+          reject(new Error(ev.message || 'Render worker error'));
+        }
+      };
+      worker.onmessage = (ev: MessageEvent) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        switch (msg.type) {
+          case 'ready': {
+            this.backendInfo = String(msg.backend || '');
+            this.timings.shaderCompileMs = typeof msg.shaderCompileMs === 'number' ? msg.shaderCompileMs : null;
+            this.resScale = typeof msg.resScale === 'number' ? msg.resScale : 1.0;
+            if (typeof msg.catalogJson === 'string') {
+              this.applyCatalog(JSON.parse(msg.catalogJson) as FullCatalog);
+            }
+            if (typeof msg.pgStateJson === 'string') {
+              this.pgState = JSON.parse(msg.pgStateJson) as PlaygroundState;
+            }
+            if (typeof msg.debugJson === 'string') {
+              this.workerDebug = JSON.parse(msg.debugJson) as Record<string, unknown>;
+            }
+            this.syncPlaygroundUiState();
+            this.updateShowcaseFromScroll();
+            this.renderDebugPanel();
+            if (!settled) {
+              settled = true;
+              resolve(true);
+            }
+            break;
+          }
+          case 'first_frame': {
+            if (typeof msg.debugJson === 'string') {
+              this.workerDebug = JSON.parse(msg.debugJson) as Record<string, unknown>;
+            }
+            if (typeof msg.resScale === 'number') this.resScale = msg.resScale;
+            if (this.timings.liveCatMs === null) {
+              this.liveEngineReady = true;
+              this.timings.liveCatMs = Math.round(performance.now());
+              requestAnimationFrame(() => {
+                document.body.classList.add('live-engine-ready');
+              });
+              this.renderDebugPanel();
+            }
+            break;
+          }
+          case 'need_extras': {
+            this.startBackgroundExtrasCompile();
+            break;
+          }
+          case 'extras_ready': {
+            this.extrasReady = true;
+            this.extrasCompilePending = false;
+            this.timings.extrasPrecompileMs = typeof msg.precompileMs === 'number' ? msg.precompileMs : null;
+            this.timings.extrasCommitMs = typeof msg.commitMs === 'number' ? msg.commitMs : null;
+            this.timings.extrasCompileMs = typeof msg.extrasCompileMs === 'number' ? msg.extrasCompileMs : null;
+            if (typeof msg.debugJson === 'string') {
+              this.workerDebug = JSON.parse(msg.debugJson) as Record<string, unknown>;
+            }
+            this.renderDebugPanel();
+            break;
+          }
+          case 'pg_state': {
+            if (typeof msg.pgStateJson === 'string') {
+              this.pgState = JSON.parse(msg.pgStateJson) as PlaygroundState;
+              this.syncPlaygroundUiState();
+            }
+            if (typeof msg.debugJson === 'string') {
+              this.workerDebug = JSON.parse(msg.debugJson) as Record<string, unknown>;
+            }
+            break;
+          }
+          case 'tick_fx': {
+            if (this.fx) {
+              if (typeof msg.printsJson === 'string') {
+                const events = JSON.parse(msg.printsJson) as FootprintEvent[];
+                this.fx.pushPrints(events);
+              }
+              this.latestPgFx = (msg.pgFx as PlaygroundFxState | null) ?? null;
+              if (this.latestPgFx) {
+                this.pgState.ball = this.latestPgFx.ball;
+                this.pgState.food = this.latestPgFx.food;
+              }
+              this.ensureFxLoop();
+            }
+            break;
+          }
+          case 'debug': {
+            if (typeof msg.debugJson === 'string') {
+              this.workerDebug = JSON.parse(msg.debugJson) as Record<string, unknown>;
+            }
+            if (typeof msg.extrasReady === 'boolean') this.extrasReady = msg.extrasReady;
+            if (typeof msg.avgFrameMs === 'number') this.workerAvgFrameMs = msg.avgFrameMs;
+            if (typeof msg.p95FrameMs === 'number') this.workerP95FrameMs = msg.p95FrameMs;
+            if (typeof msg.frameCount === 'number') this.workerFrameCount = msg.frameCount;
+            if (typeof msg.resScale === 'number') this.resScale = msg.resScale;
+            if (this.debugOverlayEnabled) {
+              this.renderDebugPanel();
+            }
+            break;
+          }
+          case 'error': {
+            const err = new Error(String(msg.error || 'Worker WebGL error'));
+            if (!settled) {
+              settled = true;
+              worker.terminate();
+              this.worker = null;
+              reject(err);
+            } else {
+              console.warn('DeskPaw Worker runtime error:', err);
+            }
+            break;
+          }
+        }
+      };
+
+      const transferCopy = wasmBytes.slice(0);
+      worker.postMessage(
+        {
+          type: 'init',
+          canvas: offscreen,
+          wasmBytes: transferCopy,
+          cssW: window.innerWidth,
+          cssH: window.innerHeight,
+          dpr: baseDpr,
+          reducedMotion: this.reducedMotion,
+          cursorEnabled: this.cursorEnabled,
+          initialPointer,
+        },
+        [offscreen, transferCopy],
+      );
+    });
+  }
+
+  private startBackgroundExtrasCompile(): void {
+    if (this.extrasReady || this.extrasCompilePending || !this.worker) return;
+    this.extrasCompilePending = true;
+    const workerUrl = this.getWorkerScriptUrl();
+    if (!workerUrl || !this.wasmBytes || typeof OffscreenCanvas !== 'function') {
+      this.worker.postMessage({ type: 'commit_extras', precompileMs: 0 });
+      return;
+    }
+
+    let compiler: Worker;
+    try {
+      compiler = new Worker(workerUrl);
+    } catch {
+      this.worker.postMessage({ type: 'commit_extras', precompileMs: 0 });
+      return;
+    }
+    this.compilerWorker = compiler;
+
+    const finish = (precompileMs: number) => {
+      if (this.compilerWorker === compiler) {
+        this.compilerWorker = null;
+      }
+      compiler.terminate();
+      this.worker?.postMessage({ type: 'commit_extras', precompileMs });
+    };
+
+    compiler.onerror = () => finish(0);
+    compiler.onmessage = (ev: MessageEvent) => {
+      const m = ev.data;
+      if (m?.type === 'extras_precompiled') {
+        finish(typeof m.compileMs === 'number' ? m.compileMs : 0);
+      } else if (m?.type === 'error') {
+        finish(0);
+      }
+    };
+
+    const tiny = new OffscreenCanvas(1, 1);
+    const copy = this.wasmBytes.slice(0);
+    compiler.postMessage({ type: 'compile_extras', canvas: tiny, wasmBytes: copy }, [tiny, copy]);
+  }
+
+  private async startOnMainThread(wasmBytes: ArrayBuffer): Promise<void> {
+    this.renderMode = 'main';
+    await initWasm({ module_or_path: wasmBytes.slice(0) });
+    this.applyCatalog(JSON.parse(catalog_json()) as FullCatalog);
+    await nextTask();
+
+    this.resizeCanvas();
+    this.engine = await DeskPawEngine.create(this.canvas);
+    this.backendInfo = this.engine.backend_info();
+    this.timings.shaderCompileMs = Math.round(this.engine.shader_compile_ms());
+    this.renderDebugPanel();
+
+    const effectiveDpr = Math.min(2.0, Math.max(0.55, this.mainBaseDpr * this.resScale));
+    this.engine.resize(window.innerWidth, window.innerHeight, effectiveDpr);
+    this.engine.set_reduced_motion(this.reducedMotion);
+    this.engine.set_cursor_enabled(this.cursorEnabled);
+    this.pgState = JSON.parse(this.engine.playground_state_json()) as PlaygroundState;
+    this.syncPlaygroundUiState();
+    this.updateShowcaseFromScroll();
+
+    if (!this.isCoarsePointer) {
+      const ix = Math.min(window.innerWidth - 96, window.innerWidth * 0.74);
+      const iy = Math.max(110, window.innerHeight * 0.36);
+      this.engine.pointer_move(ix, iy, false);
+    }
+
+    await nextTask();
+    this.scheduleNextFrame();
+  }
+
+  private checkMainExtrasCompile(): void {
+    if (!this.engine || this.extrasReady || this.extrasCompilePending) return;
+    if (!this.engine.needs_extras_compile()) return;
+    this.extrasCompilePending = true;
+    // Main-thread fallback: defer compile to next macrotask so current scroll/paint frame finishes first.
+    setTimeout(() => {
+      if (!this.engine) return;
+      const ms = this.engine.compile_extras_now();
+      this.extrasReady = this.engine.extras_pipeline_created();
+      this.extrasCompilePending = false;
+      this.timings.extrasCompileMs = Number(ms.toFixed(1));
+      this.timings.extrasCommitMs = Number(ms.toFixed(1));
+      this.renderDebugPanel();
+    }, 16);
+  }
+
+  private sendPgAction(action: string, ...args: unknown[]): void {
+    if (this.worker) {
+      this.worker.postMessage({ type: 'pg_action', action, args });
+      return;
+    }
+    if (!this.engine) return;
+    switch (action) {
+      case 'owns_cursor':
+        this.engine.set_playground_owns_cursor(Boolean(args[0]));
+        break;
+      case 'set_character':
+        this.pgState = JSON.parse(this.engine.playground_set_character(String(args[0]))) as PlaygroundState;
+        break;
+      case 'toggle_garment':
+        this.pgState = JSON.parse(this.engine.playground_toggle_garment(String(args[0]), String(args[1]))) as PlaygroundState;
+        break;
+      case 'set_garment_color':
+        this.pgState = JSON.parse(
+          this.engine.playground_set_garment_color(String(args[0]), Number(args[1]), String(args[2])),
+        ) as PlaygroundState;
+        break;
+      case 'apply_set':
+        this.pgState = JSON.parse(this.engine.playground_apply_set(String(args[0]))) as PlaygroundState;
+        break;
+      case 'random_outfit':
+        this.pgState = JSON.parse(this.engine.playground_random_outfit(Number(args[0]))) as PlaygroundState;
+        break;
+      case 'clear_outfit':
+        this.pgState = JSON.parse(this.engine.playground_clear_outfit()) as PlaygroundState;
+        break;
+      case 'set_coat_color':
+        this.pgState = JSON.parse(this.engine.playground_set_coat_color(String(args[0]), String(args[1]))) as PlaygroundState;
+        break;
+      case 'reset_coat':
+        this.pgState = JSON.parse(this.engine.playground_reset_coat()) as PlaygroundState;
+        break;
+      case 'feed':
+        this.engine.playground_feed(Number(args[0]), Number(args[1]));
+        this.pgState = JSON.parse(this.engine.playground_state_json()) as PlaygroundState;
+        break;
+      case 'toggle_ball':
+        this.engine.playground_toggle_ball(Number(args[0]));
+        this.pgState = JSON.parse(this.engine.playground_state_json()) as PlaygroundState;
+        break;
+      case 'try_idle_move':
+        this.engine.playground_try_idle_move(String(args[0]));
+        break;
+    }
+    this.checkMainExtrasCompile();
+    this.syncPlaygroundUiState();
+  }
+
+  private ensureFxLoop(): void {
+    if (!this.fx || this.renderMode !== 'worker' || document.hidden) return;
+    if (this.fxRafId !== null) return;
+    this.lastFxMs = performance.now();
+    this.fxRafId = requestAnimationFrame(this.fxTick);
+  }
+
+  private fxTick = (now: number): void => {
+    this.fxRafId = null;
+    if (!this.fx || document.hidden) return;
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFxMs) / 1000));
+    this.lastFxMs = now;
+    const pgFx =
+      this.latestPgFx && this.pgArenaRect.visible
+        ? {
+            ...this.latestPgFx,
+            left: this.pgArenaRect.left,
+            top: this.pgArenaRect.top,
+            width: this.pgArenaRect.width,
+            height: this.pgArenaRect.height,
+          }
+        : null;
+    this.fx.stepAndDraw(dt, pgFx);
+    const hasPgFx = Boolean(pgFx && (pgFx.ball.present || pgFx.food.present));
+    if (this.fx.activePrintCount > 0 || hasPgFx) {
+      this.fxRafId = requestAnimationFrame(this.fxTick);
+    }
+  };
 
   private restoreStaticStillToHeroAnchor(): void {
     if (!this.stillTracked) return;
@@ -593,7 +984,12 @@ class LandingApp {
 
   private activateFallback(): void {
     this.webglFailed = true;
+    this.renderMode = 'fallback';
     this.cursorEnabled = false;
+    this.worker?.terminate();
+    this.worker = null;
+    this.compilerWorker?.terminate();
+    this.compilerWorker = null;
     this.restoreStaticStillToHeroAnchor();
     this.heroFallbackImg.src = fallbackUrl(STAGE_BEATS[0].characterId);
     this.showcaseFallbackImg.src = fallbackUrl(STAGE_BEATS[this.activeIndex]?.characterId ?? 'marmalade');
@@ -674,7 +1070,12 @@ class LandingApp {
     this.cursorToggle.addEventListener('click', () => {
       if (this.webglFailed) return;
       this.cursorEnabled = !this.cursorEnabled;
-      this.engine?.set_cursor_enabled(this.cursorEnabled);
+      if (this.worker) {
+        this.worker.postMessage({ type: 'set_cursor_enabled', enabled: this.cursorEnabled });
+      } else {
+        this.engine?.set_cursor_enabled(this.cursorEnabled);
+        this.ensureMainLoop();
+      }
       this.applyCursorClass();
       this.applyLanguage();
     });
@@ -689,7 +1090,8 @@ class LandingApp {
     });
 
     this.hopBtn.addEventListener('click', () => {
-      this.engine?.trigger_stage_hop();
+      if (this.worker) this.worker.postMessage({ type: 'trigger_stage_hop' });
+      else this.engine?.trigger_stage_hop();
     });
 
     // Top-bar chapter jump buttons
@@ -735,52 +1137,48 @@ class LandingApp {
 
     // Playground action buttons
     this.pgFeedBtn.addEventListener('click', () => {
-      if (!this.engine) return;
-      this.engine.set_playground_owns_cursor(true);
+      if (!this.hasEngine()) return;
+      this.sendPgAction('owns_cursor', true);
       const x = this.pgArenaRect.width * (0.28 + Math.random() * 0.44);
       const y = this.pgArenaRect.height * (0.62 + Math.random() * 0.18);
-      this.engine.playground_feed(x, y);
-      this.pgState = JSON.parse(this.engine.playground_state_json()) as PlaygroundState;
-      this.syncPlaygroundUiState();
+      this.sendPgAction('feed', x, y);
     });
 
     this.pgBallBtn.addEventListener('click', () => {
-      if (!this.engine) return;
-      this.engine.set_playground_owns_cursor(true);
-      const active = this.engine.playground_toggle_ball(performance.now() + Math.random() * 9999);
-      this.pgBallBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      this.pgState = JSON.parse(this.engine.playground_state_json()) as PlaygroundState;
-      this.syncPlaygroundUiState();
+      if (!this.hasEngine()) return;
+      this.sendPgAction('owns_cursor', true);
+      this.sendPgAction('toggle_ball', performance.now() + Math.random() * 9999);
     });
 
     this.pgRandomBtn.addEventListener('click', () => {
-      if (!this.engine) return;
-      this.engine.set_playground_owns_cursor(true);
-      const seed = Date.now() + Math.random() * 1_000_000;
-      this.pgState = JSON.parse(this.engine.playground_random_outfit(seed)) as PlaygroundState;
-      this.syncPlaygroundUiState();
+      if (!this.hasEngine()) return;
+      this.sendPgAction('owns_cursor', true);
+      this.sendPgAction('random_outfit', Date.now() + Math.random() * 1_000_000);
     });
 
     this.pgClearBtn.addEventListener('click', () => {
-      if (!this.engine) return;
-      this.engine.set_playground_owns_cursor(true);
-      this.pgState = JSON.parse(this.engine.playground_clear_outfit()) as PlaygroundState;
-      this.syncPlaygroundUiState();
+      if (!this.hasEngine()) return;
+      this.sendPgAction('owns_cursor', true);
+      this.sendPgAction('clear_outfit');
     });
 
     // Playground arena pointer events (grab/pet/drag pet or grab/fling yarn ball)
     const forwardArenaPointer = (e: PointerEvent, leftDown: boolean, justPressed: boolean) => {
-      if (!this.engine) return;
+      if (!this.hasEngine()) return;
       const rect = this.pgArena.getBoundingClientRect();
       const ax = e.clientX - rect.left;
       const ay = e.clientY - rect.top;
-      this.engine.playground_pointer(ax, ay, leftDown, justPressed);
+      if (this.worker) {
+        this.worker.postMessage({ type: 'pg_pointer', x: ax, y: ay, leftDown, justPressed });
+      } else {
+        this.engine?.playground_pointer(ax, ay, leftDown, justPressed);
+      }
     };
 
     this.pgArena.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.button !== 0 && e.pointerType !== 'touch') return;
       this.pgDragging = true;
-      this.engine?.set_playground_owns_cursor(true);
+      this.sendPgAction('owns_cursor', true);
       forwardArenaPointer(e, true, true);
     });
 
@@ -803,7 +1201,11 @@ class LandingApp {
         this.pointerDot.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0)`;
         this.pointerDot.classList.toggle('is-hovering', overInteractive);
         document.body.classList.add('pointer-visible');
-        this.engine?.pointer_move(e.clientX, e.clientY, overText || overInteractive);
+        if (this.worker) {
+          this.worker.postMessage({ type: 'pointer_move', x: e.clientX, y: e.clientY, overText: overText || overInteractive });
+        } else {
+          this.engine?.pointer_move(e.clientX, e.clientY, overText || overInteractive);
+        }
       },
       { passive: true },
     );
@@ -812,13 +1214,19 @@ class LandingApp {
       if (e.pointerType === 'touch') {
         this.isCoarsePointer = true;
         this.applyCursorClass();
-        this.engine?.touch_tap(e.clientX, e.clientY);
+        if (this.worker) this.worker.postMessage({ type: 'touch_tap', x: e.clientX, y: e.clientY });
+        else this.engine?.touch_tap(e.clientX, e.clientY);
         return;
       }
       this.pointerDot.classList.add('is-pressing');
       const small = this.isOverSelectableText(e.target) || this.isOverInteractive(e.target);
-      this.engine?.pointer_move(e.clientX, e.clientY, small);
-      this.engine?.pointer_button(e.button, true);
+      if (this.worker) {
+        this.worker.postMessage({ type: 'pointer_move', x: e.clientX, y: e.clientY, overText: small });
+        this.worker.postMessage({ type: 'pointer_button', button: e.button, down: true });
+      } else {
+        this.engine?.pointer_move(e.clientX, e.clientY, small);
+        this.engine?.pointer_button(e.button, true);
+      }
     });
 
     window.addEventListener('pointerup', (e: PointerEvent) => {
@@ -828,7 +1236,8 @@ class LandingApp {
       }
       if (e.pointerType === 'touch') return;
       this.pointerDot.classList.remove('is-pressing');
-      this.engine?.pointer_button(e.button, false);
+      if (this.worker) this.worker.postMessage({ type: 'pointer_button', button: e.button, down: false });
+      else this.engine?.pointer_button(e.button, false);
     });
 
     document.addEventListener('pointerleave', () => {
@@ -836,8 +1245,15 @@ class LandingApp {
     });
 
     window.addEventListener('resize', () => {
-      this.resizeCanvas();
-      this.engine?.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+      const dpr = Math.min(2.0, Math.max(1, window.devicePixelRatio || 1));
+      if (this.worker) {
+        this.fx?.resize(window.innerWidth, window.innerHeight, dpr);
+        this.worker.postMessage({ type: 'resize', cssW: window.innerWidth, cssH: window.innerHeight, dpr });
+      } else {
+        this.resizeCanvas();
+        const eff = Math.min(2.0, Math.max(0.55, this.mainBaseDpr * this.resScale));
+        this.engine?.resize(window.innerWidth, window.innerHeight, eff);
+      }
       this.updateShowcaseFromScroll();
     });
 
@@ -855,19 +1271,32 @@ class LandingApp {
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        if (this.worker) {
+          this.worker.postMessage({ type: 'set_paused', paused: true });
+        }
         if (this.rafId !== null) {
           cancelAnimationFrame(this.rafId);
           this.rafId = null;
         }
-      } else if (this.engine && this.rafId === null) {
-        this.lastFrameMs = performance.now();
-        this.scheduleNextFrame();
+        if (this.fxRafId !== null) {
+          cancelAnimationFrame(this.fxRafId);
+          this.fxRafId = null;
+        }
+      } else {
+        if (this.worker) {
+          this.worker.postMessage({ type: 'set_paused', paused: false });
+          this.ensureFxLoop();
+        } else if (this.engine && this.rafId === null) {
+          this.lastFrameMs = performance.now();
+          this.ensureMainLoop();
+        }
       }
     });
 
     const onReducedChange = (e: MediaQueryListEvent) => {
       this.reducedMotion = e.matches;
-      this.engine?.set_reduced_motion(this.reducedMotion);
+      if (this.worker) this.worker.postMessage({ type: 'set_reduced_motion', reduced: this.reducedMotion });
+      else this.engine?.set_reduced_motion(this.reducedMotion);
       this.applyReducedMotionState();
       this.updateShowcaseFromScroll();
     };
@@ -876,7 +1305,8 @@ class LandingApp {
     window.addEventListener(
       'wheel',
       (e: WheelEvent) => {
-        this.engine?.wheel(e.deltaY);
+        if (this.worker) this.worker.postMessage({ type: 'wheel', deltaY: e.deltaY });
+        else this.engine?.wheel(e.deltaY);
       },
       { passive: true },
     );
@@ -1301,20 +1731,76 @@ class LandingApp {
     return { r, swapReached, uiChanged };
   }
 
-  private pushShowcaseToEngine(beat: StageBeat, yaw: number, hop: number, coatOverride?: CoatMap): void {
+  private pushLayoutToEngine(): void {
+    const r = this.pgArenaRect;
+    const pgScale = Math.max(0.82, Math.min(1.55, Math.min(r.width / 340, r.height / 270)));
+    if (this.worker) {
+      this.worker.postMessage({
+        type: 'layout',
+        stageVisible: this.currentStage.visible,
+        stageCx: this.currentStage.cx,
+        stageFeetY: this.currentStage.feetY,
+        stageScale: this.currentStage.scale,
+        stageClipTop: this.currentStage.clipTop,
+        pgVisible: r.visible,
+        pgLeft: r.left,
+        pgTop: r.top,
+        pgWidth: r.width,
+        pgHeight: r.height,
+        pgScale,
+        pgOwnsCursor: this.pgOwnsCursor,
+        stageWalkActive: this.stageWalking,
+        stageWalkPhase: this.lastStageWalkPhase,
+        stagePatrol: this.lastStagePatrol,
+        cursorFootprints: this.lastCursorFootprints,
+      });
+      return;
+    }
     if (!this.engine) return;
+    this.engine.set_stage_layout(
+      this.currentStage.visible,
+      this.currentStage.cx,
+      this.currentStage.feetY,
+      this.currentStage.scale,
+      this.currentStage.clipTop,
+    );
+    this.engine.set_playground_layout(r.visible, r.left, r.top, r.width, r.height, pgScale);
+    this.engine.set_playground_owns_cursor(this.pgOwnsCursor);
+    this.engine.set_stage_walk(this.stageWalking, this.lastStageWalkPhase);
+    this.engine.set_stage_patrol(this.lastStagePatrol);
+    this.engine.set_cursor_footprints(this.lastCursorFootprints);
+    this.ensureMainLoop();
+  }
+
+  private pushShowcaseToEngine(beat: StageBeat, yaw: number, hop: number, coatOverride?: CoatMap): void {
+    if (!this.hasEngine()) return;
     const outfitJson = beat.outfit ? JSON.stringify(beat.outfit) : '';
     const coat = coatOverride ?? beat.coat;
     const coatJson = coat ? JSON.stringify(coat) : '';
-    this.engine.set_showcase_state(
+    const idleMoveId = this.reducedMotion ? '' : beat.idleMove;
+    if (this.worker) {
+      this.worker.postMessage({
+        type: 'showcase',
+        characterId: beat.characterId,
+        idleMoveId,
+        transitionYaw: yaw,
+        transitionHop: hop,
+        baseHeading: beat.heading,
+        outfitJson,
+        coatJson,
+      });
+      return;
+    }
+    this.engine!.set_showcase_state(
       beat.characterId,
-      this.reducedMotion ? '' : beat.idleMove,
+      idleMoveId,
       yaw,
       hop,
       beat.heading,
       outfitJson,
       coatJson,
     );
+    this.checkMainExtrasCompile();
   }
 
   private updatePlaygroundLayout(): void {
@@ -1328,11 +1814,9 @@ class LandingApp {
       width: rect.width,
       height: rect.height,
     };
-    const scale = Math.max(0.82, Math.min(1.55, Math.min(rect.width / 340, rect.height / 270)));
-    this.engine?.set_playground_layout(visible, rect.left, rect.top, rect.width, rect.height, scale);
 
-    // Lazily kick off visible playground thumbnail rendering ONLY once user approaches Playground
-    if (!this.pgThumbActivated && rect.top < vh * 1.45 && this.engine) {
+    // Lazily load build-time thumbnail atlas ONLY once user approaches Playground (zero first-paint impact)
+    if (!this.pgThumbActivated && rect.top < vh * 1.45) {
       this.pgThumbActivated = true;
       this.queueVisibleThumbnails();
     }
@@ -1340,12 +1824,12 @@ class LandingApp {
     // Hand cursor pet ownership smoothly to Playground once Playground enters center of screen
     const secRect = this.pgSection.getBoundingClientRect();
     const inPlaygroundOrBelow = secRect.top <= vh * 0.62;
-    this.engine?.set_playground_owns_cursor(inPlaygroundOrBelow);
     if (inPlaygroundOrBelow !== this.pgOwnsCursor) {
       this.pgOwnsCursor = inPlaygroundOrBelow;
-      if (inPlaygroundOrBelow && this.engine) {
-        this.pgState = JSON.parse(this.engine.playground_state_json()) as PlaygroundState;
-        this.syncPlaygroundUiState();
+      if (inPlaygroundOrBelow && this.hasEngine()) {
+        this.sendPgAction('owns_cursor', true);
+      } else if (this.hasEngine()) {
+        this.sendPgAction('owns_cursor', false);
       }
     }
   }
@@ -1363,34 +1847,20 @@ class LandingApp {
 
   private updateShowcaseFromScroll(): void {
     this.updatePlaygroundLayout();
-
     this.currentStage = this.computeStageLayout();
-    this.engine?.set_stage_layout(
-      this.currentStage.visible,
-      this.currentStage.cx,
-      this.currentStage.feetY,
-      this.currentStage.scale,
-      this.currentStage.clipTop,
-    );
 
     if (this.reducedMotion) {
       const beat = STAGE_BEATS[this.activeIndex];
       const { uiChanged } = this.applyWipeState(this.activeIndex, this.activeIndex, 0, this.activeIndex);
       if (uiChanged) {
         this.currentStage = this.computeStageLayout();
-        this.engine?.set_stage_layout(
-          this.currentStage.visible,
-          this.currentStage.cx,
-          this.currentStage.feetY,
-          this.currentStage.scale,
-          this.currentStage.clipTop,
-        );
       }
       this.stageWalking = false;
+      this.lastStageWalkPhase = 0;
+      this.lastStagePatrol = false;
+      this.lastCursorFootprints = false;
       this.updateStaticStillPosition(this.currentStage, beat.characterId, 0);
-      this.engine?.set_stage_walk(false, 0);
-      this.engine?.set_stage_patrol(false);
-      this.engine?.set_cursor_footprints(false);
+      this.pushLayoutToEngine();
       this.pushShowcaseToEngine(beat, 0, 0, beat.coat);
       this.syncTopNav();
       return;
@@ -1402,30 +1872,31 @@ class LandingApp {
       const { uiChanged } = this.applyWipeState(0, 0, 0, 0);
       if (uiChanged) {
         this.currentStage = this.computeStageLayout();
-        this.engine?.set_stage_layout(
-          this.currentStage.visible,
-          this.currentStage.cx,
-          this.currentStage.feetY,
-          this.currentStage.scale,
-          this.currentStage.clipTop,
-        );
       }
       const recentlyScrolled = performance.now() - this.lastScrollChangeMs < 260;
       const midWalk = hT > 0.015 && hT < 0.985 && recentlyScrolled;
       this.stageWalking = midWalk;
+      if (midWalk) {
+        if (this.scrollWalkTimer !== null) clearTimeout(this.scrollWalkTimer);
+        this.scrollWalkTimer = window.setTimeout(() => {
+          this.scrollWalkTimer = null;
+          if (this.stageWalking) this.updateShowcaseFromScroll();
+        }, 280);
+      }
+      this.lastStageWalkPhase = hT * 2.8;
+      this.lastStagePatrol = false;
+      this.lastCursorFootprints = false;
       const walkYaw = Math.sin(hT * Math.PI) * 0.42;
       const walkHop = Math.sin(hT * Math.PI) * 0.06;
       this.updateStaticStillPosition(this.currentStage, STAGE_BEATS[0].characterId, walkHop);
-      this.engine?.set_stage_walk(midWalk, hT * 2.8);
-      this.engine?.set_stage_patrol(false);
-      this.engine?.set_cursor_footprints(false);
+      this.pushLayoutToEngine();
       this.pushShowcaseToEngine(STAGE_BEATS[0], walkYaw, walkHop);
       this.syncTopNav();
       return;
     }
 
     this.stageWalking = false;
-    this.engine?.set_stage_walk(false, 0);
+    this.lastStageWalkPhase = 0;
 
     const vh = window.innerHeight || 1;
     const trackRect = this.showcaseTrack.getBoundingClientRect();
@@ -1445,13 +1916,6 @@ class LandingApp {
     // immediately re-measure `.showcase-anchor` and push exact coordinates in this same pass!
     if (uiChanged) {
       this.currentStage = this.computeStageLayout();
-      this.engine?.set_stage_layout(
-        this.currentStage.visible,
-        this.currentStage.cx,
-        this.currentStage.feetY,
-        this.currentStage.scale,
-        this.currentStage.clipTop,
-      );
       this.applyWipeGeometry(lo, hi, r);
     }
 
@@ -1494,13 +1958,14 @@ class LandingApp {
     // Enable stage patrol walk + footprints in Actions chapter
     const inActions = active.section === 'actions' && this.currentStage.visible;
     const patrol = Boolean(active.patrol && inActions && hop <= 0.08);
-    this.engine?.set_stage_patrol(patrol);
-    this.engine?.set_cursor_footprints(inActions);
+    this.lastStagePatrol = patrol;
+    this.lastCursorFootprints = inActions;
     if (!inActions) {
       this.fx?.clearStagePrints();
     }
 
     this.updateStaticStillPosition(this.currentStage, active.characterId, hop);
+    this.pushLayoutToEngine();
     this.pushShowcaseToEngine(active, transitionYaw, hop, coatOverride);
     this.syncTopNav();
   }
@@ -1534,8 +1999,9 @@ class LandingApp {
       btn.dataset.move = mv.id;
       btn.textContent = this.lang === 'zh' ? mv.name : (IDLE_MOVE_EN[mv.id] ?? mv.name);
       btn.addEventListener('click', () => {
-        this.engine?.set_playground_owns_cursor(true);
-        this.engine?.playground_try_idle_move(mv.id);
+        if (!this.hasEngine()) return;
+        this.sendPgAction('owns_cursor', true);
+        this.sendPgAction('try_idle_move', mv.id);
       });
       this.pgMovesList.appendChild(btn);
     }
@@ -1624,6 +2090,26 @@ class LandingApp {
     }
   }
 
+  private renderThumbBoxHtml(thumbKey: string, swatch?: string): string {
+    const tint = swatch ? ` style="--thumb-tint: ${swatch}"` : '';
+    const sprite = this.thumbSpriteStyle(thumbKey);
+    const hasThumb = sprite ? ' has-thumb' : '';
+    const loaded = sprite ? ' is-loaded' : '';
+    return `<span class="thumb-box${hasThumb}"${tint}><span class="thumb-sprite${loaded}" data-thumb-key="${thumbKey}"${sprite ? ` style="${sprite}"` : ''}></span></span>`;
+  }
+
+  private thumbSpriteStyle(key: string): string {
+    if (!this.thumbAtlasReady || !this.thumbAtlas || !this.thumbAtlasUrl) return '';
+    const pos = this.thumbAtlas.entries[key];
+    if (!pos) return '';
+    const [col, row] = pos;
+    const cols = Math.max(1, this.thumbAtlas.cols);
+    const rows = Math.max(1, this.thumbAtlas.rows);
+    const bx = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+    const by = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+    return `background-image:url('${this.thumbAtlasUrl}');background-size:${cols * 100}% ${rows * 100}%;background-position:${bx.toFixed(4)}% ${by.toFixed(4)}%;`;
+  }
+
   private renderAnimalGrid(): void {
     const cat = this.catalog;
     if (!cat) return;
@@ -1639,20 +2125,16 @@ class LandingApp {
       btn.setAttribute('aria-pressed', this.pgState.character === c.id ? 'true' : 'false');
 
       const thumbKey = `character:${c.id}:`;
-      const cached = this.thumbCache.get(thumbKey);
       const swatch = c.color_slots[0]?.default ?? '#E2E8F0';
       btn.innerHTML = `
-        <span class="thumb-box${cached ? ' has-thumb' : ''}" style="--thumb-tint: ${swatch}">
-          <img class="thumb-img${cached ? ' is-loaded' : ''}" data-thumb-key="${thumbKey}" data-kind="character" data-id="${c.id}" data-slot="" alt="" width="96" height="96"${cached ? ` src="${cached}"` : ''} />
-        </span>
+        ${this.renderThumbBoxHtml(thumbKey, swatch)}
         <span class="thumb-name">${this.characterLabel(c)}</span>
       `;
       btn.addEventListener('click', () => {
-        if (!this.engine) return;
-        this.engine.set_playground_owns_cursor(true);
+        if (!this.hasEngine()) return;
+        this.sendPgAction('owns_cursor', true);
         this.pgCoatSlotIdx = 0;
-        this.pgState = JSON.parse(this.engine.playground_set_character(c.id)) as PlaygroundState;
-        this.syncPlaygroundUiState();
+        this.sendPgAction('set_character', c.id);
       });
       this.pgAnimalGrid.appendChild(btn);
     }
@@ -1671,18 +2153,14 @@ class LandingApp {
         btn.className = 'thumb-card';
         btn.dataset.setId = s.id;
         const thumbKey = `set:${s.id}:`;
-        const cached = this.thumbCache.get(thumbKey);
         btn.innerHTML = `
-          <span class="thumb-box${cached ? ' has-thumb' : ''}">
-            <img class="thumb-img${cached ? ' is-loaded' : ''}" data-thumb-key="${thumbKey}" data-kind="set" data-id="${s.id}" data-slot="" alt="" width="96" height="96"${cached ? ` src="${cached}"` : ''} />
-          </span>
+          ${this.renderThumbBoxHtml(thumbKey)}
           <span class="thumb-name">${this.setLabel(s)}</span>
         `;
         btn.addEventListener('click', () => {
-          if (!this.engine) return;
-          this.engine.set_playground_owns_cursor(true);
-          this.pgState = JSON.parse(this.engine.playground_apply_set(s.id)) as PlaygroundState;
-          this.syncPlaygroundUiState();
+          if (!this.hasEngine()) return;
+          this.sendPgAction('owns_cursor', true);
+          this.sendPgAction('apply_set', s.id);
         });
         this.pgGarmentGrid.appendChild(btn);
       }
@@ -1705,20 +2183,16 @@ class LandingApp {
       btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
 
       const thumbKey = `garment:${g.id}:${g.slot}`;
-      const cached = this.thumbCache.get(thumbKey);
       const swatch = g.colors[0] ?? '#CBD5E1';
       btn.innerHTML = `
-        <span class="thumb-box${cached ? ' has-thumb' : ''}" style="--thumb-tint: ${swatch}">
-          <img class="thumb-img${cached ? ' is-loaded' : ''}" data-thumb-key="${thumbKey}" data-kind="garment" data-id="${g.id}" data-slot="${g.slot}" alt="" width="96" height="96"${cached ? ` src="${cached}"` : ''} />
-        </span>
+        ${this.renderThumbBoxHtml(thumbKey, swatch)}
         <span class="thumb-name">${this.garmentLabel(g)}</span>
       `;
       btn.addEventListener('click', () => {
-        if (!this.engine) return;
-        this.engine.set_playground_owns_cursor(true);
+        if (!this.hasEngine()) return;
+        this.sendPgAction('owns_cursor', true);
         this.pgGarmentColorIdx = 0;
-        this.pgState = JSON.parse(this.engine.playground_toggle_garment(g.slot, g.id)) as PlaygroundState;
-        this.syncPlaygroundUiState();
+        this.sendPgAction('toggle_garment', g.slot, g.id);
       });
       this.pgGarmentGrid.appendChild(btn);
     }
@@ -1768,10 +2242,9 @@ class LandingApp {
     const swatchRow = document.createElement('div');
     swatchRow.className = 'swatch-row';
     const applyHex = (hex: string) => {
-      if (!this.engine) return;
-      this.engine.set_playground_owns_cursor(true);
-      this.pgState = JSON.parse(this.engine.playground_set_garment_color(this.pgSlot, idx, hex)) as PlaygroundState;
-      this.renderGarmentColorEditor();
+      if (!this.hasEngine()) return;
+      this.sendPgAction('owns_cursor', true);
+      this.sendPgAction('set_garment_color', this.pgSlot, idx, hex);
     };
     for (const sw of GARMENT_SWATCHES) {
       const b = document.createElement('button');
@@ -1848,10 +2321,9 @@ class LandingApp {
     resetBtn.textContent = t.coatResetBtn;
     resetBtn.disabled = Object.keys(this.pgState.coat).length === 0;
     resetBtn.addEventListener('click', () => {
-      if (!this.engine) return;
-      this.engine.set_playground_owns_cursor(true);
-      this.pgState = JSON.parse(this.engine.playground_reset_coat()) as PlaygroundState;
-      this.renderCoatEditor();
+      if (!this.hasEngine()) return;
+      this.sendPgAction('owns_cursor', true);
+      this.sendPgAction('reset_coat');
     });
     slotBar.appendChild(resetBtn);
     host.appendChild(slotBar);
@@ -1861,10 +2333,9 @@ class LandingApp {
     swatchRow.className = 'swatch-row';
 
     const applyCoat = (hex: string) => {
-      if (!this.engine) return;
-      this.engine.set_playground_owns_cursor(true);
-      this.pgState = JSON.parse(this.engine.playground_set_coat_color(activeSlot.key, hex)) as PlaygroundState;
-      this.renderCoatEditor();
+      if (!this.hasEngine()) return;
+      this.sendPgAction('owns_cursor', true);
+      this.sendPgAction('set_coat_color', activeSlot.key, hex);
     };
 
     for (const sw of swatches) {
@@ -1937,92 +2408,129 @@ class LandingApp {
   }
 
   private queueVisibleThumbnails(): void {
-    if (!this.engine || this.webglFailed) return;
-    const panelId =
-      this.pgTab === 'animals' ? 'panel-animals' : this.pgTab === 'wardrobe' ? 'panel-wardrobe' : null;
-    if (!panelId) return;
-    const panel = document.getElementById(panelId);
-    if (!panel) return;
-    // Prioritize the currently visible tab/slot by replacing stale off-tab jobs
-    this.thumbQueue.length = 0;
-    this.thumbQueuedKeys.clear();
-    const imgs = panel.querySelectorAll<HTMLImageElement>('img[data-thumb-key]');
-    imgs.forEach((img) => {
-      const key = img.dataset.thumbKey!;
-      const cached = this.thumbCache.get(key);
-      if (cached) {
-        if (img.src !== cached) img.src = cached;
-        img.classList.add('is-loaded');
-        img.parentElement?.classList.add('has-thumb');
-        return;
-      }
-      if (this.thumbQueuedKeys.has(key)) return;
-      this.thumbQueuedKeys.add(key);
-      this.thumbQueue.push({
-        key,
-        kind: img.dataset.kind as 'character' | 'garment' | 'set',
-        id: img.dataset.id!,
-        slot: img.dataset.slot || '',
-      });
-    });
-    if (!this.thumbRunning && this.thumbQueue.length > 0) {
-      void this.drainThumbnailQueue();
+    if (this.thumbAtlasReady) {
+      this.applyThumbSprites();
+      return;
     }
+    if (this.thumbAtlasLoading) return;
+    this.thumbAtlasLoading = true;
+    void this.loadThumbAtlas();
   }
 
-  private async drainThumbnailQueue(): Promise<void> {
-    if (this.thumbRunning || !this.engine) return;
-    this.thumbRunning = true;
-    const dim = 128;
-    if (!this.thumbCanvas) {
-      this.thumbCanvas = document.createElement('canvas');
-      this.thumbCanvas.width = dim;
-      this.thumbCanvas.height = dim;
-      this.thumbCtx = this.thumbCanvas.getContext('2d');
-    }
-
+  private async loadThumbAtlas(): Promise<void> {
     try {
-      while (this.thumbQueue.length > 0 && this.engine && !this.webglFailed) {
-        const job = this.thumbQueue.shift()!;
-        this.thumbQueuedKeys.delete(job.key);
-        if (this.thumbCache.has(job.key)) continue;
-        try {
-          const bytes = (await this.engine.render_thumbnail_rgba(job.kind, job.id, job.slot, dim)) as Uint8Array;
-          if (this.thumbCtx && this.thumbCanvas && bytes.length === dim * dim * 4) {
-            const imgData = new ImageData(new Uint8ClampedArray(bytes), dim, dim);
-            this.thumbCtx.putImageData(imgData, 0, 0);
-            const url = this.thumbCanvas.toDataURL('image/png');
-            this.thumbCache.set(job.key, url);
-            document
-              .querySelectorAll<HTMLImageElement>(`img[data-thumb-key="${CSS.escape(job.key)}"]`)
-              .forEach((el) => {
-                el.src = url;
-                el.classList.add('is-loaded');
-                el.parentElement?.classList.add('has-thumb');
-              });
-          }
-        } catch (e) {
-          console.warn('Thumbnail render skipped for', job.key, e);
-        }
-        // Yield briefly between thumbnails so 60fps animation never hitches
-        await nextTask();
+      const inlineManifest = document.getElementById('deskpaw-thumbs-manifest')?.textContent?.trim();
+      const inlineUri = document.getElementById('deskpaw-thumbs-uri')?.textContent?.trim();
+      let manifest: ThumbAtlasManifest;
+      let url: string;
+      if (inlineManifest && inlineUri) {
+        manifest = JSON.parse(inlineManifest) as ThumbAtlasManifest;
+        url = inlineUri;
+      } else {
+        const resp = await fetch('./thumbs/manifest.json');
+        if (!resp.ok) throw new Error(`thumbs manifest HTTP ${resp.status}`);
+        manifest = (await resp.json()) as ThumbAtlasManifest;
+        url = `./thumbs/${manifest.file}`;
       }
+
+      // Preload the single compressed sprite sheet off the critical path before showing sprites
+      await new Promise<void>((resolve, reject) => {
+        const img = new Image();
+        img.decoding = 'async';
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Failed to decode thumbnail atlas'));
+        img.src = url;
+      });
+
+      this.thumbAtlas = manifest;
+      this.thumbAtlasUrl = url;
+      this.thumbAtlasReady = true;
+      this.applyThumbSprites();
+    } catch (err) {
+      console.warn('Build-time thumbnail atlas unavailable:', err);
     } finally {
-      this.thumbRunning = false;
+      this.thumbAtlasLoading = false;
     }
   }
 
-  // ─── FRAME LOOP ───────────────────────────────────────────────────────────
+  private applyThumbSprites(): void {
+    if (!this.thumbAtlasReady || !this.thumbAtlas || !this.thumbAtlasUrl) return;
+    document.querySelectorAll<HTMLElement>('.thumb-sprite[data-thumb-key]').forEach((el) => {
+      const key = el.dataset.thumbKey!;
+      const style = this.thumbSpriteStyle(key);
+      if (style) {
+        el.setAttribute('style', style);
+        el.classList.add('is-loaded');
+        el.parentElement?.classList.add('has-thumb');
+      }
+    });
+  }
+
+  // ─── MAIN-THREAD FALLBACK FRAME LOOP (WITH DYNAMIC DPR & IDLE PAUSE) ─────
 
   private resizeCanvas(): void {
-    const dpr = Math.min(2.5, Math.max(1, window.devicePixelRatio || 1));
-    const w = Math.max(1, Math.round(window.innerWidth * dpr));
-    const h = Math.max(1, Math.round(window.innerHeight * dpr));
+    this.mainBaseDpr = Math.min(2.0, Math.max(1, window.devicePixelRatio || 1));
+    const effectiveDpr = Math.min(2.0, Math.max(0.55, this.mainBaseDpr * this.resScale));
+    const w = Math.max(1, Math.round(window.innerWidth * effectiveDpr));
+    const h = Math.max(1, Math.round(window.innerHeight * effectiveDpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
     }
-    this.fx?.resize(window.innerWidth, window.innerHeight, dpr);
+    this.fx?.resize(window.innerWidth, window.innerHeight, this.mainBaseDpr);
+  }
+
+  private updateMainDynamicScale(intervalMs: number, now: number): void {
+    const steps = [1.0, 0.85, 0.72, 0.6];
+    if (intervalMs <= 0 || intervalMs > 2500) return;
+    this.mainEmaIntervalMs = this.mainEmaIntervalMs * 0.82 + intervalMs * 0.18;
+    if (this.mainEmaIntervalMs > 36) {
+      this.mainSlowFrames += 1;
+      this.mainFastFrames = 0;
+      if (this.mainSlowFrames >= 8 && this.mainScaleIdx < steps.length - 1 && now - this.mainLastScaleChangeMs >= 1600) {
+        this.mainScaleIdx += 1;
+        this.resScale = steps[this.mainScaleIdx];
+        this.mainSlowFrames = 0;
+        this.mainLastScaleChangeMs = now;
+        this.resizeCanvas();
+        const eff = Math.min(2.0, Math.max(0.55, this.mainBaseDpr * this.resScale));
+        this.engine?.resize(window.innerWidth, window.innerHeight, eff);
+      }
+    } else if (this.mainEmaIntervalMs < 20) {
+      this.mainFastFrames += 1;
+      this.mainSlowFrames = 0;
+      if (this.mainFastFrames >= 50 && this.mainScaleIdx > 0 && now - this.mainLastScaleChangeMs >= 4000) {
+        this.mainScaleIdx -= 1;
+        this.resScale = steps[this.mainScaleIdx];
+        this.mainFastFrames = 0;
+        this.mainLastScaleChangeMs = now;
+        this.resizeCanvas();
+        const eff = Math.min(2.0, Math.max(0.55, this.mainBaseDpr * this.resScale));
+        this.engine?.resize(window.innerWidth, window.innerHeight, eff);
+      }
+    } else {
+      this.mainSlowFrames = Math.max(0, this.mainSlowFrames - 1);
+      this.mainFastFrames = Math.max(0, this.mainFastFrames - 1);
+    }
+  }
+
+  private anyPetVisible(): boolean {
+    return this.currentStage.visible || this.pgArenaRect.visible || this.cursorEnabled;
+  }
+
+  private ensureMainLoop(): void {
+    if (!this.engine || document.hidden) return;
+    if (!this.anyPetVisible()) {
+      if (!this.mainClearedIdle) {
+        this.engine.clear_canvas();
+        this.mainClearedIdle = true;
+      }
+      return;
+    }
+    this.mainClearedIdle = false;
+    if (this.rafId === null) {
+      this.scheduleNextFrame();
+    }
   }
 
   private scheduleNextFrame(): void {
@@ -2033,8 +2541,16 @@ class LandingApp {
   private tick = (now: number): void => {
     this.rafId = null;
     if (!this.engine || document.hidden) return;
+    if (!this.anyPetVisible()) {
+      if (!this.mainClearedIdle) {
+        this.engine.clear_canvas();
+        this.mainClearedIdle = true;
+      }
+      return;
+    }
 
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameMs) / 1000));
+    const intervalMs = this.lastFrameMs > 0 ? now - this.lastFrameMs : 16.67;
+    const dt = Math.min(0.05, Math.max(0.001, intervalMs / 1000));
     this.lastFrameMs = now;
 
     if (window.scrollY !== this.lastScrollY) {
@@ -2085,8 +2601,11 @@ class LandingApp {
         document.body.classList.add('live-engine-ready');
       });
       this.renderDebugPanel();
-    } else if (this.debugOverlayEnabled && this.frameTimes.length % 30 === 0) {
-      this.renderDebugPanel();
+    } else {
+      this.updateMainDynamicScale(intervalMs, now);
+      if (this.debugOverlayEnabled && this.frameTimes.length % 30 === 0) {
+        this.renderDebugPanel();
+      }
     }
 
     this.rafId = requestAnimationFrame(this.tick);
@@ -2106,17 +2625,28 @@ class LandingApp {
     if (!this.debugEl) return;
     const fmt = (v: number | null) => (v === null ? '…' : `${v} ms`);
     const sorted = [...this.frameTimes].sort((a, b) => a - b);
-    const avg = sorted.length ? (sorted.reduce((a, b) => a + b, 0) / sorted.length).toFixed(2) : '…';
-    const p95 = sorted.length ? sorted[Math.floor(sorted.length * 0.95)].toFixed(2) : '…';
+    const avg =
+      this.renderMode === 'worker'
+        ? this.workerAvgFrameMs.toFixed(2)
+        : sorted.length
+          ? (sorted.reduce((a, b) => a + b, 0) / sorted.length).toFixed(2)
+          : '…';
+    const p95 =
+      this.renderMode === 'worker'
+        ? this.workerP95FrameMs.toFixed(2)
+        : sorted.length
+          ? sorted[Math.floor(sorted.length * 0.95)].toFixed(2)
+          : '…';
     const zh = this.lang === 'zh';
     this.debugEl.innerHTML = [
       `<strong>${zh ? 'DeskPaw 启动分段计时 (?debug)' : 'DeskPaw Boot Timings (?debug)'}</strong>`,
+      `${zh ? '渲染线程' : 'Render mode'}: ${this.renderMode} (${Math.round(this.resScale * 100)}%)`,
       `${zh ? '文字出现 (FCP)' : 'Text paint (FCP)'}: ${fmt(this.timings.textPaintMs)}`,
       `${zh ? '静态猫出现' : 'Static cat ready'}: ${fmt(this.timings.staticCatMs)}`,
       `${zh ? '引擎下载/解码' : 'WASM load/decode'}: ${fmt(this.timings.wasmLoadMs)}`,
-      `${zh ? '着色器编译' : 'Shader compile'}: ${fmt(this.timings.shaderCompileMs)}`,
+      `${zh ? '基础着色器编译' : 'Base shader'}: ${fmt(this.timings.shaderCompileMs)}`,
+      `${zh ? '扩展着色器编译' : 'Extras shader'}: ${this.extrasReady ? fmt(this.timings.extrasCompileMs) : 'NO'}`,
       `${zh ? '会动的猫出现' : 'Live cat ready'}: ${fmt(this.timings.liveCatMs)}`,
-      `${zh ? '扩展管线按需编译' : 'Extras shader'}: ${this.engine ? (this.engine.extras_pipeline_created() ? 'YES' : 'NO') : '…'}`,
       `${zh ? '帧耗时 (均值/P95)' : 'Frame (avg/P95)'}: ${avg} / ${p95} ms`,
       `${zh ? '后端' : 'Backend'}: ${this.webglFailed ? 'Fallback PNG' : this.backendInfo || '…'}`,
     ].join('<br>');
@@ -2125,11 +2655,29 @@ class LandingApp {
   private exposeDebug(): void {
     window.__DESKPAW_DEBUG__ = () => {
       const sorted = [...this.frameTimes].sort((a, b) => a - b);
-      const avg = sorted.length ? sorted.reduce((a, b) => a + b, 0) / sorted.length : 0;
-      const p95 = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 0;
+      const avg =
+        this.renderMode === 'worker'
+          ? this.workerAvgFrameMs
+          : sorted.length
+            ? sorted.reduce((a, b) => a + b, 0) / sorted.length
+            : 0;
+      const p95 =
+        this.renderMode === 'worker'
+          ? this.workerP95FrameMs
+          : sorted.length
+            ? sorted[Math.floor(sorted.length * 0.95)]
+            : 0;
       const anchorRect = this.showcaseAnchor.getBoundingClientRect();
+      const engineDebug = this.worker
+        ? this.workerDebug
+        : this.engine
+          ? JSON.parse(this.engine.debug_state_json())
+          : null;
       return {
         lang: this.lang,
+        renderMode: this.renderMode,
+        resScale: this.resScale,
+        backend: this.backendInfo,
         activeIndex: this.activeIndex,
         activeBeat: STAGE_BEATS[this.activeIndex]?.id,
         activeSection: this.activeSection,
@@ -2138,17 +2686,18 @@ class LandingApp {
         reducedMotion: this.reducedMotion,
         cursorEnabled: this.cursorEnabled,
         firstCharacterMs: this.timings.liveCatMs,
-        extrasPipelineCreated: this.engine ? this.engine.extras_pipeline_created() : false,
+        extrasPipelineCreated: this.worker ? this.extrasReady : this.engine ? this.engine.extras_pipeline_created() : false,
         activePrintCount: this.fx?.activePrintCount ?? 0,
-        thumbCacheSize: this.thumbCache.size,
+        thumbAtlasReady: this.thumbAtlasReady,
+        thumbCacheSize: this.thumbAtlas ? Object.keys(this.thumbAtlas.entries).length : 0,
         timings: { ...this.timings },
         stageLayout: { ...this.currentStage },
         anchorExpectedFeetY: anchorRect.top + anchorRect.height * (162 / 220),
-        frameCount: this.frameTimes.length,
+        frameCount: this.renderMode === 'worker' ? this.workerFrameCount : this.frameTimes.length,
         avgFrameMs: Number(avg.toFixed(2)),
         p95FrameMs: Number(p95.toFixed(2)),
         playgroundState: this.pgState,
-        engine: this.engine ? JSON.parse(this.engine.debug_state_json()) : null,
+        engine: engineDebug,
       };
     };
   }

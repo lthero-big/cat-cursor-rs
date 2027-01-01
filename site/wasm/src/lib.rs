@@ -4,14 +4,14 @@ use cat_core::{
     math::p2,
     quadruped::{Footprint, Rgb},
     Act, Ball, Body, Category, Character, Drawing, Follower, Gaze, HeadGroup, IdleMove, Look, MouseSample, Outfit,
-    Puppet, Rng, Screen, Slot, State, Wardrobe, Worn, CANVAS, ORIGIN,
+    Puppet, Rng, Screen, Slot, State, Wardrobe, Worn, ORIGIN,
 };
 #[cfg(target_arch = "wasm32")]
 use cat_render::WebRigRenderer;
 use cat_render::View;
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
-use web_sys::HtmlCanvasElement;
+use web_sys::{HtmlCanvasElement, OffscreenCanvas};
 
 fn zh_character_name(c: &Character) -> &str {
     match c.id.as_str() {
@@ -258,6 +258,12 @@ pub fn catalog_json() -> String {
     .to_string()
 }
 
+fn outfit_needs_extras(outfit: &Outfit, wardrobe: &Wardrobe) -> bool {
+    Slot::ALL
+        .into_iter()
+        .any(|slot| outfit.get(slot).and_then(|w| wardrobe.get(&w.item)).is_some_and(|g| g.uses_extras()))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Appearance {
     character_id: String,
@@ -268,6 +274,10 @@ struct Appearance {
 impl Appearance {
     fn from_character(c: &Character) -> Self {
         Self { character_id: c.id.clone(), outfit: c.outfit.clone(), coat: Vec::new() }
+    }
+
+    fn needs_extras(&self) -> bool {
+        outfit_needs_extras(&self.outfit, Wardrobe::builtin())
     }
 
     fn apply_to_puppet(&self, puppet: &mut Puppet, c: &Character, state: &State, snap: bool) {
@@ -538,6 +548,7 @@ impl WebYarn {
 
 struct StagePet {
     appearance: Appearance,
+    desired: Appearance,
     puppet: Puppet,
     state: State,
     rng: Rng,
@@ -563,8 +574,10 @@ impl StagePet {
         state.play(Act::Idle, false);
         let mut puppet = Puppet::new(c);
         puppet.snap(&state);
+        let initial = Appearance::from_character(c);
         Self {
-            appearance: Appearance::from_character(c),
+            appearance: initial.clone(),
+            desired: initial,
             puppet,
             state,
             rng: Rng::new(0xD35C_9A01),
@@ -584,7 +597,17 @@ impl StagePet {
         }
     }
 
-    fn apply_appearance(&mut self, next: Appearance, c: &Character, keep_heading: f32) {
+    fn apply_appearance(&mut self, next: Appearance, c: &Character, keep_heading: f32, extras_ready: bool) -> bool {
+        self.desired = next.clone();
+        if next.needs_extras() && !extras_ready {
+            // 扩展着色器尚未就绪：保持上一套可安全绘制的装扮，绝不缺件或闪烁。
+            return true;
+        }
+        self.apply_active(next, c, keep_heading);
+        false
+    }
+
+    fn apply_active(&mut self, next: Appearance, c: &Character, keep_heading: f32) {
         if self.appearance == next {
             return;
         }
@@ -602,6 +625,7 @@ impl StagePet {
 
 struct CursorPet {
     appearance: Appearance,
+    desired: Appearance,
     follower: Follower,
     puppet: Puppet,
     steps: StepTracker,
@@ -618,8 +642,10 @@ impl CursorPet {
         follower.bat_cursor = true;
         let mut puppet = Puppet::new(c);
         puppet.snap(&follower.state);
+        let initial = Appearance::from_character(c);
         Self {
-            appearance: Appearance::from_character(c),
+            appearance: initial.clone(),
+            desired: initial,
             follower,
             puppet,
             steps: StepTracker::default(),
@@ -629,7 +655,16 @@ impl CursorPet {
     }
 
     /// 切换动物、服装或毛色，完整保留位置、速度与跟随状态，绝不打断追光标。
-    fn apply_appearance(&mut self, next: &Appearance, c: &Character, in_scroll_arc: bool) {
+    fn apply_appearance(&mut self, next: &Appearance, c: &Character, in_scroll_arc: bool, extras_ready: bool) -> bool {
+        self.desired = next.clone();
+        if next.needs_extras() && !extras_ready {
+            return true;
+        }
+        self.apply_active(next, c, in_scroll_arc);
+        false
+    }
+
+    fn apply_active(&mut self, next: &Appearance, c: &Character, in_scroll_arc: bool) {
         if &self.appearance == next {
             return;
         }
@@ -645,6 +680,7 @@ impl CursorPet {
 
 struct PlaygroundPet {
     appearance: Appearance,
+    desired: Appearance,
     follower: Follower,
     puppet: Puppet,
     yarn: WebYarn,
@@ -675,8 +711,10 @@ impl PlaygroundPet {
         follower.set_home(Some(p2(240.0, 115.0)));
         let mut puppet = Puppet::new(c);
         puppet.snap(&follower.state);
+        let initial = Appearance::from_character(c);
         Self {
-            appearance: Appearance::from_character(c),
+            appearance: initial.clone(),
+            desired: initial,
             follower,
             puppet,
             yarn: WebYarn::default(),
@@ -703,7 +741,19 @@ impl PlaygroundPet {
         }
     }
 
-    fn apply_appearance(&mut self, next: Appearance, c: &Character) {
+    fn apply_appearance(&mut self, next: Appearance, c: &Character, extras_ready: bool) -> bool {
+        self.desired = next.clone();
+        if next.needs_extras() && !extras_ready {
+            return true;
+        }
+        self.apply_active(next, c);
+        false
+    }
+
+    fn apply_active(&mut self, next: Appearance, c: &Character) {
+        if self.appearance == next {
+            return;
+        }
         let char_changed = self.appearance.character_id != next.character_id;
         self.appearance = next;
         self.follower.anchor = c.anchor;
@@ -712,7 +762,7 @@ impl PlaygroundPet {
 
     fn state_json(&self) -> Value {
         let coat_map: serde_json::Map<String, Value> = self
-            .appearance
+            .desired
             .coat
             .iter()
             .map(|(k, v)| (k.clone(), Value::String(rgb_to_hex(*v))))
@@ -728,8 +778,8 @@ impl PlaygroundPet {
             })
         });
         json!({
-            "character": self.appearance.character_id,
-            "outfit": outfit_to_value(&self.appearance.outfit),
+            "character": self.desired.character_id,
+            "outfit": outfit_to_value(&self.desired.outfit),
             "coat": Value::Object(coat_map),
             "ball": {
                 "present": self.yarn.present,
@@ -750,6 +800,37 @@ impl PlaygroundPet {
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
+pub async fn precompile_extras_offscreen(canvas: OffscreenCanvas) -> Result<f64, JsValue> {
+    let (_instance, surface, adapter) = DeskPawEngine::pick_adapter_offscreen(&canvas)
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+    let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+    let (device, _queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("deskpaw-extras-precompile"),
+            required_features: wgpu::Features::empty(),
+            required_limits: limits,
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| JsValue::from_str(&format!("无法打开预编译设备：{e}")))?;
+    let caps = surface.get_capabilities(&adapter);
+    let format = caps
+        .formats
+        .iter()
+        .copied()
+        .find(|f| matches!(f, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm))
+        .or_else(|| caps.formats.first().copied())
+        .ok_or_else(|| JsValue::from_str("画布没有可用像素格式"))?;
+    let t0 = js_sys::Date::now();
+    WebRigRenderer::precompile_extras_only(&device, format);
+    let elapsed = (js_sys::Date::now() - t0).max(0.0);
+    Ok(elapsed)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
 pub struct DeskPawEngine {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -759,6 +840,7 @@ pub struct DeskPawEngine {
     backend_name: String,
     shader_compile_ms: f64,
     extras_compile_ms: Option<f64>,
+    extras_requested: bool,
     characters: Vec<Character>,
     stage: StagePet,
     cursor: CursorPet,
@@ -789,17 +871,39 @@ pub struct DeskPawEngine {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 impl DeskPawEngine {
-    /// 初始化单个共享 WebGL2 / WebGPU 上下文并只编译基础四足管线，扩展管线按需懒编译。
+    /// 初始化单个共享 WebGL2 / WebGPU 上下文（主线程兜底路径），只编译基础管线。
     #[wasm_bindgen]
     pub async fn create(canvas: HtmlCanvasElement) -> Result<DeskPawEngine, JsValue> {
+        let width = canvas.width().max(1);
+        let height = canvas.height().max(1);
+        let (instance, surface, adapter) = Self::pick_adapter_html(&canvas)
+            .await
+            .map_err(|e| JsValue::from_str(&e))?;
+        Self::finish_create(instance, surface, adapter, width, height).await
+    }
+
+    /// 在 Web Worker 的 OffscreenCanvas 上初始化引擎，主线程零渲染负担。
+    #[wasm_bindgen]
+    pub async fn create_offscreen(canvas: OffscreenCanvas) -> Result<DeskPawEngine, JsValue> {
+        let width = canvas.width().max(1);
+        let height = canvas.height().max(1);
+        let (instance, surface, adapter) = Self::pick_adapter_offscreen(&canvas)
+            .await
+            .map_err(|e| JsValue::from_str(&e))?;
+        Self::finish_create(instance, surface, adapter, width, height).await
+    }
+
+    async fn finish_create(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        adapter: wgpu::Adapter,
+        width: u32,
+        height: u32,
+    ) -> Result<DeskPawEngine, JsValue> {
         let characters = cat_core::builtins();
         if characters.is_empty() {
             return Err(JsValue::from_str("没有找到内置角色"));
         }
-
-        let (instance, surface, adapter) = Self::pick_adapter(&canvas)
-            .await
-            .map_err(|e| JsValue::from_str(&e))?;
 
         let info = adapter.get_info();
         let backend_name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
@@ -844,8 +948,6 @@ impl DeskPawEngine {
             caps.present_modes[0]
         };
 
-        let width = canvas.width().max(1);
-        let height = canvas.height().max(1);
         let mut config = surface
             .get_default_config(&adapter, width, height)
             .ok_or_else(|| JsValue::from_str("画布不支持默认配置"))?;
@@ -876,6 +978,7 @@ impl DeskPawEngine {
             backend_name,
             shader_compile_ms,
             extras_compile_ms: None,
+            extras_requested: false,
             characters,
             stage,
             cursor,
@@ -904,7 +1007,7 @@ impl DeskPawEngine {
         })
     }
 
-    async fn pick_adapter(
+    async fn pick_adapter_html(
         canvas: &HtmlCanvasElement,
     ) -> Result<(wgpu::Instance, wgpu::Surface<'static>, wgpu::Adapter), String> {
         let mut errors = Vec::new();
@@ -918,6 +1021,39 @@ impl DeskPawEngine {
                 Ok(s) => s,
                 Err(e) => {
                     errors.push(format!("{label} 创建画布失败: {e}"));
+                    continue;
+                }
+            };
+            match instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::LowPower,
+                    force_fallback_adapter: false,
+                    compatible_surface: Some(&surface),
+                    ..Default::default()
+                })
+                .await
+            {
+                Ok(adapter) => return Ok((instance, surface, adapter)),
+                Err(e) => errors.push(format!("{label} 找不到适配器: {e}")),
+            }
+        }
+        Err(errors.join("；"))
+    }
+
+    async fn pick_adapter_offscreen(
+        canvas: &OffscreenCanvas,
+    ) -> Result<(wgpu::Instance, wgpu::Surface<'static>, wgpu::Adapter), String> {
+        let mut errors = Vec::new();
+        for (label, backends) in [("WebGL2", wgpu::Backends::GL), ("WebGPU", wgpu::Backends::BROWSER_WEBGPU)] {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            let target = wgpu::SurfaceTarget::OffscreenCanvas(canvas.clone());
+            let surface = match instance.create_surface(target) {
+                Ok(s) => s,
+                Err(e) => {
+                    errors.push(format!("{label} 创建离屏画布失败: {e}"));
                     continue;
                 }
             };
@@ -956,9 +1092,55 @@ impl DeskPawEngine {
         self.renderer.extras_pipeline_created()
     }
 
+    /// 是否有待换上的扩展装扮正在等待编译。
+    #[wasm_bindgen]
+    pub fn needs_extras_compile(&self) -> bool {
+        self.extras_requested && !self.renderer.extras_pipeline_created()
+    }
+
+    /// 编译（或从浏览器缓存命中）扩展管线，并平滑把所有挂起的装扮切换到位。
+    #[wasm_bindgen]
+    pub fn compile_extras_now(&mut self) -> f64 {
+        let t0 = js_sys::Date::now();
+        self.renderer.compile_extras();
+        let ms = (js_sys::Date::now() - t0).max(0.0);
+        if self.extras_compile_ms.is_none() {
+            self.extras_compile_ms = Some(ms);
+        }
+        self.extras_requested = false;
+
+        let stage_desired = self.stage.desired.clone();
+        if let Some(c) = self.find_char(&stage_desired.character_id).cloned() {
+            let keep_heading = (self.stage.base_heading + self.stage.transition_yaw)
+                .clamp(-std::f32::consts::PI + 0.24, -0.24);
+            self.stage.apply_active(stage_desired, &c, keep_heading);
+        }
+        let cursor_desired = self.cursor.desired.clone();
+        if let Some(c) = self.find_char(&cursor_desired.character_id).cloned() {
+            self.cursor.apply_active(&cursor_desired, &c, false);
+        }
+        let pg_desired = self.playground.desired.clone();
+        if let Some(c) = self.find_char(&pg_desired.character_id).cloned() {
+            self.playground.apply_active(pg_desired, &c);
+        }
+        ms
+    }
+
+    /// 画面上没有任何宠物可见时清空画布一次，随后停帧省电。
+    #[wasm_bindgen]
+    pub fn clear_canvas(&mut self) {
+        if let wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) =
+            self.surface.get_current_texture()
+        {
+            let target = frame.texture.create_view(&Default::default());
+            self.renderer.clear(&target);
+            self.queue.present(frame);
+        }
+    }
+
     #[wasm_bindgen]
     pub fn resize(&mut self, css_w: f32, css_h: f32, dpr: f32) {
-        let dpr = dpr.clamp(1.0, 2.5);
+        let dpr = dpr.clamp(0.45, 2.0);
         let max_dim = self.device.limits().max_texture_dimension_2d.max(1);
         let pw = ((css_w.max(1.0) * dpr).round() as u32).clamp(1, max_dim);
         let ph = ((css_h.max(1.0) * dpr).round() as u32).clamp(1, max_dim);
@@ -1041,9 +1223,14 @@ impl DeskPawEngine {
 
         let target_heading = (base_heading + transition_yaw).clamp(-std::f32::consts::PI + 0.24, -0.24);
         let in_scroll_arc = transition_hop > 0.05;
-        self.stage.apply_appearance(appearance.clone(), &c, target_heading);
-        if !self.playground_owns_cursor {
-            self.cursor.apply_appearance(&appearance, &c, in_scroll_arc);
+        let extras_ready = self.renderer.extras_pipeline_created();
+        if self.stage.apply_appearance(appearance.clone(), &c, target_heading, extras_ready) {
+            self.extras_requested = true;
+        }
+        if !self.playground_owns_cursor
+            && self.cursor.apply_appearance(&appearance, &c, in_scroll_arc, extras_ready)
+        {
+            self.extras_requested = true;
         }
         self.stage.idle_move = IdleMove::from_id(idle_move_id);
         self.stage.transition_yaw = transition_yaw;
@@ -1084,22 +1271,40 @@ impl DeskPawEngine {
             return;
         }
         self.playground_owns_cursor = owns;
+        let extras_ready = self.renderer.extras_pipeline_created();
         if owns {
             if !self.playground.customized {
-                let app = self.stage.appearance.clone();
+                let app = self.stage.desired.clone();
                 if let Some(c) = self.find_char(&app.character_id).cloned() {
-                    self.playground.apply_appearance(app, &c);
+                    if self.playground.apply_appearance(app, &c, extras_ready) {
+                        self.extras_requested = true;
+                    }
                 }
             }
             self.sync_cursor_to_playground();
-        } else if let Some(c) = self.find_char(&self.stage.appearance.character_id).cloned() {
-            self.cursor.apply_appearance(&self.stage.appearance, &c, false);
+        } else if let Some(c) = self.find_char(&self.stage.desired.character_id).cloned() {
+            if self.cursor.apply_appearance(&self.stage.desired, &c, false, extras_ready) {
+                self.extras_requested = true;
+            }
         }
     }
 
     fn sync_cursor_to_playground(&mut self) {
-        if let Some(c) = self.find_char(&self.playground.appearance.character_id).cloned() {
-            self.cursor.apply_appearance(&self.playground.appearance, &c, false);
+        let extras_ready = self.renderer.extras_pipeline_created();
+        if let Some(c) = self.find_char(&self.playground.desired.character_id).cloned() {
+            if self.cursor.apply_appearance(&self.playground.desired, &c, false, extras_ready) {
+                self.extras_requested = true;
+            }
+        }
+    }
+
+    fn apply_playground_appearance(&mut self, next: Appearance) {
+        let extras_ready = self.renderer.extras_pipeline_created();
+        if let Some(c) = self.find_char(&next.character_id).cloned() {
+            if self.playground.apply_appearance(next, &c, extras_ready) {
+                self.extras_requested = true;
+            }
+            self.sync_cursor_to_playground();
         }
     }
 
@@ -1113,14 +1318,13 @@ impl DeskPawEngine {
         if let Some(c) = self.find_char(character_id).cloned() {
             self.playground.customized = true;
             // 保留已穿搭配（若当前为空则套用该角色默认搭配），毛色恢复为新角色的默认值。
-            let outfit = if self.playground.appearance.outfit.is_empty() {
+            let outfit = if self.playground.desired.outfit.is_empty() {
                 c.outfit.clone()
             } else {
-                self.playground.appearance.outfit.clone()
+                self.playground.desired.outfit.clone()
             };
             let next = Appearance { character_id: c.id.clone(), outfit, coat: Vec::new() };
-            self.playground.apply_appearance(next, &c);
-            self.sync_cursor_to_playground();
+            self.apply_playground_appearance(next);
         }
         self.playground_state_json()
     }
@@ -1129,7 +1333,7 @@ impl DeskPawEngine {
     pub fn playground_toggle_garment(&mut self, slot_key: &str, item_id: &str) -> String {
         if let Some(slot) = slot_from_key(slot_key) {
             let wardrobe = Wardrobe::builtin();
-            let mut next = self.playground.appearance.clone();
+            let mut next = self.playground.desired.clone();
             let already = next.outfit.get(slot).is_some_and(|w| w.item == item_id);
             if already {
                 next.outfit.wear_slot(slot, None, wardrobe);
@@ -1137,10 +1341,7 @@ impl DeskPawEngine {
                 next.outfit.wear_slot(slot, Some(Worn::new(item_id)), wardrobe);
             }
             self.playground.customized = true;
-            if let Some(c) = self.find_char(&next.character_id).cloned() {
-                self.playground.apply_appearance(next, &c);
-                self.sync_cursor_to_playground();
-            }
+            self.apply_playground_appearance(next);
         }
         self.playground_state_json()
     }
@@ -1149,7 +1350,7 @@ impl DeskPawEngine {
     pub fn playground_set_garment_color(&mut self, slot_key: &str, color_idx: usize, hex: &str) -> String {
         if let (Some(slot), Some(rgb)) = (slot_from_key(slot_key), parse_hex_rgb(hex)) {
             let wardrobe = Wardrobe::builtin();
-            let mut next = self.playground.appearance.clone();
+            let mut next = self.playground.desired.clone();
             if let Some(worn) = next.outfit.get(slot).cloned() {
                 if let Some(g) = wardrobe.get(&worn.item) {
                     if color_idx < g.colors.len() {
@@ -1160,10 +1361,7 @@ impl DeskPawEngine {
                         colors[color_idx] = rgb;
                         next.outfit.set(slot, Some(Worn { item: worn.item, colors }));
                         self.playground.customized = true;
-                        if let Some(c) = self.find_char(&next.character_id).cloned() {
-                            self.playground.apply_appearance(next, &c);
-                            self.sync_cursor_to_playground();
-                        }
+                        self.apply_playground_appearance(next);
                     }
                 }
             }
@@ -1174,13 +1372,10 @@ impl DeskPawEngine {
     #[wasm_bindgen]
     pub fn playground_apply_set(&mut self, set_id: &str) -> String {
         if let Some(set) = cat_core::builtin_sets().iter().find(|s| s.id == set_id) {
-            let mut next = self.playground.appearance.clone();
+            let mut next = self.playground.desired.clone();
             next.outfit = set.outfit.clone();
             self.playground.customized = true;
-            if let Some(c) = self.find_char(&next.character_id).cloned() {
-                self.playground.apply_appearance(next, &c);
-                self.sync_cursor_to_playground();
-            }
+            self.apply_playground_appearance(next);
         }
         self.playground_state_json()
     }
@@ -1188,55 +1383,43 @@ impl DeskPawEngine {
     #[wasm_bindgen]
     pub fn playground_random_outfit(&mut self, seed: f64) -> String {
         let wardrobe = Wardrobe::builtin();
-        let mut next = self.playground.appearance.clone();
+        let mut next = self.playground.desired.clone();
         next.outfit = Outfit::random(wardrobe, seed.to_bits() ^ 0xA5A5_1057);
         self.playground.customized = true;
-        if let Some(c) = self.find_char(&next.character_id).cloned() {
-            self.playground.apply_appearance(next, &c);
-            self.sync_cursor_to_playground();
-        }
+        self.apply_playground_appearance(next);
         self.playground_state_json()
     }
 
     #[wasm_bindgen]
     pub fn playground_clear_outfit(&mut self) -> String {
-        let mut next = self.playground.appearance.clone();
+        let mut next = self.playground.desired.clone();
         next.outfit = Outfit::default();
         self.playground.customized = true;
-        if let Some(c) = self.find_char(&next.character_id).cloned() {
-            self.playground.apply_appearance(next, &c);
-            self.sync_cursor_to_playground();
-        }
+        self.apply_playground_appearance(next);
         self.playground_state_json()
     }
 
     #[wasm_bindgen]
     pub fn playground_set_coat_color(&mut self, slot_key: &str, hex: &str) -> String {
         if let Some(rgb) = parse_hex_rgb(hex) {
-            let mut next = self.playground.appearance.clone();
+            let mut next = self.playground.desired.clone();
             if let Some(entry) = next.coat.iter_mut().find(|(k, _)| k == slot_key) {
                 entry.1 = rgb;
             } else {
                 next.coat.push((slot_key.to_owned(), rgb));
             }
             self.playground.customized = true;
-            if let Some(c) = self.find_char(&next.character_id).cloned() {
-                self.playground.apply_appearance(next, &c);
-                self.sync_cursor_to_playground();
-            }
+            self.apply_playground_appearance(next);
         }
         self.playground_state_json()
     }
 
     #[wasm_bindgen]
     pub fn playground_reset_coat(&mut self) -> String {
-        let mut next = self.playground.appearance.clone();
+        let mut next = self.playground.desired.clone();
         next.coat.clear();
         self.playground.customized = true;
-        if let Some(c) = self.find_char(&next.character_id).cloned() {
-            self.playground.apply_appearance(next, &c);
-            self.sync_cursor_to_playground();
-        }
+        self.apply_playground_appearance(next);
         self.playground_state_json()
     }
 
@@ -1279,180 +1462,6 @@ impl DeskPawEngine {
             self.playground.ptr_clicks = self.playground.ptr_clicks.saturating_add(1);
             self.playground.ptr_just_pressed = true;
         }
-    }
-
-    // ─── ON-DEMAND REAL ENGINE THUMBNAIL RENDERING ──────────────────────────
-
-    /// 用同一个 `WebRigRenderer` 实时离屏渲染任意动物、服装或套装的缩略图（RGBA 预乘还原字节）。
-    /// 同步提交 GPU 渲染与回读命令，再把 owned staging buffer 移交 `future_to_promise`，
-    /// 不在 `.await` 期间持有 `&self` 借用，绝不与 60fps `frame(&mut self)` 冲突。
-    #[wasm_bindgen]
-    pub fn render_thumbnail_rgba(
-        &self,
-        kind: &str,
-        id: &str,
-        slot_key: &str,
-        size: u32,
-    ) -> Result<js_sys::Promise, JsValue> {
-        let dim = size.clamp(64, 256).next_multiple_of(64);
-        let wardrobe = Wardrobe::builtin();
-
-        let (character, outfit, heading, zoom, center_y_bias) = match kind {
-            "character" => {
-                let c = self
-                    .find_char(id)
-                    .ok_or_else(|| JsValue::from_str("未知角色"))?
-                    .clone();
-                let o = c.outfit.clone();
-                (c, o, -1.12_f32, 0.92_f32, 0.0_f32)
-            }
-            "garment" => {
-                let g = wardrobe
-                    .get(id)
-                    .ok_or_else(|| JsValue::from_str("未知服装"))?;
-                let mannequin = self
-                    .find_char("siamese")
-                    .or_else(|| self.find_char("marmalade"))
-                    .unwrap_or(&self.characters[0])
-                    .clone();
-                let mut o = Outfit::default();
-                let slot = slot_from_key(slot_key).unwrap_or(g.slot);
-                o.wear_slot(slot, Some(Worn::new(&g.id)), wardrobe);
-                let (hdg, zm, bias) = match slot {
-                    Slot::Head => (-1.18, 1.32, -26.0),
-                    Slot::Eyes => (-1.28, 1.48, -28.0),
-                    Slot::Ears => (-1.12, 1.38, -26.0),
-                    Slot::Neck => (-1.16, 1.25, -14.0),
-                    Slot::Body => (-0.98, 1.08, -4.0),
-                    Slot::Back => (-0.72, 1.02, -4.0),
-                    Slot::Feet => (-0.95, 1.26, 22.0),
-                };
-                (mannequin, o, hdg, zm, bias)
-            }
-            "set" => {
-                let set = cat_core::builtin_sets()
-                    .iter()
-                    .find(|s| s.id == id)
-                    .ok_or_else(|| JsValue::from_str("未知套装"))?;
-                let mannequin = self
-                    .find_char("marmalade")
-                    .unwrap_or(&self.characters[0])
-                    .clone();
-                (mannequin, set.outfit.clone(), -1.06, 0.96, -2.0)
-            }
-            _ => return Err(JsValue::from_str("不支持的缩略图类型")),
-        };
-
-        let mut state = State::default();
-        state.heading = heading;
-        state.play(Act::Idle, false);
-        let mut puppet = Puppet::new(&character);
-        puppet.wear(&outfit, wardrobe);
-        puppet.snap(&state);
-
-        let Drawing::Rig(rig) = puppet.draw(&state) else {
-            let empty: JsValue = js_sys::Uint8Array::new_with_length(dim * dim * 4).into();
-            return Ok(js_sys::Promise::resolve(&empty));
-        };
-
-        let format = self.renderer.format();
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("deskpaw-thumb"),
-            size: wgpu::Extent3d { width: dim, height: dim, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let view_tex = texture.create_view(&Default::default());
-
-        let base_scale = (dim as f32 / CANVAS.0) * 1.32 * zoom * character.anchor.scale;
-        let cx_px = dim as f32 * 0.50;
-        let feet_px_y_up = dim as f32 * 0.24 + center_y_bias * (dim as f32 / 128.0);
-        let view = View {
-            scale: base_scale,
-            origin: [ORIGIN.0 - cx_px / base_scale, ORIGIN.1 - feet_px_y_up / base_scale],
-            height: dim,
-        };
-        self.renderer.draw_clipped(&rig, &view_tex, view, 0);
-
-        let bpr = dim * 4;
-        let buf_size = u64::from(bpr * dim);
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("deskpaw-thumb-readback"),
-            size: buf_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bpr),
-                    rows_per_image: Some(dim),
-                },
-            },
-            wgpu::Extent3d { width: dim, height: dim, depth_or_array_layers: 1 },
-        );
-        self.queue.submit([encoder.finish()]);
-
-        // 仅移交 owned `staging` 与 `format`，立刻释放 `&self`，彻底避免 wasm-bindgen 重入冲突。
-        Ok(wasm_bindgen_futures::future_to_promise(async move {
-            let slice = staging.slice(..);
-            let promise = js_sys::Promise::new(&mut |resolve, reject| {
-                let resolve = resolve.clone();
-                let reject = reject.clone();
-                slice.map_async(wgpu::MapMode::Read, move |res| match res {
-                    Ok(()) => {
-                        let _ = resolve.call0(&JsValue::NULL);
-                    }
-                    Err(e) => {
-                        let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&format!("{e:?}")));
-                    }
-                });
-            });
-            wasm_bindgen_futures::JsFuture::from(promise).await?;
-
-            let raw = slice
-                .get_mapped_range()
-                .map_err(|e| JsValue::from_str(&format!("读取缩略图缓冲失败：{e}")))?;
-            let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-            let mut rgba = vec![0u8; raw.len()];
-            for (dst, src) in rgba.chunks_exact_mut(4).zip(raw.chunks_exact(4)) {
-                let a = src[3];
-                let (mut r, g, mut b) = if bgra { (src[2], src[1], src[0]) } else { (src[0], src[1], src[2]) };
-                if a > 0 && a < 255 {
-                    let af = 255.0 / f32::from(a);
-                    r = (f32::from(r) * af).min(255.0) as u8;
-                    let g2 = (f32::from(g) * af).min(255.0) as u8;
-                    b = (f32::from(b) * af).min(255.0) as u8;
-                    dst[0] = r;
-                    dst[1] = g2;
-                    dst[2] = b;
-                    dst[3] = a;
-                } else {
-                    dst[0] = r;
-                    dst[1] = g;
-                    dst[2] = b;
-                    dst[3] = a;
-                }
-            }
-            drop(raw);
-            staging.unmap();
-            Ok(js_sys::Uint8Array::from(&rgba[..]).into())
-        }))
     }
 
     // ─── POINTER & FRAME LOOP ───────────────────────────────────────────────

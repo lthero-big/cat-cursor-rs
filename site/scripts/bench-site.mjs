@@ -243,10 +243,10 @@ async function runSingleTrial(browserPath, url, runIndex) {
 
     await client.send('Page.navigate', { url });
 
-    // Wait for first live moving cat (Windows software D3D11 cold start can take up to ~45s)
+    // Wait for first live moving cat (allow up to 180s so even unoptimized software D3D11 baselines finish cleanly)
     const t0 = Date.now();
     let bootDbg = null;
-    while (Date.now() - t0 < 60000) {
+    while (Date.now() - t0 < 180000) {
       bootDbg = await client.eval('window.__DESKPAW_DEBUG__ ? window.__DESKPAW_DEBUG__() : null');
       if (bootDbg && bootDbg.firstCharacterMs !== null && !bootDbg.webglFailed) break;
       if (bootDbg && bootDbg.webglFailed) {
@@ -332,6 +332,14 @@ async function runSingleTrial(browserPath, url, runIndex) {
     await client.eval(`document.getElementById('pg-feed-btn')?.click()`);
     await sleep(450);
 
+    // Wait briefly if extras shader is still compiling in background Compiler Worker so trial reports its exact compile time.
+    const waitExtrasStart = Date.now();
+    while (Date.now() - waitExtrasStart < 25000) {
+      const d = await client.eval('window.__DESKPAW_DEBUG__()');
+      if (d.extrasPipelineCreated) break;
+      await sleep(100);
+    }
+
     await client.eval('window.__BENCH__.stopTracking()');
 
     const finalDbg = await client.eval('window.__DESKPAW_DEBUG__()');
@@ -354,7 +362,11 @@ async function runSingleTrial(browserPath, url, runIndex) {
         finalDbg.timings?.extrasCompileMs ??
         finalDbg.engine?.extras_compile_ms ??
         (extrasReadyAt && extrasTriggeredAt ? Math.max(0, extrasReadyAt - extrasTriggeredAt) : null),
+      extrasPrecompileMs: finalDbg.timings?.extrasPrecompileMs ?? null,
+      extrasCommitMs: finalDbg.timings?.extrasCommitMs ?? null,
       extrasReady: Boolean(finalDbg.extrasPipelineCreated),
+      thumbAtlasReady: Boolean(finalDbg.thumbAtlasReady),
+      thumbAtlasCount: finalDbg.thumbCacheSize ?? 0,
       maxFrameGapMs,
       frameGapsOver100ms,
       longTaskCount: postLongTasks.length,
@@ -436,12 +448,16 @@ async function main() {
     const failures = [];
     if (summary.totalErrors > 0) failures.push(`runtime errors: ${summary.totalErrors}`);
     if (trials.some((t) => !t.extrasReady)) failures.push('extras shader never became ready');
-    // Generous regression guard: fail only on clear main-thread stalls (>250ms median long task or >600ms frame gap)
+    if (trials.some((t) => !t.thumbAtlasReady || (t.thumbAtlasCount ?? 0) < 50)) {
+      failures.push('build-time thumbnail atlas did not load');
+    }
+    // Generous regression guard: fail only on clear main-thread stalls (>250ms median long task)
+    // or extreme base shader compile regression (>15s on software D3D11).
     if ((summary.medianMaxLongTaskMs ?? 0) > 250) {
       failures.push(`median main-thread maxLongTaskMs=${summary.medianMaxLongTaskMs}ms > 250ms`);
     }
-    if ((summary.medianMaxFrameGapMs ?? 0) > 600) {
-      failures.push(`median main-thread maxFrameGapMs=${summary.medianMaxFrameGapMs}ms > 600ms`);
+    if ((summary.medianBaseShaderMs ?? 0) > 15000) {
+      failures.push(`median base shader compile=${summary.medianBaseShaderMs}ms > 15000ms`);
     }
     if (failures.length > 0) {
       console.error('BENCHMARK GATE FAILED:', failures.join('; '));

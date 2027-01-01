@@ -338,7 +338,7 @@ export class FxOverlay {
   }
 
   resize(cssW: number, cssH: number, dpr: number): void {
-    this.dpr = Math.min(2.5, Math.max(1, dpr));
+    this.dpr = Math.min(2.0, Math.max(1, dpr));
     this.width = Math.max(1, cssW);
     this.height = Math.max(1, cssH);
     const pw = Math.round(this.width * this.dpr);

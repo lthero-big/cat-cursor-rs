@@ -333,12 +333,13 @@ fn shade(at: vec2f) -> vec4f {
 @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let c = shade(pos.xy); let e = fwidth(c.rgb);
     if max(e.x, max(e.y, e.z)) < 0.06 { return c; }
-    // 复用一份采样代码，避免软件驱动为四个位置分别编译整个 shade。
-    let offsets = array<vec2f, 4>(vec2f(-0.125, -0.375), vec2f(0.375, -0.125),
-                                  vec2f(-0.375, 0.125), vec2f(0.125, 0.375));
     var sum = vec4f(0);
-    for (var i = 0; i < 4; i++) {
-        sum += shade(pos.xy + offsets[i]);
+    // 运行时 uniform 次数 + 无数组 select，阻止 Windows ANGLE/D3D11 (FXC) 展开 4 份完整 shade。
+    let n = i32(u.butt_d1.w);
+    for (var i = 0; i < n; i++) {
+        let ox = select(select(-0.125, 0.375, i == 1), select(-0.375, 0.125, i == 3), i >= 2);
+        let oy = select(select(-0.375, -0.125, i == 1), select(0.125, 0.375, i == 3), i >= 2);
+        sum += shade(pos.xy + vec2f(ox, oy));
     }
     return sum * 0.25;
 }

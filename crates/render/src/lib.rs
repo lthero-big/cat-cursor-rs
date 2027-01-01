@@ -197,6 +197,7 @@ fn prepare_rig_buffers(f: &RigFrame, v: View) -> (Uniforms, Vec<Prim>) {
         }
     }
     u.drapes = compacted;
+    u.butt_d1[3] = 4.0;
     u.hood.extra[1] = active_drapes as f32;
     u.hood.extra[2] = 4.0;
     (u, prims)
@@ -653,9 +654,27 @@ impl WebRigRenderer {
         self.format
     }
 
-    /// 扩展管线是否已被按需编译。未穿新形状服装前保持为 `false`。
+    /// 扩展管线是否已就绪。未穿新形状服装或仍在后台编译前保持为 `false`。
     pub fn extras_pipeline_created(&self) -> bool {
         self.rig_extras.borrow().is_some()
+    }
+
+    /// 显式编译扩展管线（幂等）；仅由后台调度调用，绝不在绘制帧里同步阻塞。
+    pub fn compile_extras(&self) {
+        let mut slot = self.rig_extras.borrow_mut();
+        if slot.is_none() {
+            let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+            *slot = Some(create_rig_pipeline(&self.device, &self.rig_layout, self.format, blend, true, true));
+        }
+    }
+
+    /// 供独立编译 Worker 仅预编译 `cat_extras.wgsl`（与正式管线使用完全一致的布局、格式与混合状态），
+    /// 命中浏览器 GPU 进程着色器缓存，避免阻塞主线程与渲染循环。
+    pub fn precompile_extras_only(device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let rig_bgl = create_rig_bind_group_layout(device);
+        let rig_layout = create_rig_pipeline_layout(device, &rig_bgl);
+        let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let _pipeline = create_rig_pipeline(device, &rig_layout, format, blend, true, true);
     }
 
     pub fn counts(&self) -> Counts {
@@ -708,15 +727,8 @@ impl WebRigRenderer {
         self.queue.write_buffer(&self.rig_uniforms, 0, bytemuck::bytes_of(&u));
         self.queue.write_buffer(&self.rig_prims, 0, bytemuck::cast_slice(&prims));
 
+        // 绝不在绘制帧内同步编译 cat_extras.wgsl；未就绪前调用方应保持安全装扮并走基础管线。
         let needs_extras = rig_needs_extras(&f.uniforms);
-        if needs_extras {
-            let mut slot = self.rig_extras.borrow_mut();
-            if slot.is_none() {
-                let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-                *slot = Some(create_rig_pipeline(&self.device, &self.rig_layout, self.format, blend, true, true));
-            }
-        }
-
         let size = target.texture().size();
         let raw = clip::bounds(f, v, size);
         let clip_l = clip_rect[0].min(size.width);
