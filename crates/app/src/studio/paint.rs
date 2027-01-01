@@ -1,5 +1,5 @@
 use super::*;
-use cat_effects::{FontData, FontSet};
+use cat_effects::FontSet;
 use std::collections::HashMap;
 use tiny_skia::{
     FillRule, FilterQuality, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pattern, PixmapPaint, Point,
@@ -20,7 +20,7 @@ const STAGE: [f32; 4] = [57., 219., 222., 182.];
 pub const CARD: (i32, i32) = (108, 102);
 /// 部位标签上小图的边长。
 pub const TAB: i32 = 38;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -49,27 +49,7 @@ pub struct Canvas {
 }
 use wardrobe::rgb;
 fn font(bold: bool) -> Result<FontSet, String> {
-    let mut fonts = FontSet::new();
-    let dir =
-        std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
-    for (path, index) in [
-        (dir.join(if bold { "msyhbd.ttc" } else { "msyh.ttc" }), 0),
-        (dir.join("simsun.ttc"), 0),
-        (
-            std::path::PathBuf::from(if bold {
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
-            } else {
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
-            }),
-            2,
-        ),
-    ] {
-        if let Ok(f) = FontData::from_file(path, index) {
-            fonts.push(f);
-            return Ok(fonts);
-        }
-    }
-    Err("未找到中文字体，请安装简体中文字体".into())
+    crate::fonts::ui_font(bold)
 }
 /// 试衣用的素色猫，只用来衬托服装。
 fn doll() -> Character {
@@ -217,6 +197,15 @@ impl Canvas {
     }
     pub fn width(&self, s: &str, n: i32) -> i32 {
         self.font.measure_text_width(s, n as f32).ceil() as i32
+    }
+    pub fn measure(&self, s: &str, n: i32, bold: bool) -> f32 {
+        if bold { &self.bold } else { &self.font }.measure_text_width(s, n as f32)
+    }
+    /// 左对齐文字，超过宽度 `w` 时自动缩小字号，避免在高缩放下截断。
+    pub fn text_fit(&mut self, x: i32, y: i32, w: i32, s: &str, n: i32, c: u32, b: bool) {
+        let wide = self.measure(s, n, b);
+        let size = if wide > w as f32 { ((n as f32 * w as f32 / wide).floor() as i32).max(10) } else { n };
+        self.text(x, y, s, size, c, b)
     }
     /// 居中的文字，太长时缩小到 `w` 以内。
     pub fn label(&mut self, x: i32, y: i32, w: i32, s: &str, n: i32, c: u32) {

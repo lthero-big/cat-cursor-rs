@@ -461,20 +461,71 @@ fn popup_window() -> Option<HWND> {
     unsafe { FindWindowW(w!("#32768"), None) }.ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
 }
 
+fn pet_menu_window() -> Option<HWND> {
+    unsafe { FindWindowW(w!("DeskPawPetMenu"), None) }.ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
+}
+
+fn pet_menu_count() -> usize {
+    let (mut count, mut last) = (0, None);
+    while let Ok(next) = unsafe { FindWindowExW(None, last, w!("DeskPawPetMenu"), None) } {
+        count += usize::from(unsafe { IsWindowVisible(next) }.as_bool());
+        last = Some(next);
+    }
+    count
+}
+
+fn open_pet_menu(h: HWND) -> HWND {
+    wait_for("鼠标命中宠物身体", 10, || {
+        let feet = feet(h);
+        let at = POINT { y: feet.y - 22, ..feet };
+        unsafe { SetCursorPos(at.x, at.y) }.unwrap();
+        pump(Duration::from_millis(100));
+        (unsafe { WindowFromPoint(at) }) == h
+    });
+    send(&[button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)]);
+    wait_for("自绘宠物菜单出现", 10, || pet_menu_window().is_some());
+    pump(Duration::from_millis(250));
+    pet_menu_window().unwrap()
+}
+
+fn pet_menu_row_center(menu: HWND, row: i32) -> POINT {
+    let r = rect(menu);
+    let h = r.bottom - r.top;
+    let w = r.right - r.left;
+    // 与 `pet_menu.rs` 的阴影边距、卡片内边距和分隔线比例一致（总高 235dp）。
+    let y_dp = match row {
+        0 => 34,
+        1 => 72,
+        2 => 110,
+        3 => 155,
+        _ => 193,
+    };
+    POINT { x: r.left + w / 2, y: r.top + h * y_dp / 235 }
+}
+
 fn choose_menu(owner: HWND, pet: bool, row: i32) {
     if pet {
-        send(&[button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)]);
-    } else {
-        unsafe { SetCursorPos(400, 400) }.unwrap();
-        pump(Duration::from_millis(300));
-        unsafe { PostMessageW(Some(owner), WM_APP + 1, WPARAM(0), LPARAM(WM_RBUTTONUP as isize)) }.unwrap();
+        let menu = open_pet_menu(owner);
+        let normal = Shot::take(menu, "pet-menu");
+        let pt = pet_menu_row_center(menu, row);
+        unsafe { SetCursorPos(pt.x, pt.y) }.unwrap();
+        pump(Duration::from_millis(200));
+        let hovered = Shot::take(menu, "pet-menu-hover");
+        assert!(differs(&normal.data, &hovered.data) > 0, "悬停自绘宠物菜单项应有高亮变化");
+        send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+        wait_for("自绘宠物菜单关闭", 10, || pet_menu_window().is_none());
+        pump(Duration::from_millis(250));
+        return;
     }
+    unsafe { SetCursorPos(400, 400) }.unwrap();
+    pump(Duration::from_millis(300));
+    unsafe { PostMessageW(Some(owner), WM_APP + 1, WPARAM(0), LPARAM(WM_RBUTTONUP as isize)) }.unwrap();
     wait_for("菜单出现", 10, || popup_window().is_some());
     pump(Duration::from_millis(500));
     let menu = popup_window().unwrap();
-    Shot::take(menu, if pet { "pet-menu" } else { "tray-menu" });
+    Shot::take(menu, "tray-menu");
     let r = rect(menu);
-    let count = if pet { 5 } else { 6 };
+    let count = 6;
     unsafe { SetCursorPos(r.left + 50, r.top + (r.bottom - r.top) * (2 * row + 1) / (2 * count)) }.unwrap();
     pump(Duration::from_millis(200));
     send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
@@ -514,16 +565,7 @@ fn quick_menus(own: &[[u8; 4]]) {
     wait_for("停止跟随", 5, || arrow() == own);
     let r = rect(h);
     through(r.left + 3, r.top + 3);
-    let pet = |i| {
-        wait_for("鼠标命中宠物身体", 10, || {
-            let feet = feet(h);
-            let at = POINT { y: feet.y - 22, ..feet };
-            unsafe { SetCursorPos(at.x, at.y) }.unwrap();
-            pump(Duration::from_millis(100));
-            (unsafe { WindowFromPoint(at) }) == h
-        });
-        choose_menu(h, true, i);
-    };
+    let pet = |i| choose_menu(h, true, i);
     let food =
         || unsafe { FindWindowW(w!("DeskPawFood"), None) }.is_ok_and(|w| unsafe { IsWindowVisible(w) }.as_bool());
     let ball =
@@ -535,10 +577,52 @@ fn quick_menus(own: &[[u8; 4]]) {
     wait_for("宠物菜单扔球", 5, ball);
     tray(4);
     wait_for("托盘收球", 5, || !ball());
+    // 键盘操作：Esc 关闭；方向键下两次 + 回车选中“扔出毛线球”
+    let _ = open_pet_menu(h);
+    send(&[key(VK_ESCAPE, false), key(VK_ESCAPE, true)]);
+    wait_for("Esc 关闭宠物菜单", 5, || pet_menu_window().is_none());
+    let _ = open_pet_menu(h);
+    send(&[
+        key(VK_DOWN, false),
+        key(VK_DOWN, true),
+        key(VK_DOWN, false),
+        key(VK_DOWN, true),
+        key(VK_RETURN, false),
+        key(VK_RETURN, true),
+    ]);
+    wait_for("回车触发扔球", 5, || pet_menu_window().is_none() && ball());
+    tray(4);
+    wait_for("再次收球", 5, || !ball());
+    // 点菜单外面关闭
+    let menu = open_pet_menu(h);
+    let mr = rect(menu);
+    let out_x = if mr.left > 40 { mr.left - 30 } else { mr.right + 30 };
+    unsafe { SetCursorPos(out_x, mr.top + 30) }.unwrap();
+    pump(Duration::from_millis(100));
+    send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+    wait_for("点菜单外关闭", 5, || pet_menu_window().is_none());
+    // 连续快速右键不崩溃、不留多个残影窗口
+    for _ in 0..4 {
+        let f = feet(h);
+        unsafe { SetCursorPos(f.x, f.y - 22) }.unwrap();
+        pump(Duration::from_millis(60));
+        send(&[button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)]);
+        pump(Duration::from_millis(80));
+    }
+    wait_for("快速右键后最多一个菜单", 5, || pet_menu_count() <= 1);
+    assert_running(&mut child);
+    // 菜单开着时停用桌宠，菜单应一并关闭且无残留
+    if pet_menu_window().is_none() {
+        let _ = open_pet_menu(h);
+    }
+    press_hotkey();
+    wait_for("停用桌宠时菜单关闭", 5, || overlay().is_none() && pet_menu_window().is_none());
+    press_hotkey();
+    wait_for("恢复桌宠", 5, || overlay().is_some());
     tray(4);
     wait_for("托盘扔球", 5, ball);
     tray(4);
-    wait_for("再次收球", 5, || !ball());
+    wait_for("托盘再次收球", 5, || !ball());
     tray(3);
     wait_for("托盘喂食", 5, food);
     tray(2);
@@ -891,6 +975,39 @@ fn survives_faults(own: &[[u8; 4]]) {
         assert_eq!(log_of(&child).matches("改用软件渲染").count(), 1);
         assert_follows(&mut child);
         quit(child, own, fault);
+    }
+    // 自绘宠物菜单创建失败时自动退回系统菜单，功能保持可用
+    {
+        let mut child = launch_with_fault("pet-menu-error", own);
+        let h = overlay().unwrap();
+        // 切到桌面宠物模式
+        choose_menu(h, false, 2);
+        wait_for("停止跟随以测试退回菜单", 5, || arrow() == own);
+        wait_for("鼠标命中宠物身体", 10, || {
+            let f = feet(h);
+            let at = POINT { y: f.y - 22, ..f };
+            unsafe { SetCursorPos(at.x, at.y) }.unwrap();
+            pump(Duration::from_millis(100));
+            (unsafe { WindowFromPoint(at) }) == h
+        });
+        send(&[button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)]);
+        wait_for("退回原生菜单显示", 10, || popup_window().is_some());
+        wait_log(&mut child, "自绘宠物菜单创建失败", 1);
+        let menu = popup_window().unwrap();
+        let r = rect(menu);
+        // 选第 2 项（扔出毛线球）
+        unsafe { SetCursorPos(r.left + 50, r.top + (r.bottom - r.top) * 3 / 10) }.unwrap();
+        pump(Duration::from_millis(200));
+        send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+        wait_for("原生退回菜单关闭并扔出毛线球", 10, || {
+            popup_window().is_none()
+                && unsafe { FindWindowW(w!("DeskPawYarn"), None) }
+                    .is_ok_and(|w| unsafe { IsWindowVisible(w) }.as_bool())
+        });
+        // 恢复跟随模式，避免影响后续测试对默认启动后替换箭头的检查
+        choose_menu(h, false, 2);
+        wait_for("退回菜单测试后恢复跟随", 5, || arrow() != own);
+        quit(child, own, "pet-menu-error");
     }
     // 小猫自己丢失显卡：几次重建失败后恢复
     let mut child = launch_with_fault("display", own);

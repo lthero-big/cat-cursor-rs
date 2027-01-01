@@ -8,6 +8,9 @@ const COLORS: [u32; 10] =
 /// 取色框里的色块和色相条。
 const SHADE: [i32; 4] = [620, 262, 284, 110];
 const HUES: [i32; 4] = [620, 386, 284, 16];
+/// 取色弹窗中的十六进制输入框。
+pub const COLOR_INPUT: Rect = Rect { x: 656, y: 416, w: 104, h: 34 };
+pub const COLOR_CARET: (i32, i32) = (664, 450);
 
 fn slot_name(s: Slot) -> &'static str {
     match s.key() {
@@ -264,7 +267,16 @@ pub(super) fn swatch(p: &mut Canvas, x: i32, y: i32, color: u32, on: bool) {
     p.dot(x, y, 13, EDGE);
     p.dot(x, y, 12, color)
 }
-pub fn popup(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, a: Action, hsv: [f32; 3], text: (&str, bool)) {
+pub fn popup(
+    p: &mut Canvas,
+    c: &Character,
+    s: &Settings,
+    o: &Outfit,
+    a: Action,
+    hsv: [f32; 3],
+    text: (&str, bool),
+    color_edit: Option<&input::ColorEdit>,
+) {
     p.hit(0, 0, 960, 640, Cancel);
     match a {
         Palette(..) | OutlinePalette => {
@@ -272,8 +284,8 @@ pub fn popup(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, a: Action,
                 Palette(slot, k) => format!("{} · {}", slot_name(slot), part(k)),
                 _ => "描边颜色".into(),
             };
-            p.panel(600, 214, 324, 250, false);
-            p.hit(600, 214, 324, 250, a);
+            p.panel(600, 214, 324, 276, false);
+            p.hit(600, 214, 324, 276, a);
             p.text(620, 239, &title, 16, INK, true);
             let [x, y, w, h] = SHADE;
             p.gradient(x, y, w, h, false, &[(WHITE, 255), (from_hsv([hsv[0], 1., 1.]), 255)]);
@@ -286,9 +298,28 @@ pub fn popup(p: &mut Canvas, c: &Character, s: &Settings, o: &Outfit, a: Action,
             p.gradient(x, y, w, h, false, &stops);
             p.hit(x, y - 6, w, h + 12, Hue);
             knob(p, x + (w as f32 * hsv[0]) as i32, y + h / 2, from_hsv([hsv[0], 1., 1.]));
-            swatch(p, 634, 434, color, false);
-            p.text(656, 434, &format!("#{color:06X}"), 14, MUTED, false);
-            p.button(818, 417, 86, "完成", Cancel, true)
+            swatch(p, 634, 433, color, false);
+            let fallback;
+            let ce = match color_edit {
+                Some(ce) => ce,
+                None => {
+                    fallback = input::ColorEdit::new(color);
+                    &fallback
+                }
+            };
+            ce.input.paint(p, COLOR_INPUT, ce.focused, ce.invalid, "#RRGGBB", 14, false, false);
+            p.hit(COLOR_INPUT.x, COLOR_INPUT.y, COLOR_INPUT.w, COLOR_INPUT.h, FocusColorInput);
+            p.button(766, 416, 48, "复制", CopyColor, false);
+            p.button(820, 416, 84, "完成", Cancel, true);
+            if ce.invalid {
+                p.dot(625, 470, 4, input::ERROR);
+                p.text_fit(635, 470, 270, "颜色无效，请输入 #RRGGBB 或 #RGB", 12, input::ERROR, true);
+            } else if ce.copied {
+                p.dot(625, 470, 4, input::OK_GREEN);
+                p.text_fit(635, 470, 270, &format!("已复制 #{color:06X}"), 12, input::OK_GREEN, false);
+            } else {
+                p.text_fit(620, 470, 284, "支持 #RRGGBB、RRGGBB 或三位简写，可粘贴", 12, MUTED, false);
+            }
         }
         Save => {
             dialog(p, c, o, "保存当前搭配", ConfirmSave(label(text.0)), "保存");

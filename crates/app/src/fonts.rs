@@ -6,6 +6,30 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 /// 依次查找。后一个包含中文、体积大，前面的字体缺字时才读。
 const FILES: [&str; 2] = ["arialbd.ttf", "msyhbd.ttc"];
 
+/// 设置窗口与自绘菜单共用的中文界面字体。
+pub fn ui_font(bold: bool) -> Result<FontSet, String> {
+    let mut fonts = FontSet::new();
+    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    for (path, index) in [
+        (dir.join(if bold { "msyhbd.ttc" } else { "msyh.ttc" }), 0),
+        (dir.join("simsun.ttc"), 0),
+        (
+            PathBuf::from(if bold {
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+            } else {
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+            }),
+            2,
+        ),
+    ] {
+        if let Ok(f) = FontData::from_file(path, index) {
+            fonts.push(f);
+            return Ok(fonts);
+        }
+    }
+    Err("未找到中文字体，请安装简体中文字体".into())
+}
+
 pub struct Fonts {
     /// 没有时不加载任何字体（例如在 Linux 上测试）。
     dir: Option<PathBuf>,
