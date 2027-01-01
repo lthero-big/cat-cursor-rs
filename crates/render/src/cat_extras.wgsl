@@ -229,7 +229,10 @@ fn apply_hood(base: vec3f, p: vec2f, surf_z: f32, nrm: vec3f, aa: f32) -> vec3f 
     let hu = dot(dir, u.head_u.xyz);
     let hf = dot(dir, u.head_f.xyz);
     let fe = (vec2f(hl, hu) - u.hood.open.xy) / u.hood.open.zw;
-    let hood_d = max((length(fe) - 1.0) * min(u.hood.open.z, u.hood.open.w), u.hood.extra.x - hf);
+    let raw_hood_d = max((length(fe) - 1.0) * min(u.hood.open.z, u.hood.open.w), u.hood.extra.x - hf);
+    // 脸转向背面（head_f.z < -0.15）时平滑收掉脸部开口，避免背面边缘残留毛色或暗边；正面/斜前/侧面完全不变。
+    let back_seal = ramp(-0.15, -0.45, u.head_f.z);
+    let hood_d = mix(raw_hood_d, 1.0, back_seal);
     let ha = aa / radius;
     var hcol = u.hood.color.rgb;
     if u.hood.trim.w > 0.0 {
@@ -280,19 +283,26 @@ fn apply_coats(base: vec3f, part: i32, sp: vec3f, nrm: vec3f, w: Prim, aa: f32) 
                 d = max(dx_lo, max((c0.range.z - s_up) * r_ref, (s_up - c0.range.w) * r_ref));
             }
         } else {
+            // 背心在背部/肩顶（s_up 较高）略向前延展，保证背面两侧不露衬衫白角；前胸（s_up 较低）保持原切线露出衬衫。
+            let vest_to = c0.range.y + clamp(s_up + 0.25, 0.0, 1.0) * 0.38;
             var d_shirt = 99.0;
             if part == NECK {
-                // 衬衫领口只覆盖颈部前胸侧，避免背面顶部露出白色横块
-                d_shirt = max(d_neck, -head_front);
+                d_shirt = d_neck;
             } else if part == BODY {
-                d_shirt = max((c0.range.y - 0.08 - s_along) * b_len, -99.0);
+                d_shirt = max((vest_to - 0.12 - s_along) * b_len, -99.0);
             }
             out = mix(out, coat_shade(c0.trim.rgb, d_shirt, nrm.y, aa), cover(d_shirt, aa));
-            if part == BODY || part == HINDLEG {
+            if part == BODY || part == HINDLEG || part == NECK {
                 d = max(
-                    max(dx_lo, (s_along - c0.range.y) * b_len),
+                    max(dx_lo, (s_along - vest_to) * b_len),
                     max((c0.range.z - s_up) * r_ref, (s_up - c0.range.w) * r_ref)
                 );
+                if part == NECK {
+                    d = max(d, d_neck);
+                }
+            } else if part == FORELEG {
+                let arm_along = dot(sp - w.a.xyz, nb) / nl;
+                d = max(arm_along - 0.44 * nl, (s_along - vest_to) * b_len);
             }
         }
         var col = c0.color.rgb;
@@ -441,19 +451,17 @@ fn eval_drape(d: Drape, p: vec2f, aa: f32) -> DrapeHit {
         var vt = select(1.0, 0.0, vm < 0.5);
         var zr = (vt - v0) * inv_vz;
         var qr = vec2f(f0 + fz * zr, l0 + lz * zr);
-        var ang_r = atan2(qr.y, qr.x);
-        if vt > 0.5 && (scallop > 0.0 || open < -0.01) {
-            let b0 = drape_bounds(1.0, ang_r, max(r_bot, 0.5), open, collar_close, pleats, scallop, apron_span);
-            vt = b0.x;
+        let ang_r = atan2(qr.y, qr.x);
+        let b_r = drape_bounds(vt, ang_r, max(r_top + vt * dr, 0.5), open, collar_close, pleats, scallop, apron_span);
+        if vt > 0.5 && b_r.x < 0.999 {
+            vt = b_r.x;
             zr = (vt - v0) * inv_vz;
             qr = vec2f(f0 + fz * zr, l0 + lz * zr);
-            ang_r = atan2(qr.y, qr.x);
         }
         let qrl = max(length(qr), 1e-4);
         let edr = qr / qrl;
         let gr = edr.x * grad_f_rim + edr.y * grad_l_rim;
         let rt = r_top + vt * dr;
-        let b_r = drape_bounds(vt, ang_r, max(rt, 0.5), open, collar_close, pleats, scallop, apron_span);
         let d_curve = abs(qrl - rt) / max(length(gr), 0.25);
         let d_rim = max(sd_inter(d_curve, b_r.y), d_sil);
         out_d = min(out_d, max(d_rim, 0.001));
