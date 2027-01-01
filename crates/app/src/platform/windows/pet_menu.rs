@@ -293,7 +293,7 @@ fn animations_enabled() -> bool {
 
 fn cursor_is_hidden_by_os() -> bool {
     let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-    unsafe { GetCursorInfo(&mut info).is_ok() && !info.flags.contains(CURSOR_SHOWING) }
+    unsafe { GetCursorInfo(&mut info).is_ok() && (info.flags.0 & CURSOR_SHOWING.0) == 0 }
 }
 
 fn upload_pixmap(picture: &mut Picture, pixmap: &tiny_skia::Pixmap, scratch: &mut Vec<u8>) {
