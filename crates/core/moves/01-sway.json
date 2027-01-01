@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "sway",
+  "name": "左右扭动",
+  "name_en": "Sway",
+  "group": "calm",
+  "duration": 2.4,
+  "weight": 2.0,
+  "after_fall": true,
+  "preview_at": 1.0,
+  "signals": {
+    "sway": {
+      "type": "wave",
+      "shape": "sin",
+      "period": 0.8,
+      "amp": 1.0,
+      "fade_in": 0.32,
+      "fade_out": 0.32
+    }
+  },
+  "quadruped": [
+    { "target": "hip.y", "signal": "sway", "scale": 10.0 },
+    { "target": "chest.y", "signal": "sway", "scale": 4.0 },
+    { "target": "head_roll", "signal": "sway", "scale": 0.16 },
+    { "target": "tail_side", "signal": "sway", "scale": 0.95 },
+    { "target": "tail_up", "signal": "sway", "rectify": "abs", "scale": -0.42 }
+  ],
+  "biped": [
+    { "target": "body_roll", "signal": "sway", "scale": 0.16 },
+    { "target": "pelvis.y", "signal": "sway", "scale": 4.5 },
+    { "target": "chest.y", "signal": "sway", "scale": 3.0 },
+    { "target": "head.y", "signal": "sway", "scale": 2.2 },
+    { "target": "head_roll", "signal": "sway", "scale": 0.14 },
+    { "target": "tail_wag", "signal": "sway", "scale": 0.85 },
+    { "target": "wing_l_mid.y", "signal": "sway", "rectify": "abs", "scale": 2.1 },
+    { "target": "wing_l_tip.y", "signal": "sway", "rectify": "abs", "scale": 3.0 },
+    { "target": "wing_r_mid.y", "signal": "sway", "rectify": "abs", "scale": -2.1 },
+    { "target": "wing_r_tip.y", "signal": "sway", "rectify": "abs", "scale": -3.0 }
+  ],
+  "picture": [
+    { "target": "rotation", "signal": "sway", "scale": 0.24 }
+  ]
+}

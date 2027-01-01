@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "spin",
+  "name": "原地转圈",
+  "name_en": "Spin",
+  "group": "lively",
+  "duration": 1.6,
+  "weight": 1.0,
+  "after_fall": false,
+  "preview_at": 0.56,
+  "turn": {
+    "type": "keys",
+    "points": [
+      { "t": 0.0, "v": 0.0, "ease": "smooth" },
+      { "t": 1.6, "v": 6.2831853 }
+    ]
+  },
+  "picture_spin_center": true,
+  "signals": {
+    "step": {
+      "type": "wave",
+      "shape": "sin",
+      "period": 0.32,
+      "amp": 1.0,
+      "fade_in": 0.25,
+      "fade_out": 0.25
+    }
+  },
+  "quadruped": [
+    { "target": "fl.z", "signal": "step", "rectify": "pos", "scale": 7.0 },
+    { "target": "hr.z", "signal": "step", "rectify": "pos", "scale": 7.0 },
+    { "target": "fr.z", "signal": "step", "rectify": "neg", "scale": 7.0 },
+    { "target": "hl.z", "signal": "step", "rectify": "neg", "scale": 7.0 }
+  ],
+  "biped": [
+    { "target": "wing_l_mid.y", "signal": "step", "rectify": "abs", "scale": 3.5 },
+    { "target": "wing_l_tip.y", "signal": "step", "rectify": "abs", "scale": 5.0 },
+    { "target": "wing_r_mid.y", "signal": "step", "rectify": "abs", "scale": -3.5 },
+    { "target": "wing_r_tip.y", "signal": "step", "rectify": "abs", "scale": -5.0 },
+    { "target": "foot_l.z", "signal": "step", "rectify": "pos", "scale": 6.5 },
+    { "target": "foot_r.z", "signal": "step", "rectify": "neg", "scale": 6.5 }
+  ],
+  "picture": []
+}

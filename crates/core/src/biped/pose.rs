@@ -657,8 +657,8 @@ fn target(s: &State, drowsy: bool) -> BipedPose {
         Act::Idle if s.ball.is_some() => p.head_pitch = 0.02,
         Act::Idle => {
             p.head_yaw = look.clamp(-0.25, 0.25);
-            if let Some(m) = s.idle_move {
-                m.biped_pose(t, &mut p);
+            if let Some(m) = &s.idle_move {
+                m.biped_pose(t, view_side, &mut p);
             } else if drowsy && s.bat.is_none() {
                 // 困困鸭专属闲置表现（s.t > 1.2 后平滑淡入，常规静立图不受影响）：
                 // 1) 打哈欠（仰头张嘴眯眼舒气）

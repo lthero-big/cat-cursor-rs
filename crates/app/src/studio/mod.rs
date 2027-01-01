@@ -154,11 +154,11 @@ pub enum Action {
     /// 恢复当前角色的默认毛色。
     CoatReset,
     /// 动作页选中/取消选中某个闲置小动作卡片（选中时播放预览）。
-    SelectIdleMove(cat_core::IdleMove),
+    SelectIdleMove(usize),
     /// 动作页单独开关某个闲置小动作。
-    ToggleIdleMove(cat_core::IdleMove),
+    ToggleIdleMove(usize),
     /// 动作页点击「试一下」让桌面上的宠物马上做一次。
-    TryIdleMove(cat_core::IdleMove),
+    TryIdleMove(usize),
     Follow(bool),
     Toggle(Field),
     Slide(Field),
@@ -219,7 +219,15 @@ impl Action {
 
 /// 一次修改：操作、滑块位置和随机种子。
 pub type Edit = (Action, f64, u64);
-pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value: f64, seed: u64) {
+pub fn edit(
+    s: &mut Settings,
+    all: &[Character],
+    w: &Wardrobe,
+    moves: &cat_core::MoveLibrary,
+    a: Action,
+    value: f64,
+    seed: u64,
+) {
     let c = &all[selected(s, all)];
 
     match a {
@@ -229,7 +237,11 @@ pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value:
             }
         }
         CategoryFilter(cat) => s.character_category = cat.map_or("all", cat_core::Category::key).into(),
-        ToggleIdleMove(m) => s.toggle_idle_move(m.id()),
+        ToggleIdleMove(i) => {
+            if let Some(mv) = moves.items().get(i) {
+                s.toggle_idle_move(mv.id());
+            }
+        }
         SelectIdleMove(_) | TryIdleMove(_) => (),
         Follow(on) => s.follow_cursor = on,
         Toggle(Hide) => s.hide_pointer = !s.hide_pointer,
@@ -340,17 +352,17 @@ pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value:
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum MovePlay {
     /// 点击卡片选中：循环播放直到再次点击或切页。
-    Loop(cat_core::IdleMove),
+    Loop(String),
     /// 点击「试一下」：只播放一遍后自动回到静止。
-    Once(cat_core::IdleMove),
+    Once(String),
 }
 impl MovePlay {
-    fn kind(self) -> cat_core::IdleMove {
+    fn id(&self) -> &str {
         match self {
-            Self::Loop(m) | Self::Once(m) => m,
+            Self::Loop(id) | Self::Once(id) => id,
         }
     }
 }
@@ -361,6 +373,7 @@ pub struct Studio {
     autostart: crate::autostart::AutostartState,
     all: Vec<Character>,
     wardrobe: Wardrobe,
+    moves: cat_core::MoveLibrary,
     page: usize,
     scroll: i32,
     /// 换装页正在看的标签，`0..Slot::ALL.len()` 为部位，`Slot::ALL.len()` 为套装。
@@ -370,13 +383,13 @@ pub struct Studio {
     /// 角色页正在编辑的毛色部位序号。
     coat_slot: usize,
     /// 动作页当前鼠标悬停或选中的闲置小动作（平时静止，悬停或选中时才播放）。
-    hovered_move: Option<cat_core::IdleMove>,
+    hovered_move: Option<String>,
     /// 点「试一下」后若光标停在同一张卡片上，等移开再重新触发悬停，避免单次播放变成无限循环。
-    hover_suppressed: Option<cat_core::IdleMove>,
+    hover_suppressed: Option<String>,
     move_play: Option<MovePlay>,
     move_anim_start: Option<f32>,
-    move_stage: Option<(cat_core::IdleMove, paint::Rect, i32)>,
-    move_cards: Vec<(paint::Rect, cat_core::IdleMove)>,
+    move_stage: Option<(String, paint::Rect, i32)>,
+    move_cards: Vec<(paint::Rect, String)>,
     popup: Option<Action>,
     /// 正在拖动的控件和它的范围。
     drag: Option<(Action, paint::Rect)>,
@@ -408,6 +421,7 @@ impl Studio {
             autostart: crate::autostart::AutostartState::off(),
             all: cat_core::builtins(),
             wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
             page: PAGE_CHARACTERS,
             scroll: 0,
             slot: 0,
@@ -465,11 +479,27 @@ impl Studio {
             self.dirty = true;
         }
     }
-    /// 运行中收到新的内容包目录：立即刷新角色页、换装页和缓存缩略图。
+    /// 运行中收到新的内容包目录：立即刷新角色页、换装页、动作页和缓存缩略图。
     pub fn set_catalog(&mut self, catalog: &cat_update::content::Catalog) {
         self.all = catalog.characters.clone();
         self.wardrobe = catalog.wardrobe.clone();
+        self.moves = catalog.moves.clone();
         self.canvas.clear_catalog_cache();
+        if self.hovered_move.as_deref().is_some_and(|id| self.moves.get(id).is_none()) {
+            self.hovered_move = None;
+            self.move_anim_start = None;
+        }
+        if self.hover_suppressed.as_deref().is_some_and(|id| self.moves.get(id).is_none()) {
+            self.hover_suppressed = None;
+        }
+        if self.move_play.as_ref().is_some_and(|p| self.moves.get(p.id()).is_none()) {
+            self.move_play = None;
+            self.move_anim_start = None;
+        }
+        if self.move_stage.as_ref().is_some_and(|(id, _, _)| self.moves.get(id).is_none()) {
+            self.move_stage = None;
+        }
+        self.move_cards.retain(|(_, id)| self.moves.get(id).is_some());
         if let Some(Palette(slot, k)) = self.popup {
             let o = outfit_with(&self.settings, &self.all[selected(&self.settings, &self.all)], &self.wardrobe);
             if wardrobe::worn(&self.wardrobe, &o, slot).and_then(|w| w.1.get(k).copied()).is_none() {
@@ -655,26 +685,31 @@ impl Studio {
                     let next = self.apply(CategoryFilter(cat), 0.);
                     return self.emit(committed, next);
                 }
-                SelectIdleMove(m) => {
+                SelectIdleMove(idx) => {
                     self.color_edit = None;
                     self.hover_suppressed = None;
-                    self.move_play = if self.move_play == Some(MovePlay::Loop(m)) {
-                        None
-                    } else {
-                        Some(MovePlay::Loop(m))
-                    };
+                    if let Some(id) = self.moves.items().get(idx).map(|m| m.id().to_owned()) {
+                        self.move_play = if self.move_play.as_ref() == Some(&MovePlay::Loop(id.clone())) {
+                            None
+                        } else {
+                            Some(MovePlay::Loop(id))
+                        };
+                    }
                     self.move_anim_start = None;
                     return committed;
                 }
-                TryIdleMove(m) => {
+                TryIdleMove(idx) => {
                     self.color_edit = None;
                     self.hovered_move = None;
-                    self.hover_suppressed = Some(m);
-                    self.move_play = Some(MovePlay::Once(m));
-                    self.move_anim_start = None;
-                    self.seed = self.seed.wrapping_add(1);
-                    let next = Some((TryIdleMove(m), 0., self.seed));
-                    return self.emit(committed, next);
+                    if let Some(id) = self.moves.items().get(idx).map(|m| m.id().to_owned()) {
+                        self.hover_suppressed = Some(id.clone());
+                        self.move_play = Some(MovePlay::Once(id));
+                        self.move_anim_start = None;
+                        self.seed = self.seed.wrapping_add(1);
+                        let next = Some((TryIdleMove(idx), 0., self.seed));
+                        return self.emit(committed, next);
+                    }
+                    return committed;
                 }
                 Tab(i) => {
                     self.slot = i;
@@ -821,7 +856,7 @@ impl Studio {
         }
         if self.drag.is_none() {
             if self.page == PAGE_ACTIONS && self.popup.is_none() {
-                let raw = self.move_cards.iter().find(|(r, _)| r.contains(x, y)).map(|(_, m)| *m);
+                let raw = self.move_cards.iter().find(|(r, _)| r.contains(x, y)).map(|(_, id)| id.clone());
                 if raw != self.hover_suppressed {
                     self.hover_suppressed = None;
                 }
@@ -1142,7 +1177,7 @@ impl Studio {
     }
     fn apply(&mut self, a: Action, v: f64) -> Option<Edit> {
         self.seed = self.seed.wrapping_add(1);
-        edit(&mut self.settings, &self.all, &self.wardrobe, a, v, self.seed);
+        edit(&mut self.settings, &self.all, &self.wardrobe, &self.moves, a, v, self.seed);
         if matches!(a, ConfirmSave(_)) {
             self.scroll = i32::MAX / 2 // 滚到底，让新的搭配露出来
         }
@@ -1176,8 +1211,9 @@ impl Studio {
     /// 要更新的局部区域和位置（像素）。平时只更新左侧预览；动作卡片播放时只额外更新该卡片画面区。
     pub fn frame_patches(&mut self, time: f32) -> Patches<'_> {
         if self.page == PAGE_ACTIONS && self.popup.is_none() && self.hovered_move.is_none() {
-            if let (Some(MovePlay::Once(m)), Some(start)) = (self.move_play, self.move_anim_start) {
-                if time - start >= m.duration() {
+            if let (Some(MovePlay::Once(id)), Some(start)) = (&self.move_play, self.move_anim_start) {
+                let done = self.moves.get(id).is_none_or(|mv| time - start >= mv.duration());
+                if done {
                     self.move_play = None;
                     self.move_anim_start = None;
                     self.dirty = true;
@@ -1195,12 +1231,14 @@ impl Studio {
         let coat = self.settings.coat_colors(&self.all[i].id);
         let outline = (self.settings.outline_width as f32, self.settings.outline_rgb());
         let active_move = if self.page == PAGE_ACTIONS && self.popup.is_none() {
-            self.move_stage.map(|(m, rect, top_r)| {
+            self.move_stage.as_ref().and_then(|(id, rect, top_r)| {
+                let mv = self.moves.get(id)?;
                 let start = *self.move_anim_start.get_or_insert(time);
                 let elapsed = (time - start).max(0.0);
-                let once = self.hovered_move.is_none() && self.move_play == Some(MovePlay::Once(m));
-                let mt = if once { elapsed.min(m.duration()) } else { elapsed.rem_euclid(m.duration() + 0.35) };
-                (m, rect, top_r, mt)
+                let once = self.hovered_move.is_none()
+                    && self.move_play.as_ref() == Some(&MovePlay::Once(id.clone()));
+                let mt = if once { elapsed.min(mv.duration()) } else { elapsed.rem_euclid(mv.duration() + 0.35) };
+                Some((mv, *rect, *top_r, mt))
             })
         } else {
             None
@@ -1221,14 +1259,16 @@ mod tests {
     fn persist_every_control() {
         let all = cat_core::builtins();
         let w = Wardrobe::builtin();
+        let moves = cat_core::MoveLibrary::builtin();
         let dir = std::env::temp_dir().join(format!("studio-test-{}", std::process::id()));
         let mut store = Store::open(&dir).unwrap();
         let mut live = crate::scene::Scene::new(&all[1], 1, store.settings());
-        let mut apply = |a, v| store.update(|s| edit(s, &all, w, a, v, 7)).unwrap();
+        let mut apply = |a, v| store.update(|s| edit(s, &all, w, moves, a, v, 7)).unwrap();
+        let spin_idx = moves.items().iter().position(|m| m.id() == "spin").unwrap();
         for a in [
             Pick(1),
             CategoryFilter(Some(cat_core::Category::Dog)),
-            ToggleIdleMove(cat_core::IdleMove::Spin),
+            ToggleIdleMove(spin_idx),
             Follow(false),
             Toggle(Keys),
             Toggle(Nap),
@@ -1296,10 +1336,17 @@ mod tests {
         assert!(live.cat.keyboard_interact && !live.cat.allow_sleep);
         assert_eq!(live.cat.toy, cat_core::Plaything::Mouse);
         let motion = |c: &cat_core::Follower| {
-            (c.sleep_wait, c.fall_wait, c.chase_limit, c.bat_cursor, c.idle_moves, c.enabled_idle_moves)
+            (
+                c.sleep_wait,
+                c.fall_wait,
+                c.chase_limit,
+                c.bat_cursor,
+                c.idle_moves,
+                c.enabled_idle_moves.clone(),
+            )
         };
-        let mut expected_moves = cat_core::IdleMoveSet::ALL;
-        expected_moves.set(cat_core::IdleMove::Spin, false);
+        let mut expected_moves = cat_core::IdleMoveSet::all();
+        expected_moves.set("spin", false);
         assert_eq!(motion(&live.cat), (3., 1., 2400., false, false, expected_moves));
         let scene = crate::scene::Scene::new(&all[1], 1, &s);
         assert_eq!(scene.alpha, 77);
@@ -1308,8 +1355,8 @@ mod tests {
         assert_eq!(motion(&scene.cat), motion(&live.cat));
         // 等待时间到头后不再变化
         for _ in 0..12 {
-            store.update(|s| edit(s, &all, w, Step(SleepWait, 1), 0., 7)).unwrap();
-            store.update(|s| edit(s, &all, w, Step(FallWait, -1), 0., 7)).unwrap();
+            store.update(|s| edit(s, &all, w, moves, Step(SleepWait, 1), 0., 7)).unwrap();
+            store.update(|s| edit(s, &all, w, moves, Step(FallWait, -1), 0., 7)).unwrap();
         }
         let s = store.settings().clone();
         assert_eq!((s.sleep_wait, s.fall_wait), (5., 0.));
@@ -1328,14 +1375,15 @@ mod tests {
     fn preset_names() {
         let all = cat_core::builtins();
         let w = Wardrobe::builtin();
+        let moves = cat_core::MoveLibrary::builtin();
         let mut s = Settings::default();
         for name in ["", "雨天散步", "", "这个名字实在是太长了"] {
-            edit(&mut s, &all, w, ConfirmSave(label(name)), 0., 0)
+            edit(&mut s, &all, w, moves, ConfirmSave(label(name)), 0., 0)
         }
         let names = |s: &Settings| s.presets.iter().map(|v| preset(v).unwrap().0).collect::<Vec<_>>();
         assert_eq!(names(&s), ["搭配 1", "雨天散步", "搭配 2", "这个名字实在是太"]);
-        edit(&mut s, &all, w, ConfirmDelete(0), 0., 0);
-        edit(&mut s, &all, w, ConfirmSave(label("")), 0., 0);
+        edit(&mut s, &all, w, moves, ConfirmDelete(0), 0., 0);
+        edit(&mut s, &all, w, moves, ConfirmSave(label("")), 0., 0);
         assert_eq!(names(&s), ["雨天散步", "搭配 2", "这个名字实在是太", "搭配 1"]);
     }
     /// 没有中文字体的电脑（例如 CI）画不了界面，跳过。
@@ -1753,28 +1801,34 @@ mod tests {
     fn actions_page_controls_and_preview() {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
-        use cat_core::IdleMove;
+        let moves = cat_core::MoveLibrary::builtin();
+        let idx_of = |id: &str| moves.items().iter().position(|m| m.id() == id).unwrap();
+        let hop_idx = idx_of("hop");
+        let pounce_idx = idx_of("pounce");
+        let loaf_idx = idx_of("loaf");
+        let hop = moves.get("hop").unwrap().clone();
+        let pounce = moves.get("pounce").unwrap().clone();
 
         // 动作页包含全部 6 个动作、总开关、扒拉光标与闲置玩具；设置页不重复保留这三项
         press(&mut ui, Page(PAGE_ACTIONS));
-        for spec in IdleMove::SPECS {
-            assert!(ui.canvas.hits.iter().any(|(_, a)| *a == SelectIdleMove(spec.kind)));
-            assert!(ui.canvas.hits.iter().any(|(_, a)| *a == ToggleIdleMove(spec.kind)));
-            assert!(ui.canvas.hits.iter().any(|(_, a)| *a == TryIdleMove(spec.kind)));
+        for idx in 0..moves.items().len() {
+            assert!(ui.canvas.hits.iter().any(|(_, a)| *a == SelectIdleMove(idx)));
+            assert!(ui.canvas.hits.iter().any(|(_, a)| *a == ToggleIdleMove(idx)));
+            assert!(ui.canvas.hits.iter().any(|(_, a)| *a == TryIdleMove(idx)));
         }
         assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(IdleMoves)));
         assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Bat)));
 
         // 静止时：卡片缩略图全部缓存，下一帧仅更新左侧预览小块，不额外重绘动作卡片
-        assert_eq!(ui.canvas.move_thumbs.len(), IdleMove::SPECS.len());
+        assert_eq!(ui.canvas.move_thumbs.len(), moves.items().len());
         let still = ui.frame_patches(1.2);
         assert!(still.main.1 > 0 && still.main.2.width() < 300 && still.main.2.height() < 300);
         assert!(still.extra.is_none(), "动作页静止时应只更新左侧预览");
 
         // 鼠标悬停到卡片时开始播放：只更新左侧预览和该卡片局部画面区，不再返回整窗 960
-        let (card_rect, target_move) = ui.move_cards[0];
+        let (card_rect, target_move) = ui.move_cards[0].clone();
         ui.input(card_rect.x + 20, card_rect.y + 20, false);
-        assert_eq!(ui.hovered_move, Some(target_move));
+        assert_eq!(ui.hovered_move.as_deref(), Some(target_move.as_str()));
         // 状态切换首帧重画整窗（边框高亮等），后续动画帧只更新局部
         assert_eq!(ui.frame_patches(1.4).main.2.width(), 960);
         let p1 = ui.frame_patches(1.6);
@@ -1793,49 +1847,49 @@ mod tests {
         assert!(after_leave.main.1 > 0 && after_leave.main.2.width() < 300 && after_leave.extra.is_none(), "移出后应恢复静止，仅更新左侧预览");
 
         // 点击卡片选中循环播放（只更新局部），超过一遍时长仍继续循环，再次点击取消选中
-        press(&mut ui, SelectIdleMove(IdleMove::Hop));
-        assert_eq!(ui.move_play, Some(MovePlay::Loop(IdleMove::Hop)));
+        press(&mut ui, SelectIdleMove(hop_idx));
+        assert_eq!(ui.move_play, Some(MovePlay::Loop("hop".into())));
         let loop1 = ui.frame_patches(2.5);
         assert!(loop1.main.2.width() < 300 && loop1.extra.is_some());
-        let loop2 = ui.frame_patches(2.5 + IdleMove::Hop.duration() + 1.0);
+        let loop2 = ui.frame_patches(2.5 + hop.duration() + 1.0);
         assert!(loop2.main.2.width() < 300 && loop2.extra.is_some(), "点选卡片应保持循环且仅更新局部");
-        assert_eq!(ui.move_play, Some(MovePlay::Loop(IdleMove::Hop)));
-        press(&mut ui, SelectIdleMove(IdleMove::Hop));
+        assert_eq!(ui.move_play, Some(MovePlay::Loop("hop".into())));
+        press(&mut ui, SelectIdleMove(hop_idx));
         assert_eq!(ui.move_play, None);
         let after_unselect = ui.frame_patches(6.0);
         assert!(after_unselect.main.1 > 0 && after_unselect.main.2.width() < 300 && after_unselect.extra.is_none());
 
         // 点击「试一下」发回 TryIdleMove 事件给桌面宠物，不改写开关设置，且卡片只播放一遍后自动回到静止
         let before_settings = ui.settings.clone();
-        let emitted = press(&mut ui, TryIdleMove(IdleMove::Pounce));
-        assert!(matches!(emitted, Some((TryIdleMove(IdleMove::Pounce), ..))));
+        let emitted = press(&mut ui, TryIdleMove(pounce_idx));
+        assert!(matches!(emitted, Some((TryIdleMove(idx), ..)) if idx == pounce_idx));
         assert_eq!(ui.settings, before_settings);
-        assert_eq!(ui.move_play, Some(MovePlay::Once(IdleMove::Pounce)));
+        assert_eq!(ui.move_play, Some(MovePlay::Once("pounce".into())));
         // 即使光标停留在「试一下」所在的卡片上，也不应重新进入无限悬停循环
-        let pounce_rect = ui.move_cards.iter().find(|(_, m)| *m == IdleMove::Pounce).unwrap().0;
+        let pounce_rect = ui.move_cards.iter().find(|(_, id)| id == "pounce").unwrap().0;
         ui.input(pounce_rect.x + 120, pounce_rect.y + 145, false);
         assert_eq!(ui.hovered_move, None);
         let mid = ui.frame_patches(0.6 + 0.5);
         assert!(mid.main.2.width() < 300 && mid.extra.is_some(), "试一下播放中途只更新局部");
         // 播完一遍后自动切回静止（首帧整窗恢复静态边框/状态，下一帧仅更新左侧预览）
-        let end = ui.frame_patches(0.6 + IdleMove::Pounce.duration() + 0.05);
+        let end = ui.frame_patches(0.6 + pounce.duration() + 0.05);
         assert_eq!(end.main.2.width(), 960);
         assert_eq!(ui.move_play, None, "试一下播完一遍后应自动回到静止");
-        let settled = ui.frame_patches(0.6 + IdleMove::Pounce.duration() + 0.2);
+        let settled = ui.frame_patches(0.6 + pounce.duration() + 0.2);
         assert!(settled.main.2.width() < 300 && settled.extra.is_none(), "回到静止后不应再更新动作卡片");
         let ch = ui.all[1].clone();
         let mut scene = crate::scene::Scene::new(&ch, 1, &ui.settings);
-        scene.cat.try_idle_move(IdleMove::Pounce);
-        assert_eq!(scene.cat.state.idle_move, Some(IdleMove::Pounce));
+        scene.cat.try_idle_move(pounce.clone());
+        assert_eq!(scene.cat.state.idle_move.as_ref().map(|m| m.id()), Some("pounce"));
 
         // 单个开关与全部关掉
-        for spec in IdleMove::SPECS {
-            press(&mut ui, ToggleIdleMove(spec.kind));
-            assert!(!ui.settings.idle_move_enabled(spec.id));
+        for (idx, mv) in moves.items().iter().enumerate() {
+            press(&mut ui, ToggleIdleMove(idx));
+            assert!(!ui.settings.idle_move_enabled(mv.id()));
         }
         scene.apply(&ui.settings, false);
         assert!(!scene.cat.has_idle_moves(), "全部动作关闭时应等同关闭闲置小动作");
-        press(&mut ui, ToggleIdleMove(IdleMove::Loaf));
+        press(&mut ui, ToggleIdleMove(loaf_idx));
         assert!(ui.settings.idle_move_enabled("loaf"));
         press(&mut ui, Toggle(Bat));
         press(&mut ui, Toggle(IdleMoves));
@@ -1944,6 +1998,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: extra_chars,
             wardrobe: extra_wardrobe,
+            moves: cat_core::MoveLibrary::builtin().clone(),
         };
         ui.set_catalog(&catalog);
         press(&mut ui, Page(PAGE_CHARACTERS));
@@ -1960,6 +2015,7 @@ mod tests {
             version: v_builtin,
             characters: cat_core::builtins(),
             wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
         };
         ui.set_catalog(&builtin_catalog);
         press(&mut ui, Page(PAGE_CHARACTERS));
@@ -2392,14 +2448,16 @@ mod tests {
             press(&mut ui, ConfirmDelete(3));
             press(&mut ui, Page(PAGE_ACTIONS));
             shot(&mut ui, "22-actions");
-            press(&mut ui, ToggleIdleMove(cat_core::IdleMove::Spin));
-            press(&mut ui, SelectIdleMove(cat_core::IdleMove::Hop));
+            let spin_idx = ui.moves.items().iter().position(|m| m.id() == "spin").unwrap();
+            let hop_idx = ui.moves.items().iter().position(|m| m.id() == "hop").unwrap();
+            press(&mut ui, ToggleIdleMove(spin_idx));
+            press(&mut ui, SelectIdleMove(hop_idx));
             ui.expose();
             let (_, _, frame) = ui.frame(1.55);
             assert_eq!((frame.width(), frame.height()), (960 * z as u32 / 100, 640 * z as u32 / 100));
             frame.save_png(dir.join(format!("23-actions-selected-{z}.png"))).unwrap();
-            press(&mut ui, SelectIdleMove(cat_core::IdleMove::Hop));
-            press(&mut ui, ToggleIdleMove(cat_core::IdleMove::Spin));
+            press(&mut ui, SelectIdleMove(hop_idx));
+            press(&mut ui, ToggleIdleMove(spin_idx));
             ui.wheel(10);
             ui.frame(0.6);
             press(&mut ui, ToyPick(3));
@@ -2524,18 +2582,18 @@ mod tests {
                 bunny_hood.clone(),
                 grand_cloak.clone(),
             ] {
-                for spec in cat_core::IdleMove::SPECS {
+                for mv in cat_core::MoveLibrary::builtin().items() {
                     for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                        let t = if frac == 1.0 { spec.preview_at } else { spec.duration * frac };
-                        let st = cat_core::State::still_idle_move(spec.kind, t, -0.85);
+                        let t = if frac == 1.0 { mv.preview_at() } else { mv.duration() * frac };
+                        let st = cat_core::State::still_idle_move(mv.clone(), t, -0.85);
                         let (img, _) = gpu.dressed(ch_def, &o, Wardrobe::builtin(), &st, 1.0).unwrap();
                         for (x, y, p) in img.enumerate_pixels() {
                             if p[3] > 4 {
                                 assert!(
                                     x >= x_min && x < x_max && y >= y_min && y < y_max,
-                                    "{} {:?}@{t:.2} 像素 ({x},{y}) 超出取景框 x:{x_min}..{x_max} y:{y_min}..{y_max}",
+                                    "{} {}@{t:.2} 像素 ({x},{y}) 超出取景框 x:{x_min}..{x_max} y:{y_min}..{y_max}",
                                     ch_def.id,
-                                    spec.kind
+                                    mv.id()
                                 );
                             }
                         }
@@ -2550,7 +2608,7 @@ mod tests {
             .canvas
             .move_thumbs
             .iter()
-            .find(|(k, _)| k.0 == "duck" && k.4 == cat_core::IdleMove::Sway)
+            .find(|(k, _)| k.0 == "duck" && k.4 == "sway")
             .expect("动作页应生成柯尔鸭动作缩略图")
             .1
             .1
@@ -2564,7 +2622,7 @@ mod tests {
             .canvas
             .move_thumbs
             .iter()
-            .find(|(k, _)| k.0 == "duck" && k.3 == Some(0x00E5FF) && k.4 == cat_core::IdleMove::Sway)
+            .find(|(k, _)| k.0 == "duck" && k.3 == Some(0x00E5FF) && k.4 == "sway")
             .expect("修改描边后应重新生成柯尔鸭动作缩略图")
             .1
             .1
@@ -2590,7 +2648,12 @@ mod tests {
         w_v1.overlay(pack_hat, true);
         w_v1.overlay(pack_dress, true);
         w_v1.overlay(pack_apron, true);
-        let v1 = Catalog { version: cat_update::Version(1, 0, 0), characters: builtins.clone(), wardrobe: w_v1 };
+        let v1 = Catalog {
+            version: cat_update::Version(1, 0, 0),
+            characters: builtins.clone(),
+            wardrobe: w_v1,
+            moves: cat_core::MoveLibrary::builtin().clone(),
+        };
         ui.set_catalog(&v1);
         ui.frame(0.6);
 
@@ -2618,7 +2681,12 @@ mod tests {
         pack_apron_v2.id = "pack-apron".into();
         let mut w_v2 = Wardrobe::builtin().clone();
         w_v2.overlay(pack_apron_v2, true);
-        let v2 = Catalog { version: cat_update::Version(2, 0, 0), characters: builtins.clone(), wardrobe: w_v2 };
+        let v2 = Catalog {
+            version: cat_update::Version(2, 0, 0),
+            characters: builtins.clone(),
+            wardrobe: w_v2,
+            moves: cat_core::MoveLibrary::builtin().clone(),
+        };
         ui.set_catalog(&v2);
         ui.frame(0.6);
         assert!(current(&ui).get(Slot::Back).is_none(), "被依赖的 pack-dress 移除后，悬空的 pack-apron 应被清理");
@@ -2628,6 +2696,7 @@ mod tests {
             version: cat_update::Version(3, 0, 0),
             characters: builtins,
             wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
         };
         ui.set_catalog(&v3);
         ui.frame(0.6);
@@ -2672,5 +2741,96 @@ mod tests {
         ui.set_autostart(crate::autostart::AutostartState::unsupported());
         ui.frame(0.6);
         assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Autostart)));
+    }
+
+    #[test]
+    fn content_pack_moves_hot_reload_toggle_try_and_remove() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        use cat_update::content::Catalog;
+
+        let pack_look_json = r#"{
+          "schema_version": 1,
+          "id": "pack-look",
+          "name": "左右张望",
+          "name_en": "Look Around",
+          "group": "calm",
+          "duration": 2.2,
+          "weight": 1.5,
+          "after_fall": true,
+          "preview_at": 0.65,
+          "signals": {
+            "look": {
+              "type": "keys",
+              "points": [
+                { "t": 0.0, "v": 0.0, "ease": "smooth" },
+                { "t": 0.45, "v": 1.0, "ease": "hold" },
+                { "t": 0.85, "v": 1.0, "ease": "smooth" },
+                { "t": 1.35, "v": -1.0, "ease": "hold" },
+                { "t": 1.75, "v": -1.0, "ease": "smooth" },
+                { "t": 2.2, "v": 0.0 }
+              ]
+            }
+          },
+          "quadruped": [
+            { "target": "head_yaw", "signal": "look", "scale": 0.52 },
+            { "target": "head_roll", "signal": "look", "scale": 0.14 }
+          ],
+          "biped": [
+            { "target": "head_yaw", "signal": "look", "scale": 0.52 }
+          ],
+          "picture": [
+            { "target": "rotation", "signal": "look", "scale": 0.16 }
+          ]
+        }"#;
+        let pack_look = cat_core::IdleMove::parse("pack-look.json", pack_look_json.as_bytes()).unwrap();
+        let mut moves_v1 = cat_core::MoveLibrary::builtin().clone();
+        moves_v1.overlay(pack_look, true);
+        let pack_idx = moves_v1.items().iter().position(|m| m.id() == "pack-look").unwrap();
+
+        let catalog_v1 = Catalog {
+            version: cat_update::Version(1, 0, 0),
+            characters: cat_core::builtins(),
+            wardrobe: Wardrobe::builtin().clone(),
+            moves: moves_v1,
+        };
+
+        press(&mut ui, Page(PAGE_ACTIONS));
+        ui.set_catalog(&catalog_v1);
+        ui.frame(0.6);
+
+        // 新动作立即出现在动作页，并验证桌面端到端测试使用的精确点击坐标 (501, 532) 开关与 (485, 564) 试一下
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == ToggleIdleMove(pack_idx)));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == TryIdleMove(pack_idx)));
+        ui.input(501, 532, true);
+        ui.release();
+        ui.frame(0.6);
+        assert!(!ui.settings.idle_move_enabled("pack-look"), "(501, 532) 应命中 pack-look 开关");
+        ui.input(501, 532, true);
+        ui.release();
+        ui.frame(0.6);
+        assert!(ui.settings.idle_move_enabled("pack-look"));
+
+        let emitted = ui.input(485, 564, true);
+        ui.release();
+        assert!(matches!(emitted, Some((TryIdleMove(idx), ..)) if idx == pack_idx), "(485, 564) 应命中试一下");
+        ui.frame(0.6);
+        let playing = ui.frame_patches(1.1);
+        assert!(playing.extra.is_some(), "新动作播放中应渲染卡片局部预览");
+
+        // 正在播放新动作时，内容包移除该动作：界面不崩溃，自动回到静止并保留其他设置
+        press(&mut ui, ToggleIdleMove(pack_idx));
+        assert!(!ui.settings.idle_move_enabled("pack-look"));
+        let catalog_v2 = Catalog {
+            version: cat_update::Version(2, 0, 0),
+            characters: cat_core::builtins(),
+            wardrobe: Wardrobe::builtin().clone(),
+            moves: cat_core::MoveLibrary::builtin().clone(),
+        };
+        ui.set_catalog(&catalog_v2);
+        let after = ui.frame_patches(1.3);
+        assert!(after.extra.is_none());
+        assert_eq!(ui.move_play, None);
+        assert!(!ui.settings.idle_move_enabled("pack-look"), "已保存的开关 id 应保留");
     }
 }
