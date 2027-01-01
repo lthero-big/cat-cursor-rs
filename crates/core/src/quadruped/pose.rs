@@ -152,9 +152,17 @@ pub struct Quadruped {
     base_outline_width: f32,
     pub pose: Pose,
     motion: Pose,
+    /// 卷尾/低垂尾等角色尾巴形态的平滑启用系数（0 放松/趴伏，1 站立/坐姿），避免起身时一帧跳变。
+    tail_upright: f32,
     raised: Option<(V3, V3)>,
     starts: u32,
     worn: Dressed,
+}
+
+fn tail_upright_target(p: &Pose) -> f32 {
+    let unrolled = (1.0 - p.tuck) * (1.0 - (p.roll_x.abs() / (PI * 0.5)).min(1.0));
+    let up = ((p.chest.z.max(p.hip.z) - 16.0) / 14.0).clamp(0.0, 1.0);
+    unrolled * up
 }
 
 impl Quadruped {
@@ -168,6 +176,7 @@ impl Quadruped {
             raised: None,
             pose: REST,
             motion: Pose::default(),
+            tail_upright: tail_upright_target(&REST),
             starts: 0,
             worn: Dressed::default(),
         }
@@ -187,6 +196,7 @@ impl Quadruped {
         self.pose = target(s, self.extra_outline());
         bat(&mut self.pose, s);
         self.motion = Pose::default();
+        self.tail_upright = tail_upright_target(&self.pose);
         self.starts = s.starts;
         self.apply_keys(s);
     }
@@ -198,7 +208,7 @@ impl Quadruped {
         }
     }
     pub(crate) fn draw(&self, s: &State) -> RigFrame {
-        rig::build(&self.pose, &self.spec, &self.worn, s, eyes(s))
+        rig::build(&self.pose, self.tail_upright, &self.spec, &self.worn, s, eyes(s))
     }
 
     /// 换动作时给一下压扁或拉长，看起来才有力。
@@ -261,6 +271,11 @@ impl Body for Quadruped {
         p.mouth = p.mouth.max(0.0);
         p.tuck = p.tuck.clamp(0.0, 1.0);
         p.ear_back = p.ear_back.clamp(-0.15, 1.0);
+        let dt_c = dt.min(0.05);
+        let goal_u = tail_upright_target(p);
+        let speed = if goal_u > self.tail_upright { 3.5 } else { 8.0 };
+        let alpha = 1.0 - (-speed * dt_c).exp();
+        self.tail_upright += (goal_u - self.tail_upright) * alpha;
         self.apply_keys(s);
     }
 }

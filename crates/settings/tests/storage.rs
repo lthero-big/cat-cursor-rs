@@ -414,3 +414,58 @@ fn outline_defaults_limits_compatibility_and_persistence() -> io::Result<()> {
     assert_eq!(reopened.settings().outline_color.as_deref(), Some("F3A6B8"));
     Ok(())
 }
+
+#[test]
+fn removed_frog_selected_falls_back_to_default_preserving_other_settings() -> io::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("settings.json");
+    fs::write(
+        &path,
+        r#"{
+            "selected": "frog",
+            "size": 108.0,
+            "opacity": 0.85,
+            "followCursor": false,
+            "petPosition": [-240.0, 180.0],
+            "toy": "fish",
+            "sounds": false,
+            "soundVolume": 0.7,
+            "outlineWidth": 1.4,
+            "outlineColor": "7AB8E8",
+            "outfits": {
+                "midnight": {"schema_version": 1, "head": {"item": "beanie", "colors": ["2F8F83"]}}
+            },
+            "presets": [{"name": "保留搭配", "schema_version": 1}]
+        }"#,
+    )?;
+    {
+        let mut store = Store::open(&dir)?;
+        let s = store.settings();
+        assert_eq!(s.selected, "midnight", "旧设置选了青蛙时应自动切换到默认角色");
+        assert_eq!(s.size, 108.0);
+        assert_eq!(s.opacity, 0.85);
+        assert!(!s.follow_cursor);
+        assert_eq!(s.pet_position, Some([-240.0, 180.0]));
+        assert_eq!(s.toy, Plaything::Fish);
+        assert!(!s.sounds);
+        assert_eq!(s.sound_volume, 0.7);
+        assert_eq!(s.outline_width, 1.4);
+        assert_eq!(s.outline_color.as_deref(), Some("7AB8E8"));
+        assert!(s.outfits.contains_key("midnight"));
+        assert_eq!(s.presets.len(), 1);
+        let has_bak = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .any(|e| e.path().extension().and_then(|ext| ext.to_str()) == Some("bak"));
+        assert!(!has_bak, "迁移青蛙设置不应触发坏文件备份重置");
+        // 修改其他设置并落盘后，selected 也稳定保存为默认角色
+        store.update(|s| s.size = 112.0)?;
+        store.flush()?;
+    }
+    let reopened = Store::open(&dir)?;
+    assert_eq!(reopened.settings().selected, "midnight");
+    assert_eq!(reopened.settings().size, 112.0);
+    assert!(!reopened.settings().follow_cursor);
+    assert_eq!(reopened.settings().toy, Plaything::Fish);
+    assert_eq!(reopened.settings().outline_color.as_deref(), Some("7AB8E8"));
+    Ok(())
+}

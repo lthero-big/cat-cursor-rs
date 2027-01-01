@@ -38,8 +38,15 @@ pub fn name(c: &Character) -> &str {
         "bear" => "小熊",
         "puppy" => "小狗",
         "santa" => "圣诞猫",
-        "frog" => "青蛙",
         "hamster" => "仓鼠",
+        "shiba" => "柴犬",
+        "corgi" => "柯基",
+        "golden" => "金毛",
+        "husky" => "哈士奇",
+        "border-collie" => "边牧",
+        "samoyed" => "萨摩耶",
+        "frenchie" => "法斗",
+        "poodle" => "泰迪",
         _ => &c.name,
     }
 }
@@ -275,9 +282,9 @@ impl Studio {
         if self.popup.is_some() {
             return;
         }
-        // 换装页按点滚动，画的时候再限制范围；设置页按行滚动
+        // 角色页和换装页按点滚动，画的时候再限制范围；设置页按行滚动
         self.scroll = match self.page {
-            1 => (self.scroll + delta * 48).max(0),
+            0 | 1 => (self.scroll + delta * 48).max(0),
             2 => (self.scroll + delta).clamp(0, pages::overflow()),
             _ => 0,
         };
@@ -576,6 +583,28 @@ mod tests {
     fn current(ui: &Studio) -> Outfit {
         outfit(&ui.settings, &ui.all[selected(&ui.settings, &ui.all)])
     }
+    fn sample_picture_character() -> Character {
+        let mut png = Vec::new();
+        let img = image::RgbaImage::from_pixel(32, 32, image::Rgba([90, 180, 95, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        Character {
+            id: "custom-picture".into(),
+            name: "自定义图片".into(),
+            word: "POP!".into(),
+            accent: [0.9, 0.7, 0.2],
+            anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
+            look: Look::Picture(cat_core::PictureSpec {
+                file: "custom.png".into(),
+                png,
+                placement: cat_core::Placement::Centered,
+                outline: [0.98, 0.98, 0.97],
+                outline_width: 1.0,
+            }),
+            outfit: Outfit::default(),
+        }
+    }
     /// 显卡出错后换成软件渲染，页面不变，画面与出错前相同。
     #[test]
     fn survives_a_lost_gpu() {
@@ -660,10 +689,28 @@ mod tests {
         ui.wheel(-100);
         ui.frame(0.6);
         assert_eq!(ui.scroll, 0);
-        // 图片角色没有任何换装控件
+        // 角色页超过三行时可以滚动选到底部新狗，滚出顶部的卡片不再响应点击
         press(&mut ui, Page(0));
-        let frog = ui.all.iter().position(|c| c.id == "frog").unwrap();
-        press(&mut ui, Pick(frog));
+        assert_eq!(ui.all.len(), 20);
+        assert!(ui.all.iter().all(|c| c.id != "frog"));
+        let poodle = ui.all.iter().position(|c| c.id == "poodle").unwrap();
+        ui.wheel(5);
+        ui.frame(0.6);
+        assert!(ui.scroll > 0);
+        assert!(ui.canvas.hits.iter().all(|(r, a)| !matches!(a, Pick(_)) || r.y >= 138));
+        press(&mut ui, Pick(poodle));
+        assert_eq!(ui.settings.selected, "poodle");
+        ui.wheel(-100);
+        ui.frame(0.6);
+        assert_eq!(ui.scroll, 0);
+        // 图片角色没有任何换装控件
+        let pic_idx = ui.all.len();
+        ui.all.push(sample_picture_character());
+        ui.dirty = true;
+        ui.frame(0.6);
+        ui.wheel(10);
+        ui.frame(0.6);
+        press(&mut ui, Pick(pic_idx));
         press(&mut ui, Page(1));
         assert!(ui.canvas.hits.iter().all(|(_, a)| matches!(a, Page(_) | Close)));
     }
@@ -714,7 +761,7 @@ mod tests {
         ui.frame(0.6);
         press(&mut ui, Step(SleepWait, -1));
         assert_eq!(ui.settings.sleep_wait, 4.5);
-        // 描边粗细与颜色：滚回顶部可调，归零时描边颜色置灰不可点，自定义取色可实时改预览；青蛙两项均置灰。
+        // 描边粗细与颜色：滚回顶部可调，归零时描边颜色置灰不可点，自定义取色可实时改预览；图片角色两项均置灰。
         ui.wheel(-pages::overflow());
         ui.frame(0.6);
         let preview_default = ui.frame(0.6).2.data().to_vec();
@@ -738,10 +785,13 @@ mod tests {
         ui.frame(0.6);
         assert_eq!(ui.settings.outline_width, 0.);
         assert!(!ui.canvas.hits.iter().any(|(_, a)| matches!(a, OutlineColorPick(_) | OutlinePalette)));
-        // 图片角色（青蛙）下两行描边设置全部置灰不可点
+        // 图片角色下两行描边设置全部置灰不可点
+        let pic_idx = ui.all.len();
+        ui.all.push(sample_picture_character());
         press(&mut ui, Page(0));
-        let frog = ui.all.iter().position(|c| c.id == "frog").unwrap();
-        press(&mut ui, Pick(frog));
+        ui.wheel(10);
+        ui.frame(0.6);
+        press(&mut ui, Pick(pic_idx));
         press(&mut ui, Page(2));
         assert!(!ui
             .canvas
@@ -780,6 +830,9 @@ mod tests {
                 frame.save_png(dir.join(format!("{label}-{z}.png"))).unwrap();
             };
             shot(&mut ui, "01-characters");
+            ui.wheel(5);
+            shot(&mut ui, "01b-characters-bottom");
+            ui.wheel(-10);
             let first = ui.frame(0.7).2.data().to_vec();
             assert_ne!(first, ui.frame(1.7).2.data());
             let before = std::time::Instant::now();
@@ -867,11 +920,15 @@ mod tests {
             assert!(ui.settings.click_sound);
             click(&mut ui, 890, 586);
             assert!(!ui.settings.open_settings_on_start);
-            let mut ui = studio(z, "frog").unwrap();
+            let mut ui = studio(z, "midnight").unwrap();
+            ui.all.push(sample_picture_character());
+            ui.settings.selected = "custom-picture".into();
+            ui.dirty = true;
+            ui.frame(0.6);
             press(&mut ui, Page(1));
             shot(&mut ui, "12-picture");
             press(&mut ui, Page(2));
-            shot(&mut ui, "16-frog-settings");
+            shot(&mut ui, "16-picture-settings");
         }
     }
 }

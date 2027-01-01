@@ -105,19 +105,25 @@ impl Character {
 }
 
 const PLACEMENTS: [(&str, Placement); 2] = [("centered", Placement::Centered), ("standing", Placement::Standing)];
-const PATTERNS: [(&str, Pattern); 6] = [
+const PATTERNS: [(&str, Pattern); 10] = [
     ("solid", Pattern::Solid),
     ("tabby", Pattern::Tabby),
     ("tuxedo", Pattern::Tuxedo),
     ("patches", Pattern::Patches),
     ("points", Pattern::Points),
     ("spots", Pattern::Spots),
+    ("urajiro", Pattern::Urajiro),
+    ("husky", Pattern::Husky),
+    ("mask", Pattern::Mask),
+    ("feather", Pattern::Feather),
 ];
-const EAR_SHAPES: [(&str, EarShape); 4] = [
+const EAR_SHAPES: [(&str, EarShape); 6] = [
     ("pointed", EarShape::Pointed),
     ("long", EarShape::Long),
     ("round", EarShape::Round),
     ("floppy", EarShape::Floppy),
+    ("bat", EarShape::Bat),
+    ("semi_flop", EarShape::SemiFlop),
 ];
 fn name_of<T: PartialEq>(names: &[(&'static str, T)], value: T) -> &'static str {
     names.iter().find(|n| n.1 == value).expect("每个选项都有名字").0
@@ -125,7 +131,26 @@ fn name_of<T: PartialEq>(names: &[(&'static str, T)], value: T) -> &'static str 
 
 fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
     v["kind"] = "quadruped".into();
-    v["body"] = json!({ "chub": number(s.chub), "head": number(s.head) });
+    let mut body = json!({ "chub": number(s.chub), "head": number(s.head) });
+    if (s.body_length - 1.0).abs() > 1e-6 {
+        body["body_length"] = number(s.body_length);
+    }
+    if (s.leg_length - 1.0).abs() > 1e-6 {
+        body["leg_length"] = number(s.leg_length);
+    }
+    if s.fluff > 0.0 {
+        body["fluff"] = number(s.fluff);
+    }
+    if (s.head_width - 1.0).abs() > 1e-6 {
+        body["head_width"] = number(s.head_width);
+    }
+    if s.leg_fluff > 0.0 {
+        body["leg_fluff"] = number(s.leg_fluff);
+    }
+    if s.crown_puff > 0.0 {
+        body["crown_puff"] = number(s.crown_puff);
+    }
+    v["body"] = body;
     v["coat"] = json!({
         "pattern": name_of(&PATTERNS, s.coat.pattern),
         "fur": hex(s.coat.fur),
@@ -146,7 +171,7 @@ fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
         "both_marked": s.ears.both_marked,
     });
     if let Some(m) = &s.muzzle {
-        v["muzzle"] = json!({
+        let mut muzzle = json!({
             "base_radius": number(m.base_radius),
             "length": number(m.length),
             "tip_radius": number(m.tip_radius),
@@ -154,18 +179,35 @@ fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
             "blend": number(m.blend),
             "color": m.color.map(hex),
         });
+        if m.jowls > 0.0 {
+            muzzle["jowls"] = number(m.jowls);
+        }
+        v["muzzle"] = muzzle;
     }
     if let Some(n) = &s.nose {
-        v["nose"] = json!({
+        let mut nose = json!({
             "reach": number(n.reach),
             "drop": number(n.drop),
             "width": number(n.width),
             "height": number(n.height),
             "color": hex(n.color),
         });
+        if n.smile {
+            nose["smile"] = true.into();
+        }
+        v["nose"] = nose;
     }
     v["tail"] = match s.tail {
-        Tail::Long { length, fluff } => json!({ "shape": "long", "length": number(length), "fluff": number(fluff) }),
+        Tail::Long { length, fluff, curl, lift } => {
+            let mut tail = json!({ "shape": "long", "length": number(length), "fluff": number(fluff) });
+            if curl > 0.0 {
+                tail["curl"] = number(curl);
+            }
+            if lift.abs() > 1e-6 {
+                tail["lift"] = number(lift);
+            }
+            tail
+        }
         Tail::Puff { size, white } => json!({ "shape": "puff", "size": number(size), "white": white }),
     };
     v["outline"] = json!({ "color": hex(s.outline), "width": number(s.outline_width) });
@@ -175,11 +217,28 @@ type ImageSource<'a> = &'a mut dyn FnMut(&str) -> Result<Vec<u8>, String>;
 type ReadLook = fn(&Obj, ImageSource) -> Look;
 
 fn quadruped(o: &Obj, _: ImageSource) -> Look {
-    let (chub, head) = o.group("body", |o| (o.num("chub", 0.5, 2.0), o.num("head", 0.5, 2.0)));
+    let (chub, head, body_length, leg_length, fluff, head_width, leg_fluff, crown_puff) = o.group("body", |o| {
+        (
+            o.num("chub", 0.5, 2.0),
+            o.num("head", 0.5, 2.0),
+            o.num_or("body_length", 0.7, 1.4, 1.0),
+            o.num_or("leg_length", 0.45, 1.35, 1.0),
+            o.num_or("fluff", 0.0, 1.0, 0.0),
+            o.num_or("head_width", 1.0, 1.45, 1.0),
+            o.num_or("leg_fluff", 0.0, 1.0, 0.0),
+            o.num_or("crown_puff", 0.0, 1.0, 0.0),
+        )
+    });
     let (outline, outline_width) = o.group("outline", |o| (o.color("color"), o.num("width", 0.0, 4.0)));
     Look::Quadruped(Box::new(QuadrupedSpec {
         chub,
         head,
+        body_length,
+        leg_length,
+        fluff,
+        head_width,
+        leg_fluff,
+        crown_puff,
         coat: o.group("coat", |o| Coat {
             pattern: o.choice("pattern", &PATTERNS),
             fur: o.color("fur"),
@@ -206,6 +265,7 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
             drop: o.num("drop", -10.0, 20.0),
             blend: o.num("blend", 0.0, 10.0),
             color: o.maybe_color("color"),
+            jowls: o.num_or("jowls", 0.0, 1.0, 0.0),
         }),
         nose: o.maybe_group("nose", |o| Nose {
             reach: o.num("reach", 0.5, 2.5),
@@ -213,10 +273,16 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
             width: o.num("width", 0.01, 0.6),
             height: o.num("height", 0.01, 0.6),
             color: o.color("color"),
+            smile: o.flag("smile"),
         }),
         tail: o.group("tail", |o| {
             if o.choice("shape", &[("long", true), ("puff", false)]) {
-                Tail::Long { length: o.num("length", 0.1, 2.0), fluff: o.num("fluff", 0.2, 4.0) }
+                Tail::Long {
+                    length: o.num("length", 0.1, 2.0),
+                    fluff: o.num("fluff", 0.2, 4.0),
+                    curl: o.num_or("curl", 0.0, 1.5, 0.0),
+                    lift: o.num_or("lift", -1.2, 1.0, 0.0),
+                }
             } else {
                 Tail::Puff { size: o.num("size", 0.1, 3.0), white: o.flag("white") }
             }

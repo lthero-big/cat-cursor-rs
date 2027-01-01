@@ -18,5 +18,4 @@
 ## 其他
 
 - 字体（DejaVu、Noto CJK 子集）：见 [crates/effects/assets/fonts/NOTICE.md](crates/effects/assets/fonts/NOTICE.md)。
-- 青蛙图片（Noto Emoji）：见 [crates/core/characters/NOTICE.md](crates/core/characters/NOTICE.md)。
 - Rust 依赖按各自的许可证提供，见 `Cargo.lock`。

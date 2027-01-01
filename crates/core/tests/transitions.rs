@@ -57,12 +57,35 @@ fn run(name: &str, c: &Character, secs: f64, f: &dyn Fn(f64, usize) -> MouseSamp
     }
 }
 
+fn sample_picture() -> Character {
+    Character {
+        id: "picture".into(),
+        name: "Picture".into(),
+        word: "POP!".into(),
+        accent: [0.9, 0.7, 0.2],
+        anchor: Anchor { reach: 33.0, scale: 1.0 },
+        look: Look::Picture(PictureSpec {
+            file: "sticker.png".into(),
+            png: Vec::new(),
+            placement: Placement::Centered,
+            outline: [0.98, 0.98, 0.97],
+            outline_width: 1.0,
+        }),
+        outfit: Outfit::default(),
+    }
+}
+
+fn with_picture(ids: &[&str]) -> Vec<Character> {
+    let mut out: Vec<_> = builtins().into_iter().filter(|c| ids.contains(&c.id.as_str())).collect();
+    out.push(sample_picture());
+    out
+}
+
 #[test]
 fn mouse_scripts() {
-    let all = builtins();
     let at = |x: f64, y: f64| MouseSample { p: p2(x, y), ..Default::default() };
-    for id in ["midnight", "frog"] {
-        let c = all.iter().find(|c| c.id == id).unwrap();
+    for c in with_picture(&["midnight", "corgi", "frenchie"]) {
+        let c = &c;
         run("swipe up/down", c, 6.0, &|t, _| at(500.0, 500.0 + if (t % 1.0) < 0.5 { 0.0 } else { 400.0 }));
         run("swipe up/down smooth", c, 6.0, &|t, _| at(500.0, 500.0 + 200.0 * libm::sin(t * 9.0)));
         run("swipe left/right", c, 6.0, &|t, _| at(500.0 + if (t % 1.0) < 0.5 { 0.0 } else { 400.0 }, 500.0));
@@ -118,7 +141,8 @@ fn mouse_scripts() {
 
 #[test]
 fn interruptions_chase_and_food() {
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "frog")) {
+    for c in with_picture(&["midnight", "corgi"]) {
+        let c = &c;
         for act in [Act::Purr, Act::Fall] {
             let mut cat = Follower::new(c.anchor, 7);
             let mut body = Puppet::new(c);
@@ -220,7 +244,8 @@ fn first_frame_between_all_actions() {
 #[test]
 fn typing_transitions_are_smooth() {
     let at = |x: f64, y: f64| MouseSample { p: p2(x, y), ..Default::default() };
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+    for c in with_picture(&["midnight", "bunny", "corgi"]) {
+        let c = &c;
         // 1. 跟随模式：闲置玩具 -> 打字 -> 变速连打 -> 停手收起 -> 再打字 -> 鼠标移动/点击/滚轮打断
         let mut cat = Follower::new(c.anchor, 7);
         cat.size = 0.72;
@@ -266,7 +291,8 @@ fn typing_transitions_are_smooth() {
 
 #[test]
 fn sleep_pause_run_and_bat() {
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "frog")) {
+    for c in with_picture(&["midnight", "shiba"]) {
+        let c = &c;
         run("sleep and chase", c, 91., &|t, _| MouseSample {
             p: if t < 82. { p2(0., 0.) } else { p2(1920., 1080.) },
             ..Default::default()
@@ -277,7 +303,8 @@ fn sleep_pause_run_and_bat() {
 /// 睡醒和晕倒后的每种活动，直到追上光标。
 #[test]
 fn every_wake_activity_is_smooth() {
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "frog")) {
+    for c in with_picture(&["midnight", "bunny", "corgi"]) {
+        let c = &c;
         for (from, waits) in [(Act::Sleep, [0., 1., 1.5, 2.5, 3.5, 5.]), (Act::Fall, [0., 1., 1.5, 2.5, 3.5, 5.])] {
             for (wait, toy) in waits.iter().flat_map(|w| [(w, Plaything::Any), (w, Plaything::None)]) {
                 let mut cat = Follower::new(c.anchor, 5);
@@ -458,7 +485,8 @@ fn idle_moves_enter_finish_and_yield() {
     }
 
     // 真实 Follower 调度下（随机闲置 + 睡醒/晕倒等待 + 移动/点击/打字打断），四足和图片角色均无硬切。
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "bunny" | "puppy" | "frog")) {
+    for c in with_picture(&["midnight", "bunny", "puppy", "corgi", "frenchie"]) {
+        let c = &c;
         let mut cat = Follower::new(c.anchor, 7);
         cat.size = 0.72;
         cat.idle_moves = true;
@@ -674,7 +702,8 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
 /// 桌宠看着光标绕圈、跳到对侧，以及走回原位后转身，画面都不跳。
 #[test]
 fn pet_turns_without_jumps() {
-    for c in builtins().iter().filter(|c| matches!(c.id.as_str(), "midnight" | "puppy" | "frog")) {
+    for c in with_picture(&["midnight", "puppy", "corgi"]) {
+        let c = &c;
         let mut cat = Follower::new(c.anchor, 7);
         cat.size = 0.72;
         cat.idle_moves = true;
@@ -784,5 +813,85 @@ fn typing_front_paws_survive_interruptions() {
     eprintln!("移动、点击、跟随关闭、桌宠关闭、降级落爪、斜向移动 {maxima:?}");
     for (peak, limit) in maxima.into_iter().zip([10., 11.5, 3.6, 2., 6., 11.]) {
         assert!(peak <= limit, "{peak} > {limit}");
+    }
+}
+
+/// 8 只新狗在睡着、睡醒、晕倒和起步过程中，尾巴位置和配色朝向 `up` 都连续变化，不出现硬切或大幅跳变。
+#[test]
+fn new_dogs_tail_position_and_up_stay_smooth_across_sleep_wake_fall_start() {
+    let measure = |id: &str, secs: f64, script: usize| -> (f32, f32, String, String) {
+        let c = builtins().into_iter().find(|c| c.id == id).unwrap();
+        let mut cat = Follower::new(c.anchor, 7);
+        cat.size = 0.72;
+        cat.toy = Plaything::None;
+        let mut body = Puppet::new(&c);
+        cat.jump(p2(500., 500.));
+        body.snap(&cat.state);
+        let mut last: Option<(Act, Vec<[f32; 4]>, Vec<[f32; 4]>)> = None;
+        let (mut max_mv, mut max_deg) = (0.0f32, 0.0f32);
+        let (mut mv_at, mut deg_at) = (String::new(), String::new());
+        for n in 0..(secs * 60.0) as usize {
+            let t = n as f64 / 60.0;
+            let p = if script == 0 {
+                if t < 85.0 { p2(500., 500.) } else { p2(900., 500.) }
+            } else if t > 2.0 && t < 7.0 {
+                p2(500. + 300. * (t * 14.).cos(), 500. + 300. * (t * 14.).sin())
+            } else {
+                p2(500., 500.)
+            };
+            cat.step(DT, &MouseSample { p, ..Default::default() }, &mut body);
+            let Drawing::Rig(r) = body.draw(&cat.state) else { panic!() };
+            let tail: Vec<_> = r.prims.iter().filter(|p| p.info[0] == 9.0).collect();
+            assert!(!tail.is_empty(), "{id} 应有尾巴图元");
+            let ups: Vec<_> = tail.iter().map(|p| p.up).collect();
+            let pos: Vec<_> = tail.iter().map(|p| p.a).collect();
+            if let Some((prev_act, prev_u, prev_p)) = &last {
+                let deg = prev_u
+                    .iter()
+                    .zip(&ups)
+                    .map(|(a, b)| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1., 1.).acos().to_degrees())
+                    .fold(0.0f32, f32::max);
+                let mv = prev_p
+                    .iter()
+                    .zip(&pos)
+                    .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
+                    .fold(0.0f32, f32::max);
+                if mv > max_mv {
+                    max_mv = mv;
+                    mv_at = format!("t={t:.2} {prev_act:?}->{:?}", cat.state.act);
+                }
+                if deg > max_deg {
+                    max_deg = deg;
+                    deg_at = format!("t={t:.2} {prev_act:?}->{:?}", cat.state.act);
+                }
+            }
+            last = Some((cat.state.act, ups, pos));
+        }
+        (max_mv, max_deg, mv_at, deg_at)
+    };
+
+    let (base_sw_mv, base_sw_deg, _, _) = measure("puppy", 100.0, 0);
+    let (base_fall_mv, base_fall_deg, _, _) = measure("puppy", 20.0, 1);
+
+    for id in ["shiba", "corgi", "golden", "husky", "border-collie", "samoyed", "frenchie", "poodle"] {
+        let (sw_mv, sw_deg, sw_mv_at, sw_deg_at) = measure(id, 100.0, 0);
+        assert!(
+            sw_mv <= base_sw_mv + 4.0,
+            "{id} 睡醒尾巴位移 {sw_mv:.1}px ({sw_mv_at}) 明显大于小狗基准 {base_sw_mv:.1}px"
+        );
+        assert!(
+            sw_deg <= base_sw_deg + 12.0,
+            "{id} 睡醒尾巴 up 变化 {sw_deg:.1}° ({sw_deg_at}) 明显大于小狗基准 {base_sw_deg:.1}°"
+        );
+
+        let (fall_mv, fall_deg, fall_mv_at, fall_deg_at) = measure(id, 20.0, 1);
+        assert!(
+            fall_mv <= base_fall_mv + 4.0,
+            "{id} 晕倒/起步尾巴位移 {fall_mv:.1}px ({fall_mv_at}) 明显大于小狗基准 {base_fall_mv:.1}px"
+        );
+        assert!(
+            fall_deg <= base_fall_deg + 20.0,
+            "{id} 晕倒/起步尾巴 up 变化 {fall_deg:.1}° ({fall_deg_at}) 明显大于小狗基准 {base_fall_deg:.1}°"
+        );
     }
 }

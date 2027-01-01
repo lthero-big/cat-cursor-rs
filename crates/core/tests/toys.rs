@@ -274,12 +274,43 @@ fn toy_trajectories_are_smooth_and_poses_match_upstream_happy_eyes() {
 }
 
 #[test]
-fn all_characters_including_frog_play_within_prim_limit() {
-    let all = builtins();
+fn all_characters_including_picture_play_within_prim_limit() {
+    let mut all = builtins();
     let ids: HashSet<&str> = all.iter().map(|c| c.id.as_str()).collect();
-    for required in ["midnight", "marmalade", "fox", "bunny", "bear", "puppy", "hamster", "frog"] {
+    for required in [
+        "midnight",
+        "marmalade",
+        "fox",
+        "bunny",
+        "bear",
+        "puppy",
+        "hamster",
+        "shiba",
+        "corgi",
+        "golden",
+        "husky",
+        "border-collie",
+        "samoyed",
+        "frenchie",
+        "poodle",
+    ] {
         assert!(ids.contains(required), "缺少内置角色 {required}");
     }
+    all.push(Character {
+        id: "sticker".into(),
+        name: "Sticker".into(),
+        word: "POP!".into(),
+        accent: [0.9, 0.7, 0.2],
+        anchor: Anchor { reach: 33.0, scale: 1.0 },
+        look: Look::Picture(PictureSpec {
+            file: "sticker.png".into(),
+            png: Vec::new(),
+            placement: Placement::Centered,
+            outline: [0.98, 0.98, 0.97],
+            outline_width: 1.0,
+        }),
+        outfit: Outfit::default(),
+    });
 
     for c in &all {
         for toy in Toy::ALL {
@@ -287,8 +318,8 @@ fn all_characters_including_frog_play_within_prim_limit() {
             state.play_toy(toy, true);
             let mut puppet = Puppet::new(c);
             let mut rng = Rng::new(13);
-            let mut saw_frog_hop = false;
-            let mut saw_frog_tilt = false;
+            let mut saw_pic_hop = false;
+            let mut saw_pic_tilt = false;
 
             for step in 0..420 {
                 state.step(1.0 / 60.0, &mut rng);
@@ -309,16 +340,16 @@ fn all_characters_including_frog_play_within_prim_limit() {
                     Drawing::Picture(pf) => {
                         assert!(pf.at[0].is_finite() && pf.at[1].is_finite() && pf.rotation.is_finite());
                         if pf.at[1] > ORIGIN.1 + 1.0 {
-                            saw_frog_hop = true;
+                            saw_pic_hop = true;
                         }
                         if pf.rotation.abs() > 0.05 {
-                            saw_frog_tilt = true;
+                            saw_pic_tilt = true;
                         }
                     }
                 }
             }
             if matches!(c.look, Look::Picture(_)) {
-                assert!(saw_frog_hop && saw_frog_tilt, "{} 玩耍时应摇摆跳动", c.id);
+                assert!(saw_pic_hop && saw_pic_tilt, "{} 玩耍时应摇摆跳动", c.id);
             }
         }
     }

@@ -50,7 +50,7 @@ fn main() {
         ("midnight", "CAT", None, -0.94),
         ("bunny", "BUNNY", None, -0.94),
         ("puppy", "PUPPY", None, -0.94),
-        ("frog", "FROG", None, -0.94),
+        ("corgi", "CORGI", None, -0.94),
         ("midnight", "DRESSED CAT", Some(&outfit), -2.55),
         ("bunny", "DRESSED BUNNY", Some(&outfit), -2.55),
         ("puppy", "DRESSED PUPPY", Some(&outfit), -2.55),

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "quadruped",
+  "id": "shiba",
+  "name": "Shiba",
+  "word": "WOOF!",
+  "accent": "E89B48",
+  "anchor": { "reach": 33, "scale": 1 },
+  "body": { "chub": 1.04, "head": 1.04, "fluff": 0.25 },
+  "coat": { "pattern": "urajiro", "fur": "D97C36", "fur2": "FFF4E0" },
+  "eyes": { "color": "24160F", "pupil": "140B07", "pupil_size": 0.88, "size": 0.9 },
+  "ears": { "shape": "pointed", "size": 0.78, "inner": "F2D5B8" },
+  "muzzle": { "base_radius": 10, "length": 18, "tip_radius": 5.5, "drop": 6.5, "blend": 5 },
+  "nose": { "reach": 1.24, "drop": 0.23, "width": 0.14, "height": 0.1, "color": "1A1310", "smile": true },
+  "tail": { "shape": "long", "length": 0.82, "fluff": 1.75, "curl": 0.85 },
+  "outline": { "color": "FAFAF7", "width": 1 }
+}

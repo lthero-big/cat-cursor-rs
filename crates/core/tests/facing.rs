@@ -70,7 +70,7 @@ impl Pet {
 
 #[test]
 fn cursor_in_every_direction() {
-    for id in ["midnight", "puppy", "frog"] {
+    for id in ["midnight", "puppy", "corgi", "frenchie"] {
         // 从各种朝向开始，包括正背对。
         for start in 0..12 {
             for n in 0..24 {

@@ -283,7 +283,7 @@ mod tests {
         let instance = device::instance();
         let (mut gpu, _) = Gpu::new(&instance, false).unwrap();
         let all = cat_core::builtins();
-        for (id, scale) in [("midnight", 0.36), ("midnight", 0.72), ("fox", 1.13), ("frog", 0.72), ("bear", 1.5)] {
+        for (id, scale) in [("midnight", 0.36), ("midnight", 0.72), ("fox", 1.13), ("corgi", 0.72), ("bear", 1.5)] {
             let c = all.iter().find(|c| c.id == id).unwrap();
             let mut scene = Scene::new(c, 1, &Default::default());
             scene.cat.state.play(Act::LeftPaw, true);

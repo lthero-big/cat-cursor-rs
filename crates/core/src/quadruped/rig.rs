@@ -201,18 +201,21 @@ impl Rig<'_> {
             color: rgb(e.color, 1.0),
         });
     }
-    fn leg(&mut self, root: V3, paw: V3, front: bool) {
-        let knee = V3::mix(root, paw, 0.52) + v3(if front { -2.0 } else { 4.0 }, 0.0, 0.0);
-        let foot = paw + v3(3.2, 0.0, 0.0);
+    fn leg(&mut self, root: V3, paw: V3, front: bool, leg_length: f32, leg_fluff: f32) {
+        let bend = leg_length.clamp(0.5, 1.0);
+        let knee = V3::mix(root, paw, 0.52) + v3(if front { -2.0 * bend } else { 4.0 * bend }, 0.0, 0.0);
+        let foot = paw + v3(3.2 * (0.8 + 0.2 * bend), 0.0, 0.0);
         let (r, upper, lower) =
             if front { (8.0, Part::Foreleg, Part::Forelow) } else { (9.4, Part::Hindleg, Part::Hindlow) };
-        self.add((root, r), (knee, 6.7), upper, 6.0, Extra { t1: 0.5, ..UP });
-        self.add((knee, 6.7), (paw, 6.0), lower, 4.0, Extra { t0: 0.5, ..UP });
+        let lf = leg_fluff;
+        self.add((root, r + 1.2 * lf), (knee, 6.7 + 2.0 * lf), upper, 6.0, Extra { t1: 0.5, ..UP });
+        self.add((knee, 6.7 + 2.0 * lf), (paw, 6.0 + 1.4 * lf), lower, 4.0, Extra { t0: 0.5, ..UP });
         self.add((paw, 6.2), (foot, 6.0), Part::Paw, 2.0, UP);
     }
 
-    fn ears(&mut self, shape: EarShape, e: f32) {
+    fn ears(&mut self, shape: EarShape, e: f32, head_width: f32) {
         let back = self.pose.ear_back;
+        let hw = (head_width - 1.0).max(0.0);
         for side in [1.0f32, -1.0] {
             let whole = Extra { up: self.f, side, ..UP };
             let (low, high) = (Extra { t1: 0.5, ..whole }, Extra { t0: 0.5, ..whole });
@@ -235,9 +238,9 @@ impl Rig<'_> {
                     self.add((base, 7.0 * e), (tip, 7.0 * e), Part::Ear, 2.0, whole);
                 }
                 EarShape::Floppy => {
-                    let base = self.on_head(-2.0, side * 13.0, 12.0);
-                    let mid = self.on_head(-3.0 - 6.0 * back, side * 20.0, 6.0);
-                    let tip = self.on_head(-2.0 - 12.0 * back, side * 21.0, 6.0 - 15.0 * e);
+                    let base = self.on_head(-2.0, side * (13.0 + 6.0 * hw), 12.0);
+                    let mid = self.on_head(-3.0 - 6.0 * back, side * (20.0 + 6.0 * hw), 6.0);
+                    let tip = self.on_head(-2.0 - 12.0 * back, side * (21.0 + 6.0 * hw), 6.0 - 15.0 * e);
                     self.add((base, 6.0), (mid, 7.5 * e), Part::Ear, 3.0, low);
                     self.add((mid, 7.5 * e), (tip, 6.0 * e), Part::Ear, 2.0, high);
                 }
@@ -251,13 +254,34 @@ impl Rig<'_> {
                     self.add((base, 10.5), (mid, 6.9), Part::Ear, 6.0, low);
                     self.add((mid, 6.9), (tip, 1.5 + tuck * 3.0), Part::Ear, 5.0, high);
                 }
+                EarShape::Bat => {
+                    // 宽圆大立耳（法斗、柯基、萨摩耶）：耳根靠上外侧且紧收，避免背面漏出黑斑；耳型宽短圆润。
+                    let tuck = self.pose.tuck;
+                    let spread = 10.6 + 13.0 * hw;
+                    let tall = (15.2 - 3.5 * back) * e * (1.0 - tuck * 0.5);
+                    let base = self.on_head(-1.0, side * spread, 9.8);
+                    let mid = self.on_head(-1.8 - 2.5 * back, side * (spread + 2.6 + 1.5 * back), 11.0 + tall * 0.52);
+                    let tip = self.on_head(-2.4 - 6.0 * back, side * (spread + 3.4 + 3.0 * back), 11.2 + tall);
+                    self.add((base, 6.0 * e.sqrt()), (mid, 8.2 * e), Part::Ear, 2.0, low);
+                    self.add((mid, 8.2 * e), (tip, 6.8 * e + tuck * 1.2), Part::Ear, 2.5, high);
+                }
+                EarShape::SemiFlop => {
+                    // 半立折耳（边牧等）：下半段立起，耳尖自然向外前微折，避开耳机头梁。
+                    let tuck = self.pose.tuck;
+                    let tall = (15.5 - 3.5 * back) * e * (1.0 - tuck * 0.5);
+                    let base = self.on_head(-3.0, side * 9.5, 8.0);
+                    let mid = self.on_head(-2.8 - 3.0 * back, side * (12.8 + 2.0 * back), 10.5 + tall);
+                    let tip = self.on_head(1.8 - 8.0 * back, side * (19.5 + 3.0 * back), 9.0 + tall * 0.52);
+                    self.add((base, 8.4), (mid, 6.6 * e.sqrt()), Part::Ear, 5.0, low);
+                    self.add((mid, 6.6 * e.sqrt()), (tip, 4.4 * e), Part::Ear, 3.5, high);
+                }
             }
         }
     }
 
-    fn tail(&mut self, tail: &Tail, hip_r: f32, time: f32) {
+    fn tail(&mut self, tail: &Tail, tail_upright: f32, hip_r: f32, time: f32) {
         let pose = self.pose;
-        let (length, fluff) = match *tail {
+        let (length, fluff, curl, lift) = match *tail {
             Tail::Puff { size, white } => {
                 let n = pose.hip + v3(-hip_r * 0.95, 0.0, 4.0);
                 let part = if white { Part::Trim } else { Part::Tail };
@@ -270,32 +294,119 @@ impl Rig<'_> {
                 );
                 return;
             }
-            Tail::Long { length, fluff } => (length, fluff),
+            Tail::Long { length, fluff, curl, lift } => (length, fluff, curl, lift),
         };
-        const N: usize = 18;
-        let n = N as f32;
+        let c = curl * tail_upright;
+        let mut base = pose.tail_base;
+        if c > 0.0 && base.z < 0.0 {
+            base.z += 5.5 * c.min(1.0);
+        }
+        let mut p = pose.hip + base;
+        let mut el = pose.tail_up;
+        let mut sd = pose.tail_side;
+        let mut curl_scale = 1.0f32;
+        let mut low_k = 0.0f32;
+        if lift.abs() > 1e-6 {
+            // 仅在站立/走跑（tail_up > 0.15）时调整自然尾角，坐姿与趴地保持原贴地姿态。
+            let standing = smooth((pose.tail_up - 0.15) / 0.45);
+            let k = tail_upright * standing;
+            if lift < 0.0 {
+                let drop = (-lift).min(1.2) * k;
+                let s = drop.min(1.0);
+                // 将猫式高竖尾压回水平/略下垂，正面不露出头顶，同时保持自然臀线。
+                el = el * (1.0 - 0.85 * s) - 0.30 * drop;
+                curl_scale = 1.0 - 0.88 * s;
+                base.z -= 1.8 * s;
+                p = pose.hip + base;
+                low_k = s;
+            } else {
+                el += lift * k;
+            }
+        }
+        if c > 0.0 {
+            el += 0.48 * c + (0.25 - pose.tail_up).max(0.0) * 0.55 * c.min(1.0);
+            sd /= 1.0 + 0.42 * c;
+        }
+        let feathered_low = lift < 0.0 && fluff > 1.0;
+        let count = if feathered_low { 14usize } else { 18usize };
+        let n = count as f32;
         let seg = 60.0 * length * (1.0 - pose.tuck * 0.55) / n;
+        let core_fluff = if feathered_low { 1.0 + (fluff - 1.0) * 0.18 } else { fluff };
         let radius = |t: f32| {
             5.2 - 2.2 * t
-                + (fluff - 1.0) * 4.2 * sin(PI * (0.12 + t * 0.86).min(1.0))
+                + (core_fluff - 1.0) * 4.2 * sin(PI * (0.12 + t * 0.86).min(1.0))
                 + if t == 0.0 { 0.8 } else { 0.0 }
         };
-        let mut p = pose.hip + pose.tail_base;
-        let (mut el, mut sd) = (pose.tail_up, pose.tail_side);
-        for i in 0..N {
+        let mut spine_pts = [v3(0.0, 0.0, 0.0); 15];
+        let mut spine_ups = [v3(0.0, 0.0, 0.0); 15];
+        if feathered_low {
+            spine_pts[0] = p;
+            spine_ups[0] = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
+        }
+        for i in 0..count {
             let mut q = p + v3(-cos(el) * cos(sd), cos(el) * sin(sd), sin(el)) * seg;
             if !self.rolling {
                 q.z = q.z.max(4.5);
             }
             let (t0, t1) = (i as f32 / n, (i + 1) as f32 / n);
-            let e = Extra { up: v3(-1.0, 0.0, 0.0), t0, t1, ..UP };
-            self.add((p, radius(t0)), (q, radius(t1)), Part::Tail, if i == 0 { 7.0 } else { 1.5 }, e);
+            // 垂直于每段尾骨轴向的法线：按角色固定的 lift/curl 选择，避免姿势变化时一帧内翻转。
+            let perp_up = v3(sin(el) * cos(sd), -sin(el) * sin(sd), cos(el));
+            let up = if lift < 0.0 {
+                perp_up
+            } else if curl > 0.0 {
+                perp_up * -1.0
+            } else {
+                v3(-1.0, 0.0, 0.0)
+            };
+            let blend = if i == 0 {
+                7.0
+            } else if feathered_low {
+                2.5
+            } else {
+                1.5
+            };
+            let e = Extra { up, t0, t1, ..UP };
+            self.add((p, radius(t0)), (q, radius(t1)), Part::Tail, blend, e);
+            if feathered_low {
+                spine_pts[i + 1] = q;
+                spine_ups[i + 1] = perp_up;
+            }
             p = q;
             // 越靠近尾尖卷得越多，并有一道慢波传过去。
             let w = i as f32 / (n - 1.0);
             let share = 7.0 / n * (0.55 + 0.9 * w);
-            el += pose.tail_curl * 1.16 * share;
+            el += (pose.tail_curl * curl_scale + 0.54 * c) * 1.16 * share;
             sd += (pose.tail_side_curl + pose.tail_wave * sin(time * 3.2 - w * 3.4)) * share;
+        }
+        if feathered_low {
+            // 下垂/水平长毛尾只在下侧挂出羽饰长毛（14 + 4 = 18 段长尾），顶部保持修长顺滑。
+            let f = fluff - 1.0;
+            let plume_scale = low_k * (1.0 - pose.tuck * 0.85);
+            let t_start = 0.50 - 0.36 * low_k;
+            let t_end = 0.92 - 0.06 * low_k;
+            let sample = |arr: &[V3; 15], t: f32| {
+                let s = (t * n).clamp(0.0, n);
+                let i = (s.floor() as usize).min(count - 1);
+                V3::mix(arr[i], arr[i + 1], s - i as f32)
+            };
+            let arch = |u: f32| sin(PI * u.clamp(0.0, 1.0));
+            for j in 0..4usize {
+                let (u0, u1) = (j as f32 / 4.0, (j + 1) as f32 / 4.0);
+                let (t0, t1) = (t_start + (t_end - t_start) * u0, t_start + (t_end - t_start) * u1);
+                let (up0, up1) = (sample(&spine_ups, t0).unit(), sample(&spine_ups, t1).unit());
+                let hang0 = f * 12.0 * plume_scale * arch(u0 * 0.85 + 0.08);
+                let hang1 = f * 12.0 * plume_scale * arch(u1 * 0.85 + 0.08);
+                let mut pa = sample(&spine_pts, t0) - up0 * hang0;
+                let mut pb = sample(&spine_pts, t1) - up1 * hang1;
+                if !self.rolling {
+                    pa.z = pa.z.max(4.5);
+                    pb.z = pb.z.max(4.5);
+                }
+                let r0 = (2.0 + f * 3.8 * arch(u0 * 0.85 + 0.08)) * (0.55 + 0.45 * low_k);
+                let r1 = (2.0 + f * 3.8 * arch(u1 * 0.85 + 0.08)) * (0.55 + 0.45 * low_k);
+                let e = Extra { up: up0, t0, t1, ..UP };
+                self.add((pa, r0), (pb, r1), Part::Tail, 4.5, e);
+            }
         }
     }
 }
@@ -314,8 +425,62 @@ fn flag(on: bool) -> f32 {
     }
 }
 
-pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &State, eyes: Eyes) -> RigFrame {
+/// 按角色的身长、腿长比例微调姿势。默认值 1.0 时原样返回，保证现有角色逐比特不变。
+fn scaled_pose(pose: &Pose, spec: &QuadrupedSpec, state: &State) -> Pose {
+    if (spec.body_length - 1.0).abs() < 1e-6 && (spec.leg_length - 1.0).abs() < 1e-6 {
+        return *pose;
+    }
+    let mut p = *pose;
+    if (spec.body_length - 1.0).abs() >= 1e-6 {
+        let dl = (spec.body_length - 1.0) * (1.0 - pose.tuck * 0.75);
+        let horiz = ((pose.chest.x - pose.hip.x).abs() / 28.0).clamp(0.45, 1.15);
+        let dx_hip = -22.0 * dl * horiz;
+        let dx_front = 6.0 * dl * horiz;
+        p.hip.x += dx_hip;
+        p.hl.x += dx_hip;
+        p.hr.x += dx_hip;
+        p.chest.x += dx_front;
+        p.head.x += dx_front;
+        // 打字或伸爪拨球/光标时前爪已对准目标，不因身长而偏离。
+        let paw_scale = if state.act == Act::Type {
+            0.0
+        } else if let Some((_, _, w)) = state.bat {
+            1.0 - w
+        } else {
+            1.0
+        };
+        p.fl.x += dx_front * paw_scale;
+        p.fr.x += dx_front * paw_scale;
+    }
+    if (spec.leg_length - 1.0).abs() >= 1e-6 {
+        let upright = (1.0 - pose.tuck) * (1.0 - (pose.roll_x.abs() / (PI * 0.5)).min(1.0));
+        let leg_d = (spec.leg_length - 1.0) * upright;
+        let clearance = (pose.hip.z.min(pose.chest.z) - 12.0).max(0.0);
+        let body_dz = clearance * leg_d;
+        let extra_hip_dz = (pose.hip.z - pose.chest.z).max(0.0) * 0.35 * leg_d;
+        p.hip.z += body_dz + extra_hip_dz;
+        p.chest.z += body_dz;
+        p.head.z += body_dz;
+        if pose.chest.z >= 13.0 {
+            p.chest.z = p.chest.z.max(13.0);
+        }
+        if pose.head.z >= 18.0 {
+            p.head.z = p.head.z.max(18.0);
+        }
+    }
+    p
+}
+
+pub(super) fn build(
+    pose: &Pose,
+    tail_upright: f32,
+    spec: &QuadrupedSpec,
+    worn: &Dressed,
+    state: &State,
+    eyes: Eyes,
+) -> RigFrame {
     let time = state.time;
+    let pose = &scaled_pose(pose, spec, state);
     // 头的三个方向
     let ((syaw, cyaw), (sp, cp), (sr, cr)) =
         (sin_cos(pose.head_yaw), sin_cos(pose.head_pitch), sin_cos(pose.head_roll));
@@ -337,26 +502,56 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     };
 
     // 躯干和头
+    let fl = spec.fluff;
     let axis = (pose.chest - pose.hip).unit();
     let back = Extra { up: (v3(-axis.z, 0.0, axis.x) + v3(0.0, 0.0, 0.001)).unit(), ..UP };
     let (hip_r, chest_r) = (pose.hip_r * spec.chub, pose.chest_r * spec.chub);
     r.add((pose.hip, hip_r), (pose.chest, chest_r), Part::Body, 0.0, back);
     let neck = V3::mix(pose.chest, pose.head, 0.6);
-    r.add((pose.chest, chest_r * 0.92), (neck, 13.0 * hs), Part::Neck, 9.0, back);
+    r.add((pose.chest, chest_r * (0.92 + 0.14 * fl)), (neck, (13.0 + 4.8 * fl) * hs), Part::Neck, 9.0, back);
     let crown = Extra { up: r.u, ..UP };
-    let (a, b) = (r.on_head(-1.5, 0.0, 2.0), r.on_head(3.0, 0.0, -3.0));
-    r.add((a, 18.0 * hs), (b, 16.0 * hs), Part::Head, 8.0, crown);
+    let hw = (spec.head_width - 1.0).max(0.0);
+    if hw > 1e-4 {
+        // 宽脸头型（法斗、萨摩耶等）：左右横向胶囊，正面更宽更圆润，仍只占 1 段图元。
+        let half = 17.5 * hw;
+        let rad = (16.8 + 1.2 * fl) * hs;
+        let (a, b) = (r.on_head(0.2, half, -0.4), r.on_head(0.2, -half, -0.4));
+        r.add((a, rad), (b, rad), Part::Head, 7.0, crown);
+    } else {
+        let (a, b) = (r.on_head(-1.5, 0.0, 2.0 + 1.0 * fl), r.on_head(3.0, 0.0, -3.0));
+        r.add((a, (18.0 + 1.5 * fl) * hs), (b, (16.0 + 1.1 * fl) * hs), Part::Head, 8.0, crown);
+    }
+    if spec.crown_puff > 0.0 {
+        // 头顶蓬松毛团（泰迪）：用圆团轮廓表现卷毛蓬头，无需噪点着色。
+        let cp = spec.crown_puff;
+        let top_a = r.on_head(-1.5, 0.0, 12.0);
+        let top_b = r.on_head(-1.5, 0.0, 16.0 * cp);
+        r.add((top_a, 11.4 * cp * hs), (top_b, 10.6 * cp * hs), Part::Head, 2.5, crown);
+        for side in [1.0f32, -1.0] {
+            let sa = r.on_head(-1.0, side * 8.2, 9.5);
+            let sb = r.on_head(-1.2, side * 9.8, 12.5 * cp);
+            r.add((sa, 9.2 * cp * hs), (sb, 8.6 * cp * hs), Part::Head, 2.5, crown);
+        }
+    }
     if let Some(m) = &spec.muzzle {
         let (a, b) = (r.on_head(8.0, 0.0, -6.0), r.on_head(m.length, 0.0, -m.drop));
         r.add((a, m.base_radius * hs), (b, m.tip_radius * hs), Part::Muzzle, m.blend, crown);
+        if m.jowls > 0.0 {
+            let j = m.jowls;
+            for side in [1.0f32, -1.0] {
+                let ja = r.on_head(m.length + 1.2, side * 5.6, -m.drop - 1.5);
+                let jb = r.on_head(m.length - 0.5, side * 7.2, -m.drop - 5.6 * j);
+                r.add((ja, 6.2 * j * hs), (jb, 5.2 * j * hs), Part::Muzzle, 3.0, crown);
+            }
+        }
     }
-    r.ears(spec.ears.shape, spec.ears.size);
+    r.ears(spec.ears.shape, spec.ears.size, spec.head_width);
 
-    r.leg(pose.chest + v3(0.0, 6.0, -3.0), pose.fl, true);
-    r.leg(pose.chest + v3(0.0, -6.0, -3.0), pose.fr, true);
-    r.leg(pose.hip + v3(-1.0, 7.0, -3.0), pose.hl, false);
-    r.leg(pose.hip + v3(-1.0, -7.0, -3.0), pose.hr, false);
-    r.tail(&spec.tail, hip_r, time);
+    r.leg(pose.chest + v3(0.0, 6.0, -3.0), pose.fl, true, spec.leg_length, spec.leg_fluff);
+    r.leg(pose.chest + v3(0.0, -6.0, -3.0), pose.fr, true, spec.leg_length, spec.leg_fluff);
+    r.leg(pose.hip + v3(-1.0, 7.0, -3.0), pose.hl, false, spec.leg_length, spec.leg_fluff);
+    r.leg(pose.hip + v3(-1.0, -7.0, -3.0), pose.hr, false, spec.leg_length, spec.leg_fluff);
+    r.tail(&spec.tail, tail_upright, hip_r, time);
     let paint = r.dress(worn, spec, hip_r, chest_r, time);
     debug_assert!(r.prims.len() <= MAX_PRIMS);
 
@@ -369,7 +564,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     let spinner = if state.act == Act::Loading { frac(time * 1.1) } else { -1.0 };
     // 屁股上的小「x」：跟躯干一起走；长尾角色放在尾根与下腹花纹之间（蓬尾按蓬松度略下移），坐姿温和下移避免埋地，短圆尾按尾球相对臀部比例下移。
     let tail_drop = match spec.tail {
-        Tail::Long { fluff, .. } => 0.08 * (fluff - 1.0).max(0.0),
+        Tail::Long { fluff, lift, .. } => 0.08 * (fluff - 1.0).max(0.0) + if lift < 0.0 { 0.28 } else { 0.0 },
         Tail::Puff { size, .. } => 0.90 * (7.0 * size / hip_r).min(0.55),
     };
     let butt_z = ((-axis.z * 0.25).clamp(-0.15, 0.0) - 0.06 - tail_drop).clamp(-0.56, 0.0);
@@ -385,7 +580,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
     let butt_d2 = (butt_l - butt_u) * inv_s2;
     let uniforms = Uniforms {
         view: [0.0, 0.0, r.prims.len() as f32, time],
-        head_c: hc.with(19.0 * hs),
+        head_c: hc.with((19.0 + 1.4 * fl) * hs),
         head_f: r.view_dir(r.f).with(0.0),
         head_l: r.view_dir(r.l).with(0.0),
         head_u: r.view_dir(r.u).with(0.0),
@@ -402,7 +597,7 @@ pub(super) fn build(pose: &Pose, spec: &QuadrupedSpec, worn: &Dressed, state: &S
         p1: [coat.pattern as u8 as f32, 3.4 * spec.outline_width, eyes as u8 as f32, pose.eye_open],
         p2: [pose.mouth, spinner, spec.eyes.pupil_size, spec.eyes.size],
         p3: [0.17, flag(spec.ears.shape == EarShape::Round), flag(coat.blaze), flag(spec.ears.both_marked)],
-        p4: nose.map_or([0.0; 4], |n| [n.width, n.height, n.drop, 0.0]),
+        p4: nose.map_or([0.0; 4], |n| [n.width, n.height, n.drop, flag(n.smile)]),
         butt: butt_f.with(butt_arm),
         butt_d1: butt_d1.with(0.0),
         butt_d2: butt_d2.with(0.0),

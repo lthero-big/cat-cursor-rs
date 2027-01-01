@@ -34,6 +34,7 @@ const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽�
 pub fn overflow() -> i32 {
     (GROUPS.iter().map(|(_, rows)| rows.len() as i32 + 1).sum::<i32>() + 1 - 10).max(0)
 }
+const CHAR_TOP: i32 = 138;
 impl Studio {
     pub(super) fn paint(&mut self, i: usize, o: &Outfit) {
         let p = &mut self.canvas;
@@ -42,7 +43,30 @@ impl Studio {
         p.hits.clear();
         p.rect(0, 0, 960, 640, 0, PAPER);
         let dressable = !matches!(c.look, Look::Picture(_));
-        if self.page == 1 && dressable {
+        if self.page == 0 {
+            let rows = self.all.len().div_ceil(5) as i32;
+            let max = (152 + rows * 141 - 13 + 16 - 640).max(0);
+            self.scroll = self.scroll.clamp(0, max);
+            for (j, ch) in self.all.iter().enumerate() {
+                let x = 344 + j as i32 % 5 * 121;
+                let y = 152 + j as i32 / 5 * 141 - self.scroll;
+                if y + 128 <= CHAR_TOP || y >= 640 {
+                    continue;
+                }
+                p.panel(x, y, 108, 128, i == j);
+                let hit_h = (640 - y).min(128);
+                if hit_h > 0 {
+                    p.hit(x, y, 108, hit_h, Pick(j));
+                }
+                p.icon(ch, &ch.outfit, x + 54, y + 51, 85, 73);
+                p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
+                if i == j {
+                    p.check(x + 93, y + 15)
+                }
+            }
+            p.cover(320, CHAR_TOP);
+            wardrobe::bar(p, 150, 616 - 150, self.scroll, max);
+        } else if self.page == 1 && dressable {
             // 滚动的内容先画，再用标题栏盖住
             let max = wardrobe::paint(p, c, s, o, self.slot, &mut self.scroll);
             p.cover(320, wardrobe::TOP);
@@ -115,20 +139,6 @@ impl Studio {
         match self.page {
             0 => {
                 p.text(454, 115, &format!("{} 个角色", self.all.len()), 14, MUTED, false);
-                for (j, ch) in self.all.iter().enumerate() {
-                    let x = 344 + j as i32 % 5 * 121;
-                    let y = 152 + j as i32 / 5 * 141;
-                    p.panel(x, y, 108, 128, i == j);
-                    p.hit(x, y, 108, 128, Pick(j));
-                    p.icon(ch, &ch.outfit, x + 54, y + 51, 85, 73);
-                    p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
-                    if i == j {
-                        p.check(x + 93, y + 15)
-                    }
-                }
-                p.dot(352, 595, 8, MUTED);
-                p.text(-352, 595, "i", 11, WHITE, true);
-                p.text(370, 595, "青蛙是图片角色，没有可穿戴服饰的部位。", 14, MUTED, false);
             }
             1 if dressable => {
                 p.button(745, 93, 90, "脱下全部", Clear, false);

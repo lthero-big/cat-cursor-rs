@@ -96,4 +96,4 @@ let saved = outfit.to_json();                         // 用 Outfit::parse 读�
 let style = character.to_json();                      // 毛色、花纹、眼睛和穿戴一起保存
 ```
 
-图片角色（青蛙）不能换装，`wear` 什么也不做。以后的新角色类型自己决定每个部位在身上的位置，四足角色的写在 `quadruped/dress.rs`。
+图片角色不能换装，`wear` 什么也不做。以后的新角色类型自己决定每个部位在身上的位置，四足角色的写在 `quadruped/dress.rs`。
