@@ -855,4 +855,29 @@ fn main() {
         zoom_rows,
         &dir.join("zoom_fixes_3x.png"),
     );
+
+    // 4. 头套与骑士头盔：从侧面转到背面的中间角度 3x 放大图
+    let side_to_back = |o: Outfit| -> Vec<(String, Outfit, State)> {
+        [
+            ("侧偏背 18°", 0.30f32),
+            ("斜背 42°", 0.72),
+            ("近背 66°", 1.15),
+            ("正背 90°", PI / 2.0),
+        ]
+        .into_iter()
+        .map(|(sub, h)| (sub.into(), o.clone(), State::still(Act::Idle, 0.6, h, 1.6)))
+        .collect()
+    };
+    let hood_turn_rows = vec![
+        ("鲨鱼头套 (侧→背)".into(), side_to_back(single("shark-hood"))),
+        ("兔子头套 (侧→背)".into(), side_to_back(single("bunny-hood"))),
+        ("青蛙头套 (侧→背)".into(), side_to_back(single("frog-hood"))),
+        ("骑士头盔 (侧→背)".into(), side_to_back(single("knight-helm"))),
+    ];
+    render_zoom_grid(
+        "头套侧转背中间角度 (3x)",
+        ["侧偏背 18°", "斜背 42°", "近背 66°", "正背 90°"],
+        hood_turn_rows,
+        &dir.join("hoods_side_to_back_3x.png"),
+    );
 }
