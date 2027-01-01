@@ -289,7 +289,7 @@ impl Rig<'_> {
         } else {
             let eye_dir = (self.f * 0.81 + self.l * (side * 0.58)).unit();
             let eye_facing = self.view_dir(eye_dir, m.apply_waddle).z;
-            smooth((-0.20 - eye_facing) / 0.14)
+            smooth((-0.14 - eye_facing) / 0.12)
         };
         if hide <= 1e-4 {
             return (p, r);
