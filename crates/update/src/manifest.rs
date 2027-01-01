@@ -55,6 +55,7 @@ pub(crate) struct Manifest {
     pub file: String,
     pub size: u64,
     pub sha256: String,
+    pub minimum: Option<Version>,
 }
 
 impl Manifest {

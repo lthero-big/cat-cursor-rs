@@ -24,6 +24,7 @@ impl FoodCache {
 
 pub struct Scene<'a> {
     pub character: &'a Character,
+    wardrobe: &'a Wardrobe,
     pub cat: Follower,
     body: Puppet,
     pub alpha: u8,
@@ -34,15 +35,37 @@ impl<'a> Scene<'a> {
     pub fn new(character: &'a Character, seed: u64, settings: &cat_settings::Settings) -> Self {
         let mut cat = Follower::new(character.anchor, seed);
         Self::configure(&mut cat, settings);
-        let mut body = Puppet::new(character);
-        if let Some(value) = settings.outfits.get(&character.id) {
-            if let Ok(outfit) = Outfit::parse(&character.id, value.to_string().as_bytes()) {
-                body.wear(&outfit, Wardrobe::builtin());
-            }
+        Self::from_state(character, Wardrobe::builtin(), cat, 1., settings)
+    }
+
+    fn from_state(
+        character: &'a Character,
+        wardrobe: &'a Wardrobe,
+        cat: Follower,
+        dpi: f64,
+        settings: &cat_settings::Settings,
+    ) -> Self {
+        let mut body = Puppet::with_wardrobe(character, wardrobe);
+        if settings.outfits.contains_key(&character.id) {
+            body.wear(&crate::studio::outfit(settings, character), wardrobe);
         }
         body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         body.snap(&cat.state);
-        Self { character, cat, body, dpi: 1., alpha: (settings.opacity * 255.).round() as u8 }
+        Self { character, wardrobe, cat, body, dpi, alpha: (settings.opacity * 255.).round() as u8 }
+    }
+
+    /// 在帧边界切换完整目录，保留跟随、拖动、动作进度及缩放。
+    pub fn reload<'b>(self, catalog: &'b cat_update::content::Catalog, settings: &cat_settings::Settings) -> Scene<'b> {
+        let character = catalog.selected(&self.character.id);
+        let mut cat = self.cat;
+        cat.anchor = character.anchor;
+        let wardrobe = &catalog.wardrobe;
+        if character.look == self.character.look {
+            let mut body = self.body;
+            body.wear(&crate::studio::outfit(settings, character), wardrobe);
+            return Scene { character, wardrobe, cat, body, dpi: self.dpi, alpha: self.alpha };
+        }
+        Scene::from_state(character, wardrobe, cat, self.dpi, settings)
     }
 
     fn configure(cat: &mut Follower, settings: &cat_settings::Settings) {
@@ -69,14 +92,14 @@ impl<'a> Scene<'a> {
         self.alpha = (settings.opacity * 255.).round() as u8;
         self.body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         if clothes {
-            self.body.wear(&crate::studio::outfit(settings, self.character), Wardrobe::builtin());
+            self.body.wear(&crate::studio::outfit(settings, self.character), self.wardrobe);
         }
     }
     pub fn dress(&mut self, settings: &mut cat_settings::Settings, seed: Option<u64>) {
         if matches!(self.body, Puppet::Picture(..)) {
             return;
         }
-        let wardrobe = Wardrobe::builtin();
+        let wardrobe = self.wardrobe;
         let id = &self.character.id;
         if let Some(seed) = seed {
             let mut outfit = Outfit::random(wardrobe, seed);
@@ -140,7 +163,7 @@ impl<'a> Scene<'a> {
     }
 
     pub fn wear(&mut self, outfit: &Outfit) -> Vec<String> {
-        self.body.wear(outfit, Wardrobe::builtin())
+        self.body.wear(outfit, self.wardrobe)
     }
 
     /// Windows 桌面使用物理像素，跟随、拖动与摇晃阈值使用逻辑坐标。
@@ -278,6 +301,32 @@ pub fn audible(s: &cat_settings::Settings, sound: Sound) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reload_keeps_motion_and_resolves_saved_clothes() {
+        use cat_core::{Slot, Worn};
+        use cat_update::content::{Catalog, BUILTIN};
+        let all = cat_core::builtins();
+        let mut settings = cat_settings::Settings::default();
+        let mut scene = Scene::new(&all[0], 1, &settings);
+        scene.cat.size = 1.27;
+        scene.dpi = 1.5;
+        let mut catalog = Catalog { version: BUILTIN, characters: all.clone(), wardrobe: Wardrobe::builtin().clone() };
+        let mut hat = catalog.wardrobe.in_slot(Slot::Head).next().unwrap().clone();
+        hat.id = "new-hat".into();
+        catalog.wardrobe.overlay(hat, true);
+        let mut outfit = Outfit::default();
+        outfit.set(Slot::Head, Some(Worn::new("new-hat")));
+        settings.outfits.insert(all[0].id.clone(), outfit.to_json());
+        let mut next = scene.reload(&catalog, &settings);
+        assert_eq!(next.cat.size, 1.27);
+        assert_eq!(next.dpi, 1.5);
+        assert!(next.wear(&outfit).is_empty());
+        let removed = Catalog { version: BUILTIN, characters: all.clone(), wardrobe: Wardrobe::builtin().clone() };
+        let mut next = next.reload(&removed, &settings);
+        assert_eq!(next.wear(&outfit).len(), 1);
+        assert_eq!(settings.outfits[&all[0].id], outfit.to_json());
+    }
+
     #[test]
     fn clicks_are_silent_by_default() {
         let mut s = cat_settings::Settings::default();

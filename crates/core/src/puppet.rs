@@ -27,11 +27,14 @@ pub enum Drawing {
 
 impl Puppet {
     pub fn new(c: &Character) -> Self {
+        Self::with_wardrobe(c, Wardrobe::builtin())
+    }
+    pub fn with_wardrobe(c: &Character, wardrobe: &Wardrobe) -> Self {
         let mut p = match &c.look {
             Look::Quadruped(s) => Puppet::Quadruped(Box::new(Quadruped::new((**s).clone()))),
             Look::Picture(s) => Puppet::Picture(s.clone(), None),
         };
-        p.wear(&c.outfit, Wardrobe::builtin());
+        p.wear(&c.outfit, wardrobe);
         p
     }
     /// 换上一整套，替换身上原有的。返回穿不上的服装和原因；图片角色不能换装，什么也不做。

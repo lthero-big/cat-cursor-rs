@@ -269,6 +269,14 @@ impl Wardrobe {
         self.items.push(g);
         Ok(())
     }
+    /// 按 id 合并已验证的内容包，保留原来的排列位置。
+    pub fn overlay(&mut self, g: Garment, newer: bool) {
+        match self.items.iter_mut().find(|old| old.id == g.id) {
+            Some(old) if newer => *old = g,
+            None => self.items.push(g),
+            _ => {}
+        }
+    }
     pub fn items(&self) -> &[Garment] {
         &self.items
     }

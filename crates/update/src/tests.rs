@@ -273,3 +273,46 @@ fn plain_http_is_only_for_local_tests() {
         assert_eq!(Updater::new(config).is_ok(), ok, "{url}");
     }
 }
+
+#[test]
+fn content_power_cuts_keep_last_complete_snapshot() {
+    use content::{Store, BUILTIN};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(
+        Config {
+            app: "deskpaw".into(),
+            exe: root.path().join("demo.exe"),
+            current: Version(1, 0, 0),
+            base_url: content::URL.into(),
+            public_key: key().verifying_key().to_bytes(),
+            download_timeout: Duration::from_secs(5),
+        },
+        BUILTIN,
+    )
+    .unwrap();
+    let dir = root.path().join("input");
+    fs::create_dir_all(dir.join("characters")).unwrap();
+    fs::write(dir.join("characters/cat.json"), include_bytes!("../../core/characters/01-midnight.json")).unwrap();
+    let body = content::pack(&dir).unwrap();
+    let site = |n| {
+        let file = format!("deskpaw-content-{n}.0.0.paw");
+        let json = serde_json::json!({
+            "app": "deskpaw-content", "minimum": "0.1.0", "version": format!("{n}.0.0"),
+            "file": file, "size": body.len(), "sha256": files::hex(&Sha256::digest(&body))
+        })
+        .to_string();
+        let sig = files::hex(&key().sign(json.as_bytes()).to_bytes());
+        Memory(HashMap::from([
+            ("content.manifest".into(), format!("{sig}\n{json}").into_bytes()),
+            (file, body.clone()),
+        ]))
+    };
+    store.refresh(&site(1)).unwrap();
+    for at in 0..=2 {
+        let cut = cut_power(at, || {
+            store.refresh(&site(2)).unwrap();
+        });
+        assert_eq!(cut, at < 2);
+        assert_eq!(store.load().unwrap().version, Version(if cut { 1 } else { 2 }, 0, 0));
+    }
+}
