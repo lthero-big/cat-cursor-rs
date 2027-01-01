@@ -49,6 +49,7 @@ fn builtins_load() {
         "frenchie",
         "poodle",
         "duck",
+        "sleepy-duck",
     ];
     assert_eq!(ids, expected);
     assert!(!ids.contains(&"frog"), "内置青蛙应已移除");
@@ -190,6 +191,7 @@ fn categories_parse_default_and_round_trip() {
         assert_eq!(cats[id], Category::Other, "{id}");
     }
     assert_eq!(cats["duck"], Category::Duck, "duck");
+    assert_eq!(cats["sleepy-duck"], Category::Duck, "sleepy-duck");
 
     // 省略 category 的旧四足文件归为 Other，图片角色归为 Custom
     let mut legacy: Value = serde_json::from_str(FOX).unwrap();
@@ -236,6 +238,10 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
         by_id("duck").color_slots().iter().map(|s| (s.key, s.label)).collect::<Vec<_>>(),
         vec![("fur", "羽毛"), ("fur2", "肚子"), ("bill", "嘴"), ("socks", "脚")]
     );
+    assert_eq!(
+        by_id("sleepy-duck").color_slots().iter().map(|s| (s.key, s.label)).collect::<Vec<_>>(),
+        vec![("fur", "羽毛"), ("fur2", "肚子"), ("mark", "背纹"), ("bill", "嘴"), ("socks", "脚")]
+    );
 
     // 图片角色不支持毛色定制，返回空列表且 set_coat 无副作用
     let pic = Character::parse("sticker.json", PICTURE.as_bytes(), |_| Ok(b"\x89PNG\r\n\x1a\nfake".to_vec())).unwrap();
@@ -245,7 +251,7 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
 
     // 未改过毛色与改后再恢复默认，Uniforms 逐比特一致；未知/被移除的部位键安全忽略（含两足柯尔鸭）
     let state = State::still(Act::Walk, 0.4, -0.85, 1.6);
-    for id in ["marmalade", "shiba", "hamster", "midnight", "duck"] {
+    for id in ["marmalade", "shiba", "hamster", "midnight", "duck", "sleepy-duck"] {
         let c = by_id(id);
         let mut p = Puppet::new(c);
         p.snap(&state);
@@ -261,7 +267,7 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
     }
 
     // 极端深毛色下：黑眼角色（含柯尔鸭）睁眼、闭眼、晕倒、默认鼻头/微笑嘴角都自动拉开对比
-    for id in ["shiba", "duck"] {
+    for id in ["shiba", "duck", "sleepy-duck"] {
         let c = by_id(id);
         let mut p = Puppet::new(c);
         p.set_coat([("fur", [0.02, 0.02, 0.02]), ("fur2", [0.02, 0.02, 0.02])]);
@@ -283,7 +289,7 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
 fn generic_body_parts_parse_round_trip_validate_and_stay_out_of_builtins() {
     // 1. 内置角色列表不变，不含测试用的五种新动物，且现有内置角色均不使用扩展着色器。
     let all = builtins();
-    assert_eq!(all.len(), 20);
+    assert_eq!(all.len(), 21);
     for id in ["beaver", "shark", "crocodile", "panda", "cabbage-dog", "cabbage-dog-a"] {
         assert!(!all.iter().any(|c| c.id == id), "正式角色列表不应出现 {id}");
     }

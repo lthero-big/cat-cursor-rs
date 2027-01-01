@@ -1525,13 +1525,16 @@ fn coat_customization_pixel_identity_and_extreme_contrast() {
         ("hamster", 0xffffffu32),
         ("duck", 0x050505u32),
         ("duck", 0xffffffu32),
+        ("sleepy-duck", 0x050505u32),
+        ("sleepy-duck", 0xffffffu32),
     ] {
         let c = by_id(id);
         let bg = hex_rgb(coat_hex);
         let overrides = [("fur", bg), ("fur2", bg), ("inner", bg)];
+        let is_duck = matches!(id, "duck" | "sleepy-duck");
         for (act_name, act, t) in [
             ("open", Act::Idle, 0.6),
-            ("closed", if id == "duck" { Act::Stretch } else { Act::Sleep }, if id == "duck" { 0.65 } else { 1.4 }),
+            ("closed", if is_duck { Act::Stretch } else { Act::Sleep }, if is_duck { 0.65 } else { 1.4 }),
             ("happy", Act::Purr, 0.5),
             ("dizzy", Act::Fall, 1.2),
             ("meow", Act::Meow, 0.45),
@@ -1889,6 +1892,711 @@ fn call_duck_cloaks_and_eyepatch_stay_clean_in_motion() {
                     assert!(!border || p[3] < 128, "{cloak} {act:?} h={heading:.2} 被画布切掉");
                 }
                 assert_eq!(pieces(&img), 1, "{cloak} {act:?} h={heading:.2} 断开");
+            }
+        }
+    }
+}
+
+#[test]
+fn sleepy_duck_beak_eyepatch_outfits_and_cloaks_stay_clean_in_motion() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let duck = builtins().into_iter().find(|c| c.id == "sleepy-duck").unwrap();
+    let wdb = Wardrobe::builtin();
+
+    // 1. 斜侧面嘴边缘干净（嘴部橙色区域为单一连通块，无嘴角零碎橙点）
+    let bare = Outfit::default();
+    for heading in [-0.55f32, -0.85, 0.0, 0.55] {
+        let st = State::still(Act::Idle, 0.6, heading, 1.6);
+        let img = gpu.dressed(&duck, &bare, wdb, &st, 2.0).unwrap().0;
+        let (iw, ih) = img.dimensions();
+        // 仅统计头部区域（上半身）内的橙色嘴部像素，排除脚蹼
+        let head_y_max = (ih as f32 * 0.62) as u32;
+        let mut mask = vec![false; (iw * head_y_max) as usize];
+        for y in 0..head_y_max {
+            for x in 0..iw {
+                let p = img.get_pixel(x, y);
+                if p[3] > 220 && p[0] > 180 && p[1] > 65 && p[1] < 165 && p[2] < 85 && p[0] > p[1].saturating_add(55) {
+                    mask[(y * iw + x) as usize] = true;
+                }
+            }
+        }
+        let mut visited = vec![false; mask.len()];
+        let mut comps = Vec::new();
+        for start in 0..mask.len() {
+            if !mask[start] || visited[start] {
+                continue;
+            }
+            let mut stack = vec![start];
+            visited[start] = true;
+            let mut count = 0usize;
+            while let Some(idx) = stack.pop() {
+                count += 1;
+                let x = idx as u32 % iw;
+                let y = idx as u32 / iw;
+                for (dx, dy) in [(-1i32, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if nx >= 0 && ny >= 0 && (nx as u32) < iw && (ny as u32) < head_y_max {
+                        let ni = (ny as u32 * iw + nx as u32) as usize;
+                        if mask[ni] && !visited[ni] {
+                            visited[ni] = true;
+                            stack.push(ni);
+                        }
+                    }
+                }
+            }
+            comps.push(count);
+        }
+        comps.sort_unstable_by(|a, b| b.cmp(a));
+        assert!(!comps.is_empty() && comps[0] > 120, "困困鸭 h={heading:.2} 嘴部未渲染");
+        let stray: usize = comps.iter().skip(1).sum();
+        assert!(stray <= 2, "困困鸭 h={heading:.2} 嘴角出现零碎橙点：{comps:?}");
+    }
+
+    // 2. 海盗眼罩：睁眼/开心/闭眼/晕倒四态完整盖住右眼 + 背面绕脑后连续绑带
+    let mut red_ep = Outfit::default();
+    red_ep.set(
+        Slot::Eyes,
+        Some(Worn { item: "eyepatch".into(), colors: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] }),
+    );
+    for (label, act, t) in [
+        ("open", Act::Idle, 0.0),
+        ("happy", Act::Purr, 0.3),
+        ("closed", Act::Stretch, 0.6),
+        ("dizzy", Act::Fall, 0.3),
+    ] {
+        for (hlabel, h) in [("front", -PI / 2.0), ("right34", -0.85), ("rightside", 0.0)] {
+            let mut st = State::still(act, t, h, 1.6);
+            if act == Act::Fall && t < 0.8 {
+                let spin = st.spin();
+                st.heading -= spin;
+            }
+            let img_bare = gpu.dressed(&duck, &bare, wdb, &st, 1.5).unwrap().0;
+            let img_red = gpu.dressed(&duck, &red_ep, wdb, &st, 1.5).unwrap().0;
+            let (iw, _ih) = img_bare.dimensions();
+            let dark: Vec<(u32, u32)> = img_bare
+                .enumerate_pixels()
+                .filter(|(_, _, p)| p[3] > 200 && p[0] < 95 && p[1] < 95 && p[2] < 95)
+                .map(|(x, y, _)| (x, y))
+                .collect();
+            assert!(!dark.is_empty(), "困困鸭裸眼未渲染：{label} {hlabel}");
+            let x_cut = if hlabel == "rightside" {
+                iw
+            } else {
+                let lo = dark.iter().map(|&(x, _)| x).min().unwrap();
+                let hi = dark.iter().map(|&(x, _)| x).max().unwrap();
+                (lo + hi) / 2
+            };
+            let (mut total, mut uncovered) = (0usize, 0usize);
+            for &(x, y) in &dark {
+                if x > x_cut {
+                    continue;
+                }
+                total += 1;
+                let pr = img_red.get_pixel(x, y);
+                if pr[0] < 130 && pr[1] < 130 {
+                    uncovered += 1;
+                }
+            }
+            assert!(total > 0, "未采样到困困鸭右眼：{label} {hlabel}");
+            assert!(
+                uncovered <= 3,
+                "困困鸭海盗眼罩未盖住右眼（{label} {hlabel}）：漏出 {uncovered}/{total} 像素"
+            );
+        }
+    }
+    let back_st = State::still(Act::Idle, 0.0, PI / 2.0, 1.6);
+    let back_red = gpu.dressed(&duck, &red_ep, wdb, &back_st, 1.5).unwrap().0;
+    let strap_xs: Vec<u32> = back_red
+        .enumerate_pixels()
+        .filter(|(_, _, p)| p[3] > 200 && p[1] > 150 && p[0] < 90 && p[2] < 90)
+        .map(|(x, _, _)| x)
+        .collect();
+    assert!(strap_xs.len() > 60, "困困鸭海盗眼罩背面绑带像素过少：{}", strap_xs.len());
+    let span = strap_xs.iter().max().unwrap() - strap_xs.iter().min().unwrap();
+    assert!(span >= 35, "困困鸭海盗眼罩背面绑带未连续绕过脑后：横跨仅 {span}px");
+
+    // 3. 巫师斗篷与大披风：走/跑（6 个时刻）+ 坐/睡/伸懒腰/打滚/晕倒/拖起/进食/打字 × 8 个朝向不越界不穿模
+    let headings8: [f32; 8] = std::array::from_fn(|i| -PI + i as f32 * PI / 4.0);
+    for cloak in ["wizard-cloak", "grand-cloak"] {
+        let mut outfit = Outfit::default();
+        // 使用非黄色滚边色以区分斗篷金边（#F2C53D）与困困鸭黄毛（#F6CE4B），确保只检测真实羽毛穿模
+        let body_col = if cloak == "grand-cloak" { [0.65, 0.08, 0.10] } else { [0.22, 0.19, 0.45] };
+        outfit.set(Slot::Back, Some(Worn { item: cloak.into(), colors: vec![body_col, [0.0, 0.85, 0.95]] }));
+        let is_cloak_px = |p: [u8; 4]| {
+            if p[3] < 220 {
+                return false;
+            }
+            if cloak == "grand-cloak" {
+                p[0] > 95 && p[2] < 80 && p[0] > p[1].saturating_add(45)
+            } else {
+                p[2] > 70 && p[2] > p[1].saturating_add(20) && p[0] < 130
+            }
+        };
+        let is_yellow_fur = |p: [u8; 4]| p[3] > 220 && p[0] > 200 && p[1] > 165 && p[2] < 120;
+
+        for act in [Act::Walk, Act::Run] {
+            for phase_i in 0..6 {
+                let ph = phase_i as f32 / 6.0;
+                for heading in headings8 {
+                    let mut st = State::still(act, 0.35, heading, 1.6);
+                    st.phase = ph;
+                    let img = gpu.dressed(&duck, &outfit, wdb, &st, 1.0).unwrap().0;
+                    assert_eq!(pieces(&img), 1, "困困鸭 {cloak} {act:?} ph={ph:.2} h={heading:.2} 断开");
+                    if heading.abs() < 0.01 || (heading - PI / 2.0).abs() < 0.01 {
+                        let (iw, ih) = img.dimensions();
+                        let mut y_min = ih;
+                        let mut y_max = 0u32;
+                        for y in 0..ih {
+                            for x in 0..iw {
+                                if is_cloak_px(img.get_pixel(x, y).0) {
+                                    y_min = y_min.min(y);
+                                    y_max = y_max.max(y);
+                                }
+                            }
+                        }
+                        let y_body = y_min
+                            + (y_max.saturating_sub(y_min))
+                                * if (heading - PI / 2.0).abs() < 0.01 { 22 } else { 44 }
+                                / 100;
+                        let mut enclosed_yellow = 0usize;
+                        for y in y_body..=y_max {
+                            let mut xs = (iw, 0u32);
+                            for x in 0..iw {
+                                if is_cloak_px(img.get_pixel(x, y).0) {
+                                    xs.0 = xs.0.min(x);
+                                    xs.1 = xs.1.max(x);
+                                }
+                            }
+                            if xs.1 > xs.0 + 10 {
+                                let x_end = if (heading - PI / 2.0).abs() < 0.01 {
+                                    xs.1 - 3
+                                } else {
+                                    xs.0 + (xs.1 - xs.0) * 72 / 100
+                                };
+                                for x in (xs.0 + 3)..x_end {
+                                    if is_yellow_fur(img.get_pixel(x, y).0) {
+                                        enclosed_yellow += 1;
+                                    }
+                                }
+                            }
+                        }
+                        assert!(
+                            enclosed_yellow <= 4,
+                            "困困鸭 {cloak} {act:?} ph={ph:.2} h={heading:.2} 披风内部穿出黄色羽毛：{enclosed_yellow}px"
+                        );
+                    }
+                }
+            }
+        }
+
+        for (act, t) in [
+            (Act::Sit, 0.5),
+            (Act::Sleep, 1.2),
+            (Act::Stretch, 0.6),
+            (Act::Roll, 0.4),
+            (Act::Fall, 1.4),
+            (Act::Lift, 0.3),
+            (Act::Eat, 0.5),
+            (Act::Type, 0.4),
+        ] {
+            for heading in headings8 {
+                let mut st = State::still(act, t, heading, 1.6);
+                if act == Act::Roll {
+                    st.roll_angle = 2.2;
+                }
+                let img = gpu.dressed(&duck, &outfit, wdb, &st, 1.0).unwrap().0;
+                let (iw, ih) = img.dimensions();
+                for (x, y, p) in img.enumerate_pixels() {
+                    let border = x == 0 || y == 0 || x + 1 == iw || y + 1 == ih;
+                    assert!(!border || p[3] < 128, "困困鸭 {cloak} {act:?} h={heading:.2} 被画布切掉");
+                }
+                assert_eq!(pieces(&img), 1, "困困鸭 {cloak} {act:?} h={heading:.2} 断开");
+            }
+        }
+    }
+
+    // 4. 全部单品和套装均可正常穿戴渲染且不越界
+    let pose = State::still(Act::Idle, 0.6, -0.85, 1.6);
+    for item in wdb.items() {
+        let mut o = Outfit::default();
+        if let Some(req) = &item.requires {
+            if let Some(def) = &req.default {
+                o.set(req.slot, Some(Worn::new(def)));
+            }
+        }
+        o.set(item.slot, Some(Worn::new(&item.id)));
+        let img = gpu.dressed(&duck, &o, wdb, &pose, 1.0).unwrap().0;
+        let (iw, ih) = img.dimensions();
+        for (x, y, p) in img.enumerate_pixels() {
+            let border = x == 0 || y == 0 || x + 1 == iw || y + 1 == ih;
+            assert!(!border || p[3] < 128, "困困鸭单品 {} 越界", item.id);
+        }
+    }
+    for set in cat_core::builtin_sets() {
+        let img = gpu.dressed(&duck, &set.outfit, wdb, &pose, 1.0).unwrap().0;
+        let (iw, ih) = img.dimensions();
+        for (x, y, p) in img.enumerate_pixels() {
+            let border = x == 0 || y == 0 || x + 1 == iw || y + 1 == ih;
+            assert!(!border || p[3] < 128, "困困鸭套装 {} 越界", set.id);
+        }
+    }
+}
+
+/// 回归测试 1：困困鸭（B 版）嘴部正面保持圆厚圆角长方形（无顶凹口、无心形收窄），
+/// 斜侧/侧面/走/跑/坐/张嘴均单一连通且轮廓光滑凸弧（无锯齿、无三处小鼓包）。
+#[test]
+fn sleepy_duck_bill_shape_and_smoothness_across_motions() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let sleepy = builtins().into_iter().find(|c| c.id == "sleepy-duck").unwrap();
+    let wdb = Wardrobe::builtin();
+    let bare = Outfit::default();
+
+    let bill_mask = |img: &RgbaImage, st: &State, scale: f32| -> (Vec<bool>, u32, u32) {
+        let (iw, ih) = img.dimensions();
+        let mut p = cat_core::Puppet::new(&sleepy);
+        p.snap(st);
+        let Drawing::Rig(rig) = p.draw(st) else { panic!() };
+        let (mut bx0, mut bx1, mut by0, mut by1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for pr in &rig.prims {
+            if (pr.info[0] - 11.0).abs() < 0.1 || (pr.info[0] - 10.0).abs() < 0.1 {
+                for pt in [pr.a, pr.b] {
+                    let r = pt[3] + 2.0;
+                    bx0 = bx0.min((pt[0] - r) * scale);
+                    bx1 = bx1.max((pt[0] + r) * scale);
+                    by0 = by0.min((220.0 - (pt[1] + r)) * scale);
+                    by1 = by1.max((220.0 - (pt[1] - r)) * scale);
+                }
+            }
+        }
+        let x_lo = (bx0.floor() as i32).clamp(0, iw as i32) as u32;
+        let x_hi = (bx1.ceil() as i32).clamp(0, iw as i32) as u32;
+        let y_lo = (by0.floor() as i32).clamp(0, ih as i32) as u32;
+        let y_hi = (by1.ceil() as i32).clamp(0, ih as i32) as u32;
+        let mut mask = vec![false; (iw * y_hi) as usize];
+        for y in y_lo..y_hi {
+            for x in x_lo..x_hi {
+                let px = img.get_pixel(x, y);
+                if px[3] > 220 && px[0] > 160 && px[1] > 50 && px[1] < 165 && px[2] < 85 && px[0] > px[1].saturating_add(50) {
+                    mask[(y * iw + x) as usize] = true;
+                }
+            }
+        }
+        (mask, iw, y_hi)
+    };
+
+    let check_single_component = |label: &str, mask: &[bool], iw: u32, ih: u32| -> (u32, u32, u32, u32) {
+        let mut vis = vec![false; mask.len()];
+        let mut comps = Vec::new();
+        let (mut x0, mut x1, mut y0, mut y1) = (iw, 0u32, ih, 0u32);
+        for s in 0..mask.len() {
+            if !mask[s] || vis[s] {
+                continue;
+            }
+            let mut st = vec![s];
+            vis[s] = true;
+            let mut cnt = 0usize;
+            while let Some(i) = st.pop() {
+                cnt += 1;
+                let x = i as u32 % iw;
+                let y = i as u32 / iw;
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+                y0 = y0.min(y);
+                y1 = y1.max(y);
+                for (dx, dy) in [(-1i32, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if nx >= 0 && ny >= 0 && (nx as u32) < iw && (ny as u32) < ih {
+                        let ni = (ny as u32 * iw + nx as u32) as usize;
+                        if mask[ni] && !vis[ni] {
+                            vis[ni] = true;
+                            st.push(ni);
+                        }
+                    }
+                }
+            }
+            comps.push(cnt);
+        }
+        comps.sort_unstable_by(|a, b| b.cmp(a));
+        assert!(!comps.is_empty() && comps[0] > 180, "{label} 嘴部未渲染：{comps:?}");
+        let stray: usize = comps.iter().skip(1).sum();
+        assert!(stray <= 2, "{label} 嘴部出现零碎橙点：{comps:?}");
+        (x0, x1, y0, y1)
+    };
+
+    // 正面（站立/坐姿/走路/跑步）：圆角长方形（顶边平直无凹口、下边饱满不收成心形）
+    for (label, act, ph) in [
+        ("front-idle", Act::Idle, 0.0f32),
+        ("front-sit", Act::Sit, 0.0),
+        ("front-walk", Act::Walk, 0.25),
+        ("front-run", Act::Run, 0.35),
+    ] {
+        let mut st = State::still(act, 0.5, -PI / 2.0, 1.6);
+        st.phase = ph;
+        let img = gpu.dressed(&sleepy, &bare, wdb, &st, 2.5).unwrap().0;
+        let (mask, iw, ih) = bill_mask(&img, &st, 2.5);
+        let (x0, x1, y0, y1) = check_single_component(label, &mask, iw, ih);
+        let bw = (x1 - x0 + 1) as f32;
+        let bh = (y1 - y0 + 1) as f32;
+        let aspect = bw / bh;
+        assert!(
+            (1.40..=1.82).contains(&aspect),
+            "{label} 嘴部宽高比偏离圆角长方形：{bw:.0}x{bh:.0} ({aspect:.2})"
+        );
+        // 顶边中段（25%..75% 宽度）高度差 <= 2px，杜绝心形顶凹口
+        let mid_l = x0 + (bw * 0.25) as u32;
+        let mid_r = x1 - (bw * 0.25) as u32;
+        let mut top_min = ih;
+        let mut top_max = 0u32;
+        for x in mid_l..=mid_r {
+            if let Some(ty) = (y0..=y1).find(|&y| mask[(y * iw + x) as usize]) {
+                top_min = top_min.min(ty);
+                top_max = top_max.max(ty);
+            }
+        }
+        assert!(
+            top_max.saturating_sub(top_min) <= 2,
+            "{label} 嘴部顶边中段出现凹口：top_y ∈ [{top_min}, {top_max}]"
+        );
+        // 距底 25% 处宽度 >= 最大宽度的 85%，杜绝下窄心形
+        let bot_y = y1 - (bh * 0.25) as u32;
+        let row_xs: Vec<u32> = (x0..=x1).filter(|&x| mask[(bot_y * iw + x) as usize]).collect();
+        let bot_w = (*row_xs.last().unwrap() - *row_xs.first().unwrap() + 1) as f32;
+        assert!(
+            bot_w >= bw * 0.85,
+            "{label} 嘴部下方收窄过尖像心形：bot_w={bot_w:.0} vs bw={bw:.0}"
+        );
+    }
+
+    // 2. 五朝向（-1.57, -1.2, -0.8, -0.3, 0.3）× 站/走/跑/坐/吃/张嘴：
+    //    在 4.0× 直接渲染上同时检验水平扫描、垂直顶/底轮廓单峰凸性与局部二阶曲率（能直接抓到斜侧尖角、靠脸台阶与侧面波浪）
+    for (alabel, act, t, ph) in [
+        ("idle", Act::Idle, 0.6f32, 0.0f32),
+        ("walk", Act::Walk, 0.3, 0.25),
+        ("run", Act::Run, 0.3, 0.35),
+        ("sit", Act::Sit, 0.5, 0.0),
+        ("eat", Act::Eat, 0.45, 0.0),
+        ("meow", Act::Meow, 0.45, 0.0),
+    ] {
+        for heading in [-1.57f32, -1.2, -0.8, -0.3, 0.3] {
+            let label = format!("{alabel}@h={heading:.2}");
+            let mut st = State::still(act, t, heading, 1.6);
+            st.phase = ph;
+            let img = gpu.dressed(&sleepy, &bare, wdb, &st, 4.0).unwrap().0;
+        let (mask, iw, ih) = bill_mask(&img, &st, 4.0);
+        if act == Act::Eat {
+            // 进食低头时橙色鸭蹼紧贴嘴部外侧，仅校验主嘴块完整存在，其余姿态严格校验单连通无零碎橙点
+            assert!(mask.iter().filter(|&&b| b).count() > 200, "{label} 嘴部未渲染");
+            continue;
+        }
+        let (x0, x1, y0, y1) = check_single_component(&label, &mask, iw, ih);
+
+        if act == Act::Meow {
+            continue;
+        }
+
+            // (a) 水平扫描（排除最顶/最底 4px 脸颊圆弧交界）：每行单一连续区间，左右轮廓无多次凹凸震荡
+            let mut lefts = Vec::new();
+            let mut rights = Vec::new();
+            for y in (y0 + 4)..=(y1.saturating_sub(5)) {
+                let mut runs = 0usize;
+                let mut in_run = false;
+                let (mut rl, mut rr) = (iw, 0u32);
+                for x in x0..=x1 {
+                    let on = mask[(y * iw + x) as usize];
+                    if on {
+                        rl = rl.min(x);
+                        rr = rr.max(x);
+                    }
+                    if on && !in_run {
+                        runs += 1;
+                        in_run = true;
+                    } else if !on {
+                        in_run = false;
+                    }
+                }
+                if runs > 0 {
+                    assert_eq!(runs, 1, "{label} y={y} 嘴部水平扫描出现断裂/凹口");
+                    lefts.push(rl as i32);
+                    rights.push(rr as i32);
+                }
+            }
+
+            // (b) 垂直扫描（列方向顶边 top_y(x) 与底边 bot_y(x)）：
+            //     严格检验无顶凹口/底凹口（每列单一连续区间）、无侧面波浪（反转次数 <= 1）且无斜侧尖角/靠脸台阶（二阶差分受限）
+            let mut tops = Vec::new();
+            let mut bots = Vec::new();
+            for x in (x0 + 4)..=(x1.saturating_sub(4)) {
+                let mut runs = 0usize;
+                let mut in_run = false;
+                let (mut yt, mut yb) = (ih, 0u32);
+                for y in y0..=y1 {
+                    let on = mask[(y * iw + x) as usize];
+                    if on {
+                        yt = yt.min(y);
+                        yb = yb.max(y);
+                    }
+                    if on && !in_run {
+                        runs += 1;
+                        in_run = true;
+                    } else if !on {
+                        in_run = false;
+                    }
+                }
+                if runs > 0 {
+                    assert_eq!(runs, 1, "{label} x={x} 嘴部垂直扫描出现凹口/分叉");
+                    tops.push(yt as i32);
+                    bots.push(yb as i32);
+                }
+            }
+
+            let count_reversals = |vals: &[i32]| -> usize {
+                let mut dir = 0i32;
+                let mut rev = 0usize;
+                let mut prev = vals[0];
+                for &v in vals.iter().skip(1) {
+                    let d = v - prev;
+                    if d.abs() >= 2 {
+                        let s = d.signum();
+                        if dir != 0 && s != dir {
+                            rev += 1;
+                        }
+                        dir = s;
+                        prev = v;
+                    }
+                }
+                rev
+            };
+            assert!(
+                count_reversals(&lefts) <= 1 && count_reversals(&rights) <= 1,
+                "{label} 嘴部左右外轮廓出现多处鼓包/台阶：left={lefts:?} right={rights:?}"
+            );
+            assert!(
+                count_reversals(&tops) <= 1 && count_reversals(&bots) <= 1,
+                "{label} 嘴部上下外轮廓出现波浪/折角/凹口：tops={tops:?} bots={bots:?}"
+            );
+
+            // 顶边与底边局部二阶差分检验（步长 k=5px，避开最靠脸颊交界圆弧 6px）：
+            // 若顶/底边中段存在尖角、折角或小台阶，局部斜率突变会产生 >= 6px 的二阶尖峰
+            let k = 5usize;
+            if tops.len() > 2 * k + 12 {
+                let max_kink = |vals: &[i32]| -> i32 {
+                    ((k + 6)..(vals.len() - k - 6))
+                        .map(|i| (vals[i + k] - 2 * vals[i] + vals[i - k]).abs())
+                        .max()
+                        .unwrap_or(0)
+                };
+                let tk = max_kink(&tops);
+                let bk = max_kink(&bots);
+                assert!(
+                    tk <= 5 && bk <= 5,
+                    "{label} 嘴部顶/底轮廓出现尖角或台阶：top_kink={tk} bot_kink={bk} tops={tops:?}"
+                );
+            }
+        }
+    }
+}
+
+/// 回归测试 2：条纹短袖在正面走路与跑步完整周期（含 phase 1.6 与 3.1）下，
+/// 两只鸭子均无竖直接缝、无错位条纹，也无肚左下大块无条纹白块。
+#[test]
+fn biped_striped_shirt_has_no_vertical_seam_or_blank_patch_in_walk_and_run() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let wdb = Wardrobe::builtin();
+    let mut outfit = Outfit::default();
+    outfit.set(Slot::Body, Some(Worn::new("striped-shirt")));
+    outfit.set(Slot::Eyes, Some(Worn::new("round-glasses")));
+    outfit.set(Slot::Feet, Some(Worn::new("sneakers")));
+
+    let is_stripe_blue = |p: [u8; 4]| p[3] > 220 && p[2] > 95 && p[2] > p[0].saturating_add(30);
+
+    for duck_id in ["sleepy-duck", "duck"] {
+        let ch = builtins().into_iter().find(|c| c.id == duck_id).unwrap();
+        let mut cases: Vec<(Act, f32)> = (0..12).map(|i| (Act::Run, i as f32 / 12.0)).collect();
+        cases.push((Act::Run, 1.6));
+        cases.push((Act::Run, 3.1));
+        cases.push((Act::Run, 4.7));
+        for i in 0..8 {
+            cases.push((Act::Walk, i as f32 / 8.0));
+        }
+        for (act, phase) in cases {
+            let mut st = State::still(act, 0.35, -1.57, 1.6);
+            st.phase = phase;
+            let img = gpu.dressed(&ch, &outfit, wdb, &st, 1.5).unwrap().0;
+            let (iw, ih) = img.dimensions();
+
+            // 定位条纹衫蓝色像素包围盒（躯干区，排除头部下方以上和鞋）
+            let mut bx0 = iw;
+            let mut bx1 = 0u32;
+            let mut by0 = ih;
+            let mut by1 = 0u32;
+            let mut blue_cnt = 0usize;
+            for y in (ih * 42 / 100)..(ih * 78 / 100) {
+                for x in (iw * 30 / 100)..(iw * 70 / 100) {
+                    if is_stripe_blue(img.get_pixel(x, y).0) {
+                        bx0 = bx0.min(x);
+                        bx1 = bx1.max(x);
+                        by0 = by0.min(y);
+                        by1 = by1.max(y);
+                        blue_cnt += 1;
+                    }
+                }
+            }
+            assert!(blue_cnt > 120, "{duck_id} {act:?} ph={phase:.2} 未采样到条纹衫");
+            let cx = (bx0 + bx1) / 2;
+            let cy = (by0 + by1) / 2;
+
+            // 1) 下半区左右蓝色条纹像素应对称均衡，不能出现左下角大块无条纹白块
+            let (mut bl_left, mut bl_right) = (0usize, 0usize);
+            for y in cy..=by1 {
+                for x in bx0..cx {
+                    if is_stripe_blue(img.get_pixel(x, y).0) {
+                        bl_left += 1;
+                    }
+                }
+                for x in cx..=bx1 {
+                    if is_stripe_blue(img.get_pixel(x, y).0) {
+                        bl_right += 1;
+                    }
+                }
+            }
+            let lo = bl_left.min(bl_right);
+            let hi = bl_left.max(bl_right).max(1);
+            assert!(
+                lo * 100 >= hi * 55,
+                "{duck_id} {act:?} ph={phase:.2} 下半躯干条纹左右严重失衡（疑似无条纹白块）：left={bl_left} right={bl_right}"
+            );
+
+            // 2) 中线附近相邻列不得存在贯穿上下的竖直条纹错位接缝（尖峰突变检测 + 中线梯度上限）
+            let y_top = by0 + (by1 - by0) / 5;
+            let y_bot = by1.saturating_sub((by1 - by0) / 6);
+            let x_lo = cx.saturating_sub(8);
+            let x_hi = (cx + 8).min(iw - 2);
+            let mut diffs = Vec::new();
+            for x in x_lo..=x_hi {
+                let mut sum = 0u32;
+                let mut n = 0u32;
+                for y in y_top..=y_bot {
+                    let a = img.get_pixel(x, y);
+                    let b = img.get_pixel(x + 1, y);
+                    if a[3] > 230 && b[3] > 230 {
+                        sum += (a[0] as i32 - b[0] as i32).unsigned_abs()
+                            + (a[1] as i32 - b[1] as i32).unsigned_abs()
+                            + (a[2] as i32 - b[2] as i32).unsigned_abs();
+                        n += 1;
+                    }
+                }
+                diffs.push(if n >= 8 { sum as f32 / n as f32 } else { 0.0 });
+            }
+            for i in 2..diffs.len().saturating_sub(2) {
+                let d = diffs[i];
+                let neigh = 0.5 * (diffs[i - 2] + diffs[i + 2]);
+                let x_abs = x_lo + i as u32;
+                let near_mid = x_abs.abs_diff(cx) <= 3;
+                assert!(
+                    d < if near_mid { 55.0 } else { 85.0 } && (d - neigh) < 35.0,
+                    "{duck_id} {act:?} ph={phase:.2} 躯干中部 x={x_abs} 出现竖直条纹接缝：diff={d:.1} neigh={neigh:.1}"
+                );
+            }
+
+            // 3) 1.0× 原分辨率下检验肚子下缘过密条纹已平滑过渡为中间色，不得出现孤立纯白噪点（抓 phase=3.1 / 4.7 摩尔白点）
+            if act == Act::Run && (phase == 3.1 || phase == 4.7 || phase == 1.6 || phase == 0.0) {
+                let mut shirt_only = Outfit::default();
+                shirt_only.set(Slot::Body, Some(Worn::new("striped-shirt")));
+                let img1 = gpu.dressed(&ch, &shirt_only, wdb, &st, 1.0).unwrap().0;
+                let (w1, h1) = img1.dimensions();
+                let mut y_bot_shirt = 0u32;
+                let (mut sx0, mut sx1) = (w1, 0u32);
+                for y in (h1 * 42 / 100)..(h1 * 78 / 100) {
+                    for x in (w1 * 38 / 100)..(w1 * 62 / 100) {
+                        if is_stripe_blue(img1.get_pixel(x, y).0) {
+                            y_bot_shirt = y_bot_shirt.max(y);
+                            sx0 = sx0.min(x);
+                            sx1 = sx1.max(x);
+                        }
+                    }
+                }
+                assert!(y_bot_shirt > 0 && sx1 > sx0 + 6, "{duck_id} ph={phase:.2} 1× 未采样到短袖下缘");
+                // 逐列在肚皮下缘 4 行内（严格位于蓝色衣身内部，避开圆弧外侧白描边）检查：
+                // 过密条纹应已淡化为中间蓝灰，不得出现 >220 的孤立白点噪点
+                let mut white_specks = 0usize;
+                let mid_x = (sx0 + sx1) / 2;
+                for x in mid_x.saturating_sub(10)..=(mid_x + 10).min(w1 - 1) {
+                    if let Some(yb) = ((h1 * 42 / 100)..=(h1 * 78 / 100))
+                        .rev()
+                        .find(|&y| is_stripe_blue(img1.get_pixel(x, y).0))
+                    {
+                        for y in yb.saturating_sub(4)..=yb.saturating_sub(1) {
+                            let p = img1.get_pixel(x, y);
+                            if p[3] > 235 && p[0] > 220 && p[1] > 220 && p[2] > 220 {
+                                white_specks += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    white_specks == 0,
+                    "{duck_id} Run ph={phase:.2} 1× 短袖下缘出现过密条纹白点噪点：{white_specks}px"
+                );
+            }
+        }
+    }
+}
+
+/// 回归测试 3：两只鸭子戴巫师帽及其他高帽/头套在晕倒（Fall）多时刻、多朝向下均完整留在画布内，不被底边切平。
+#[test]
+fn biped_fall_with_tall_hats_and_hoods_stays_inside_canvas() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let wdb = Wardrobe::builtin();
+    let hats = [
+        "wizard-hat",
+        "top-hat",
+        "santa-hat",
+        "bunny-hood",
+        "musketeer-hat",
+        "pirate-hat",
+        "knight-helm",
+        "dino-hood",
+        "shark-hood",
+        "pearl-turban",
+        "maid-headband",
+        "bear-hood",
+        "frog-hood",
+    ];
+    let headings = [-0.8f32, -0.3, 0.3, -PI / 2.0, 0.0, PI / 2.0, PI, -2.35];
+
+    for duck_id in ["sleepy-duck", "duck"] {
+        let ch = builtins().into_iter().find(|c| c.id == duck_id).unwrap();
+        for hat in hats {
+            let mut o = Outfit::default();
+            o.set(Slot::Head, Some(Worn::new(hat)));
+            if hat == "wizard-hat" {
+                o.set(Slot::Back, Some(Worn::new("wizard-cloak")));
+            }
+            for t in [0.8f32, 1.2, 1.8] {
+                for heading in headings {
+                    let st = State::still(Act::Fall, t, heading, 1.6);
+                    let img = gpu.dressed(&ch, &o, wdb, &st, 1.0).unwrap().0;
+                    let (iw, ih) = img.dimensions();
+                    for (x, y, p) in img.enumerate_pixels() {
+                        let border = x == 0 || y == 0 || x + 1 == iw || y + 1 == ih;
+                        assert!(
+                            !border || p[3] < 40,
+                            "{duck_id} 戴 {hat} Fall t={t:.1} h={heading:.2} 在 ({x},{y}) 被画布裁切（alpha={}）",
+                            p[3]
+                        );
+                    }
+                    assert_eq!(
+                        pieces(&img),
+                        1,
+                        "{duck_id} 戴 {hat} Fall t={t:.1} h={heading:.2} 画面断开"
+                    );
+                }
             }
         }
     }

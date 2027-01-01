@@ -431,23 +431,37 @@ fn biped_json(s: &BipedSpec, v: &mut Value) {
     if (s.head_width - 1.0).abs() > 1e-6 {
         body["head_width"] = number(s.head_width);
     }
+    if (s.neck_length - 1.0).abs() > 1e-6 {
+        body["neck_length"] = number(s.neck_length);
+    }
+    if (s.leg_slim - 1.0).abs() > 1e-6 {
+        body["leg_slim"] = number(s.leg_slim);
+    }
     if (s.eye_sep - 0.43).abs() > 1e-6 {
         body["eye_sep"] = number(s.eye_sep);
     }
     v["body"] = body;
-    v["coat"] = json!({
+    let mut coat = json!({
         "pattern": name_of(&PATTERNS, s.coat.pattern),
         "fur": hex(s.coat.fur),
         "fur2": hex(s.coat.fur2),
         "socks": s.coat.socks.map(hex),
         "blaze": s.coat.blaze,
     });
-    v["eyes"] = json!({
+    if let Some(mark) = s.mark_color {
+        coat["mark"] = hex(mark).into();
+    }
+    v["coat"] = coat;
+    let mut eyes = json!({
         "color": hex(s.eyes.color),
         "pupil": hex(s.eyes.pupil),
         "pupil_size": number(s.eyes.pupil_size),
         "size": number(s.eyes.size),
     });
+    if s.eyelid > 1e-6 {
+        eyes["eyelid"] = number(s.eyelid);
+    }
+    v["eyes"] = eyes;
     if let Some(e) = &s.ears {
         v["ears"] = json!({
             "shape": name_of(&EAR_SHAPES, e.shape),
@@ -512,6 +526,9 @@ fn biped_json(s: &BipedSpec, v: &mut Value) {
         BipedTail::Tuft { size, lift } => json!({ "shape": "tuft", "size": number(size), "lift": number(lift) }),
         BipedTail::Puff { size, white } => json!({ "shape": "puff", "size": number(size), "white": white }),
     };
+    if s.drowsy {
+        v["drowsy"] = true.into();
+    }
     v["outline"] = json!({ "color": hex(s.outline), "width": number(s.outline_width) });
 }
 
@@ -643,12 +660,14 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
 }
 
 fn biped(o: &Obj, _: ImageSource) -> Look {
-    let (chub, belly, head, head_width, eye_sep) = o.group("body", |o| {
+    let (chub, belly, head, head_width, neck_length, leg_slim, eye_sep) = o.group("body", |o| {
         (
             o.num("chub", 0.5, 2.0),
             o.num_or("belly", 0.6, 1.6, 1.0),
             o.num("head", 0.5, 2.0),
             o.num_or("head_width", 0.7, 1.5, 1.0),
+            o.num_or("neck_length", 0.7, 1.6, 1.0),
+            o.num_or("leg_slim", 0.45, 1.2, 1.0),
             o.num_or("eye_sep", 0.35, 0.72, 0.43),
         )
     });
@@ -664,26 +683,44 @@ fn biped(o: &Obj, _: ImageSource) -> Look {
         }
     });
     let footprint = o.maybe_id("footprint").unwrap_or_else(|| "cat".into());
+    let (coat, mark_color) = o.group("coat", |o| {
+        (
+            Coat {
+                pattern: o.choice("pattern", &PATTERNS),
+                fur: o.color("fur"),
+                fur2: o.color("fur2"),
+                socks: o.maybe_color("socks"),
+                blaze: o.flag("blaze"),
+            },
+            o.maybe_color("mark"),
+        )
+    });
+    let (eyes, eyelid) = o.group("eyes", |o| {
+        (
+            EyeSpec {
+                color: o.color("color"),
+                pupil: o.color("pupil"),
+                pupil_size: o.num("pupil_size", 0.0, 1.0),
+                size: o.num("size", 0.3, 2.0),
+            },
+            o.num_or("eyelid", 0.0, 0.85, 0.0),
+        )
+    });
+    let drowsy = o.flag("drowsy");
     Look::Biped(Box::new(BipedSpec {
         footprint,
         chub,
         belly,
         head,
         head_width,
+        neck_length,
+        leg_slim,
         eye_sep,
-        coat: o.group("coat", |o| Coat {
-            pattern: o.choice("pattern", &PATTERNS),
-            fur: o.color("fur"),
-            fur2: o.color("fur2"),
-            socks: o.maybe_color("socks"),
-            blaze: o.flag("blaze"),
-        }),
-        eyes: o.group("eyes", |o| EyeSpec {
-            color: o.color("color"),
-            pupil: o.color("pupil"),
-            pupil_size: o.num("pupil_size", 0.0, 1.0),
-            size: o.num("size", 0.3, 2.0),
-        }),
+        eyelid,
+        mark_color,
+        drowsy,
+        coat,
+        eyes,
         ears: o.maybe_group("ears", |o| Ears {
             shape: o.choice("shape", &EAR_SHAPES),
             size: o.num("size", 0.2, 2.0),

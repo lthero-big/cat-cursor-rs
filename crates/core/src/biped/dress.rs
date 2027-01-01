@@ -145,6 +145,7 @@ struct Mount {
     lens_l_shift: f32,
     temple_l_back: f32,
     f_wrap: f32,
+    eye_sep: f32,
     occlude_back: bool,
     apply_waddle: bool,
 }
@@ -380,8 +381,9 @@ impl Rig<'_> {
         if top_w.z - bot_w.z < 12.0 {
             bot_w.z = top_w.z - 12.0;
         }
-        // 睡姿转头埋嘴时沿 wing_pillow 弹簧平滑微扩领口侧径，确保藏入披风内的嘴尖绝不从侧边漏出橙点
-        let sleep_pad = 3.0 * pose.wing_pillow.abs();
+        // 睡姿转头埋嘴时沿 wing_pillow 弹簧平滑微扩领口侧径（大嘴体型略加余量），确保藏入披风内的嘴尖绝不从侧边漏出橙点
+        let big_bill = spec.bill.as_ref().map_or(0.0, |b| (b.length - 20.6).max(0.0) * 1.4);
+        let sleep_pad = (3.0 + big_bill) * pose.wing_pillow.abs();
         let r_top = (radii[0] * 1.18 * chub).max(chest_r * 1.15).max(pelvis_r * 0.92) + sleep_pad;
         let r_bot = (radii[1] * 1.24 * chub).max(pelvis_r * 1.44);
         let eff_aspect = (aspect * 0.85).clamp(1.14, 1.26);
@@ -561,6 +563,7 @@ impl Rig<'_> {
                     lens_l_shift: 0.0,
                     temple_l_back: 0.0,
                     f_wrap: 0.0,
+                    eye_sep: 0.58,
                     occlude_back: false,
                     apply_waddle: true,
                 }]
@@ -579,6 +582,7 @@ impl Rig<'_> {
                     lens_l_shift: 0.0,
                     temple_l_back: 0.0,
                     f_wrap: 0.0,
+                    eye_sep: 0.58,
                     occlude_back: false,
                     apply_waddle: true,
                 }]
@@ -615,6 +619,7 @@ impl Rig<'_> {
                     lens_l_shift,
                     temple_l_back,
                     f_wrap,
+                    eye_sep: l_unit,
                     occlude_back: true,
                     apply_waddle: true,
                 }]
@@ -634,6 +639,7 @@ impl Rig<'_> {
                     lens_l_shift: 0.0,
                     temple_l_back: 0.0,
                     f_wrap: 0.0,
+                    eye_sep: 0.58,
                     occlude_back: false,
                     apply_waddle: true,
                 }]
@@ -657,6 +663,7 @@ impl Rig<'_> {
                     lens_l_shift: 0.0,
                     temple_l_back: 0.0,
                     f_wrap: 0.0,
+                    eye_sep: 0.58,
                     occlude_back: false,
                     apply_waddle: true,
                 }]
@@ -676,6 +683,7 @@ impl Rig<'_> {
                     lens_l_shift: 0.0,
                     temple_l_back: 0.0,
                     f_wrap: 0.0,
+                    eye_sep: 0.58,
                     occlude_back: false,
                     apply_waddle: true,
                 }]
@@ -697,6 +705,7 @@ impl Rig<'_> {
                     lens_l_shift: 0.0,
                     temple_l_back: 0.0,
                     f_wrap: 0.0,
+                    eye_sep: 0.58,
                     occlude_back: false,
                     apply_waddle: true,
                 }]
@@ -718,6 +727,7 @@ impl Rig<'_> {
                     lens_l_shift: 0.0,
                     temple_l_back: 0.0,
                     f_wrap: 0.0,
+                    eye_sep: 0.58,
                     occlude_back: false,
                     apply_waddle: true,
                 }]
@@ -740,6 +750,7 @@ impl Rig<'_> {
                         lens_l_shift: 0.0,
                         temple_l_back: 0.0,
                         f_wrap: 0.0,
+                        eye_sep: 0.58,
                         occlude_back: false,
                         apply_waddle: false,
                     }
@@ -767,7 +778,9 @@ impl Rig<'_> {
             let face_facing = self.view_dir(self.f, m.apply_waddle).z;
             smooth((0.36 - face_facing) / 0.14)
         } else {
-            let eye_dir = (self.f * 0.81 + self.l * (side * 0.58)).unit();
+            let sep = m.eye_sep;
+            let fwd = (1.0 - sep * sep).max(0.05).sqrt();
+            let eye_dir = (self.f * fwd + self.l * (side * sep)).unit();
             let eye_facing = self.view_dir(eye_dir, m.apply_waddle).z;
             smooth((-0.14 - eye_facing) / 0.12)
         };
