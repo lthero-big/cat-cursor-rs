@@ -97,8 +97,8 @@ impl Rig<'_> {
             }
             Slot::Eyes => {
                 let hw = (spec.head_width - 1.0).max(0.0);
-                let shift = self.f * ((1.2 * spec.fluff + 2.2 * hw) * self.hs);
-                let wide = 1.0 + 0.35 * hw;
+                let shift = self.f * ((1.2 * spec.fluff + 1.8 * hw) * self.hs);
+                let wide = 1.0 + 0.42 * hw;
                 vec![Mount {
                     origin: pose.head + shift,
                     center: pose.head + shift,
@@ -107,7 +107,7 @@ impl Rig<'_> {
                     thick: spec.head,
                     ring: self.hs,
                     from_left: true,
-                    flare: 14.5 * hw,
+                    flare: 4.6 * hw,
                 }]
             }
             Slot::Ears => {

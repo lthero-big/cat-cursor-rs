@@ -715,8 +715,9 @@ fn follow_mouse(
             scene.cat.idle = 81.;
         }
         if let Some(sound) = perf::time(Phase::Step, || scene.step(dt, &mouse, options)) {
-            if let Some(audio) = audio.as_ref().filter(|_| store.settings().sounds) {
-                audio.play(sound, store.settings().sound_volume as f32);
+            let s = store.settings();
+            if let Some(audio) = audio.as_ref().filter(|_| crate::scene::audible(s, sound)) {
+                audio.play(sound, s.sound_volume as f32);
             }
         }
         if let Some((vx, vy)) = scene.ball_hit() {

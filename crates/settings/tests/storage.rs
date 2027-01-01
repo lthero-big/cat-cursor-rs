@@ -263,6 +263,22 @@ fn keyboard_interact_defaults_off_and_persists() -> io::Result<()> {
 }
 
 #[test]
+fn click_sound_defaults_off_and_persists() -> io::Result<()> {
+    let dir = tempdir()?;
+    // 旧设置文件没有这一项，其余声音设置照旧
+    fs::write(dir.path().join("settings.json"), r#"{"sounds":true,"soundVolume":0.8}"#)?;
+    let mut store = Store::open(&dir)?;
+    let s = store.settings();
+    assert_eq!((s.click_sound, s.sounds, s.sound_volume), (false, true, 0.8));
+    store.update(|s| s.click_sound = true)?;
+    store.flush()?;
+    let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
+    assert_eq!(saved["clickSound"], json!(true));
+    assert!(Store::open(&dir)?.settings().click_sound);
+    Ok(())
+}
+
+#[test]
 fn motion_defaults_limits_and_reload() -> io::Result<()> {
     let dir = tempdir()?;
     let old: Settings = serde_json::from_str("{}")?;

@@ -216,10 +216,12 @@ impl<'a> Scene<'a> {
             Act::Meow => match self.character.id.as_str() {
                 "fox" => Sound::Fox,
                 "bunny" => Sound::Rabbit,
+                "hamster" => Sound::Hamster,
                 "bear" => Sound::Bear,
-                "puppy" | "shiba" | "corgi" | "golden" | "husky" | "border-collie" | "samoyed" | "frenchie"
-                | "poodle" => Sound::Dog,
-                _ if matches!(self.character.look, cat_core::Look::Picture(_)) => Sound::Picture,
+                "puppy" | "shiba" | "corgi" | "frenchie" | "poodle" => Sound::SmallDog,
+                "golden" | "husky" | "border-collie" | "samoyed" => Sound::LargeDog,
+                "duck" => Sound::Duck,
+                _ if matches!(self.character.look, cat_core::Look::Picture(_)) => return None,
                 _ => Sound::Cat,
             },
             _ => return None,
@@ -268,9 +270,25 @@ impl<'a> Scene<'a> {
     }
 }
 
+/// 点击声要单独打开。
+pub fn audible(s: &cat_settings::Settings, sound: Sound) -> bool {
+    s.sounds && (s.click_sound || !sound.is_click())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clicks_are_silent_by_default() {
+        let mut s = cat_settings::Settings::default();
+        let heard = |s: &_| Sound::ALL.iter().filter(|v| audible(s, **v)).count();
+        assert!(!audible(&s, Sound::Click) && !audible(&s, Sound::RightClick));
+        assert_eq!(heard(&s), Sound::ALL.len() - 2);
+        s.click_sound = true;
+        assert_eq!(heard(&s), Sound::ALL.len());
+        s.sounds = false;
+        assert_eq!(heard(&s), 0);
+    }
     /// 追近后切回普通跟随时，用户设置的跟随倍率不能带来突然的一跳。
     #[test]
     fn chase_hands_over_without_a_jump() {
@@ -323,22 +341,13 @@ mod tests {
                 let mut s = Scene::new(c, 1, &Default::default());
                 s.cat.jump(input.p);
                 let cue = s.step(0.016, &input, options);
-                assert!(cue.is_some());
-                if input.volume.is_some()
-                    && matches!(
-                        c.id.as_str(),
-                        "puppy"
-                            | "shiba"
-                            | "corgi"
-                            | "golden"
-                            | "husky"
-                            | "border-collie"
-                            | "samoyed"
-                            | "frenchie"
-                            | "poodle"
-                    )
-                {
-                    assert_eq!(cue, Some(Sound::Dog), "{} 应使用狗叫音效", c.id);
+                assert!(cue.is_some(), "{}", c.id);
+                if input.volume.is_some() {
+                    if matches!(c.id.as_str(), "golden" | "husky" | "border-collie" | "samoyed") {
+                        assert_eq!(cue, Some(Sound::LargeDog), "{} 应使用大狗叫声", c.id);
+                    } else if matches!(c.id.as_str(), "puppy" | "shiba" | "corgi" | "frenchie" | "poodle") {
+                        assert_eq!(cue, Some(Sound::SmallDog), "{} 应使用小狗叫声", c.id);
+                    }
                 }
                 for _ in 0..10 {
                     assert_eq!(s.step(0.016, &MouseSample::default(), options), None);

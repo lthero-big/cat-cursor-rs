@@ -9,9 +9,11 @@
 
 - 移植的代码、动作、绘制和内置角色：对应关系见 [docs/porting.md](docs/porting.md)。
 
-注：`crates/audio/sounds/` 中的声音文件已全部替换为本项目由 `crates/audio/scripts/generate_sounds.py` 从零合成的自制音频，不再包含上游音频，适用本仓库 [LICENSE](LICENSE)。
-
 如果你是原作者，希望调整署名或移除内容，请提交 issue。
+
+## 声音
+
+`crates/audio/sounds/` 不含上游音频。动物叫声和呼噜剪辑自 CC0 或公有领域的真实录音，点击、滚动和摔倒由本项目合成。每段录音的网址、作者、许可和修改见 [crates/audio/sounds/README.md](crates/audio/sounds/README.md)。
 
 ## 其他
 
