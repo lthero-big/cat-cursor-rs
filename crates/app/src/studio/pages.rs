@@ -140,7 +140,7 @@ impl Studio {
                 o,
                 outline,
                 self.hovered_move,
-                self.selected_move,
+                self.move_play.map(MovePlay::kind),
                 &mut self.scroll,
             );
             self.move_stage = stage;

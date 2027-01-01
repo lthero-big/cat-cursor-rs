@@ -5,6 +5,7 @@ mod pages;
 mod paint;
 mod wardrobe;
 pub use input::Key;
+pub use paint::Patches;
 use cat_core::{Character, Garment, Look, Outfit, Slot, Wardrobe, Worn};
 use cat_settings::{Plaything, Settings};
 use paint::Canvas;
@@ -264,6 +265,21 @@ pub fn edit(s: &mut Settings, all: &[Character], a: Action, value: f64, seed: u6
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MovePlay {
+    /// 点击卡片选中：循环播放直到再次点击或切页。
+    Loop(cat_core::IdleMove),
+    /// 点击「试一下」：只播放一遍后自动回到静止。
+    Once(cat_core::IdleMove),
+}
+impl MovePlay {
+    fn kind(self) -> cat_core::IdleMove {
+        match self {
+            Self::Loop(m) | Self::Once(m) => m,
+        }
+    }
+}
+
 pub struct Studio {
     pub settings: Settings,
     status: crate::update::Status,
@@ -274,7 +290,9 @@ pub struct Studio {
     slot: usize,
     /// 动作页当前鼠标悬停或选中的闲置小动作（平时静止，悬停或选中时才播放）。
     hovered_move: Option<cat_core::IdleMove>,
-    selected_move: Option<cat_core::IdleMove>,
+    /// 点「试一下」后若光标停在同一张卡片上，等移开再重新触发悬停，避免单次播放变成无限循环。
+    hover_suppressed: Option<cat_core::IdleMove>,
+    move_play: Option<MovePlay>,
     move_anim_start: Option<f32>,
     move_stage: Option<(cat_core::IdleMove, paint::Rect, i32)>,
     move_cards: Vec<(paint::Rect, cat_core::IdleMove)>,
@@ -311,7 +329,8 @@ impl Studio {
             scroll: 0,
             slot: 0,
             hovered_move: None,
-            selected_move: None,
+            hover_suppressed: None,
+            move_play: None,
             move_anim_start: None,
             move_stage: None,
             move_cards: Vec::new(),
@@ -353,12 +372,14 @@ impl Studio {
         self.popup = None;
         self.drag = None;
         self.hovered_move = None;
+        self.hover_suppressed = None;
         self.move_anim_start = None;
         self.numeric_edit = None;
         self.color_edit = None;
         self.dirty = true;
     }
     pub fn leave(&mut self) {
+        self.hover_suppressed = None;
         if self.hovered_move.take().is_some() {
             self.move_anim_start = None;
             self.dirty = true;
@@ -494,8 +515,9 @@ impl Studio {
                     self.page = i;
                     self.scroll = 0;
                     self.hovered_move = None;
+                    self.hover_suppressed = None;
                     if i != PAGE_ACTIONS {
-                        self.selected_move = None;
+                        self.move_play = None;
                     }
                     self.move_anim_start = None;
                     self.color_edit = None;
@@ -509,13 +531,20 @@ impl Studio {
                 }
                 SelectIdleMove(m) => {
                     self.color_edit = None;
-                    self.selected_move = if self.selected_move == Some(m) { None } else { Some(m) };
+                    self.hover_suppressed = None;
+                    self.move_play = if self.move_play == Some(MovePlay::Loop(m)) {
+                        None
+                    } else {
+                        Some(MovePlay::Loop(m))
+                    };
                     self.move_anim_start = None;
                     return committed;
                 }
                 TryIdleMove(m) => {
                     self.color_edit = None;
-                    self.selected_move = Some(m);
+                    self.hovered_move = None;
+                    self.hover_suppressed = Some(m);
+                    self.move_play = Some(MovePlay::Once(m));
                     self.move_anim_start = None;
                     self.seed = self.seed.wrapping_add(1);
                     let next = Some((TryIdleMove(m), 0., self.seed));
@@ -630,7 +659,11 @@ impl Studio {
         }
         if self.drag.is_none() {
             if self.page == PAGE_ACTIONS && self.popup.is_none() {
-                let next = self.move_cards.iter().find(|(r, _)| r.contains(x, y)).map(|(_, m)| *m);
+                let raw = self.move_cards.iter().find(|(r, _)| r.contains(x, y)).map(|(_, m)| *m);
+                if raw != self.hover_suppressed {
+                    self.hover_suppressed = None;
+                }
+                let next = if raw == self.hover_suppressed { None } else { raw };
                 if next != self.hovered_move {
                     self.hovered_move = next;
                     self.move_anim_start = None;
@@ -951,17 +984,29 @@ impl Studio {
     // 首帧即使提交成功也可能没有留在窗口上。约 1/4 秒后补送一次当前画面。
     // 按实际输出帧计数，首帧耗时和最小化期间的等待都不计入。
     const REPLAY_DELAY: u8 = 1 + 8;
-    pub fn window_frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+    pub fn window_patches(&mut self, time: f32) -> Patches<'_> {
         if self.replay_in > 0 {
             self.replay_in -= 1;
             if self.replay_in == 0 {
                 self.expose();
             }
         }
-        self.frame(time)
+        self.frame_patches(time)
     }
-    /// 要更新的图片和位置（像素）。界面没变且没有动作卡片播放时只有预览里的角色。
-    pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+    pub fn window_frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+        self.window_patches(time).main
+    }
+    /// 要更新的局部区域和位置（像素）。平时只更新左侧预览；动作卡片播放时只额外更新该卡片画面区。
+    pub fn frame_patches(&mut self, time: f32) -> Patches<'_> {
+        if self.page == PAGE_ACTIONS && self.popup.is_none() && self.hovered_move.is_none() {
+            if let (Some(MovePlay::Once(m)), Some(start)) = (self.move_play, self.move_anim_start) {
+                if time - start >= m.duration() {
+                    self.move_play = None;
+                    self.move_anim_start = None;
+                    self.dirty = true;
+                }
+            }
+        }
         let i = selected(&self.settings, &self.all);
         let o = outfit(&self.settings, &self.all[i]);
         if self.dirty {
@@ -974,13 +1019,19 @@ impl Studio {
         let active_move = if self.page == PAGE_ACTIONS && self.popup.is_none() {
             self.move_stage.map(|(m, rect, top_r)| {
                 let start = *self.move_anim_start.get_or_insert(time);
-                let mt = (time - start).rem_euclid(m.duration() + 0.35);
+                let elapsed = (time - start).max(0.0);
+                let once = self.hovered_move.is_none() && self.move_play == Some(MovePlay::Once(m));
+                let mt = if once { elapsed.min(m.duration()) } else { elapsed.rem_euclid(m.duration() + 0.35) };
                 (m, rect, top_r, mt)
             })
         } else {
             None
         };
         self.canvas.animate(&self.all[i], &o, outline, time, active_move, full)
+    }
+    /// 要更新的主区域图片和位置（像素）。界面没变时为左侧预览，整窗刷新时为整个窗口。
+    pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+        self.frame_patches(time).main
     }
 }
 
@@ -1359,39 +1410,62 @@ mod tests {
 
         // 静止时：卡片缩略图全部缓存，下一帧仅更新左侧预览小块，不额外重绘动作卡片
         assert_eq!(ui.canvas.move_thumbs.len(), IdleMove::SPECS.len());
-        let (_, y, part) = ui.frame(1.2);
-        assert!(y > 0 && part.width() < 300 && part.height() < 300, "动作页静止时应只更新左侧预览");
+        let still = ui.frame_patches(1.2);
+        assert!(still.main.1 > 0 && still.main.2.width() < 300 && still.main.2.height() < 300);
+        assert!(still.extra.is_none(), "动作页静止时应只更新左侧预览");
 
-        // 鼠标悬停到卡片时开始播放，移出窗口后恢复静止
+        // 鼠标悬停到卡片时开始播放：只更新左侧预览和该卡片局部画面区，不再返回整窗 960
         let (card_rect, target_move) = ui.move_cards[0];
         ui.input(card_rect.x + 20, card_rect.y + 20, false);
         assert_eq!(ui.hovered_move, Some(target_move));
-        let (_, _, f1) = ui.frame(1.4);
-        assert_eq!(f1.width(), 960);
-        let snap1 = f1.data().to_vec();
-        let (_, _, f2) = ui.frame(1.9);
-        assert_eq!(f2.width(), 960);
-        assert_ne!(snap1, f2.data(), "悬停时动作卡片应连续播放");
+        // 状态切换首帧重画整窗（边框高亮等），后续动画帧只更新局部
+        assert_eq!(ui.frame_patches(1.4).main.2.width(), 960);
+        let p1 = ui.frame_patches(1.6);
+        assert!(p1.main.2.width() < 300 && p1.main.2.height() < 300, "播放时不应返回整窗");
+        let (cx, cy, c1) = p1.extra.expect("播放时应返回正在播放的卡片画面区");
+        assert!(cx >= 344 && cy >= actions::TOP && c1.width() <= actions::CARD_W as u32 && c1.height() <= actions::STAGE_H as u32);
+        let snap1 = c1.data().to_vec();
+        let p2 = ui.frame_patches(2.1);
+        assert!(p2.main.2.width() < 300);
+        let (_, _, c2) = p2.extra.expect("连续播放应持续返回卡片局部补丁");
+        assert_ne!(snap1, c2.data(), "悬停时动作卡片应连续播放");
         ui.leave();
         assert_eq!(ui.hovered_move, None);
-        ui.frame(2.0);
-        let (_, y_still, part_still) = ui.frame(2.2);
-        assert!(y_still > 0 && part_still.width() < 300, "移出后应恢复静止，仅更新左侧预览");
+        ui.frame(2.2);
+        let after_leave = ui.frame_patches(2.4);
+        assert!(after_leave.main.1 > 0 && after_leave.main.2.width() < 300 && after_leave.extra.is_none(), "移出后应恢复静止，仅更新左侧预览");
 
-        // 点击卡片选中播放，再次点击取消选中
+        // 点击卡片选中循环播放（只更新局部），超过一遍时长仍继续循环，再次点击取消选中
         press(&mut ui, SelectIdleMove(IdleMove::Hop));
-        assert_eq!(ui.selected_move, Some(IdleMove::Hop));
-        assert_eq!(ui.frame(2.5).2.width(), 960);
+        assert_eq!(ui.move_play, Some(MovePlay::Loop(IdleMove::Hop)));
+        let loop1 = ui.frame_patches(2.5);
+        assert!(loop1.main.2.width() < 300 && loop1.extra.is_some());
+        let loop2 = ui.frame_patches(2.5 + IdleMove::Hop.duration() + 1.0);
+        assert!(loop2.main.2.width() < 300 && loop2.extra.is_some(), "点选卡片应保持循环且仅更新局部");
+        assert_eq!(ui.move_play, Some(MovePlay::Loop(IdleMove::Hop)));
         press(&mut ui, SelectIdleMove(IdleMove::Hop));
-        assert_eq!(ui.selected_move, None);
-        let (_, y_off, part_off) = ui.frame(2.8);
-        assert!(y_off > 0 && part_off.width() < 300);
+        assert_eq!(ui.move_play, None);
+        let after_unselect = ui.frame_patches(6.0);
+        assert!(after_unselect.main.1 > 0 && after_unselect.main.2.width() < 300 && after_unselect.extra.is_none());
 
-        // 点击「试一下」发回 TryIdleMove 事件给桌面宠物，不改写开关设置
+        // 点击「试一下」发回 TryIdleMove 事件给桌面宠物，不改写开关设置，且卡片只播放一遍后自动回到静止
         let before_settings = ui.settings.clone();
         let emitted = press(&mut ui, TryIdleMove(IdleMove::Pounce));
         assert!(matches!(emitted, Some((TryIdleMove(IdleMove::Pounce), ..))));
         assert_eq!(ui.settings, before_settings);
+        assert_eq!(ui.move_play, Some(MovePlay::Once(IdleMove::Pounce)));
+        // 即使光标停留在「试一下」所在的卡片上，也不应重新进入无限悬停循环
+        let pounce_rect = ui.move_cards.iter().find(|(_, m)| *m == IdleMove::Pounce).unwrap().0;
+        ui.input(pounce_rect.x + 120, pounce_rect.y + 145, false);
+        assert_eq!(ui.hovered_move, None);
+        let mid = ui.frame_patches(0.6 + 0.5);
+        assert!(mid.main.2.width() < 300 && mid.extra.is_some(), "试一下播放中途只更新局部");
+        // 播完一遍后自动切回静止（首帧整窗恢复静态边框/状态，下一帧仅更新左侧预览）
+        let end = ui.frame_patches(0.6 + IdleMove::Pounce.duration() + 0.05);
+        assert_eq!(end.main.2.width(), 960);
+        assert_eq!(ui.move_play, None, "试一下播完一遍后应自动回到静止");
+        let settled = ui.frame_patches(0.6 + IdleMove::Pounce.duration() + 0.2);
+        assert!(settled.main.2.width() < 300 && settled.extra.is_none(), "回到静止后不应再更新动作卡片");
         let ch = ui.all[1].clone();
         let mut scene = crate::scene::Scene::new(&ch, 1, &ui.settings);
         scene.cat.try_idle_move(IdleMove::Pounce);
@@ -1924,6 +1998,45 @@ mod tests {
             shot(&mut ui, "12-picture");
             press(&mut ui, Page(PAGE_SETTINGS));
             shot(&mut ui, "16-picture-settings");
+        }
+    }
+    /// 确认动作卡片的固定取景框对六个动作与最大体型/高帽角色都完整保留身体和地面影子，不被底边或顶边切断。
+    #[test]
+    fn move_card_crop_fits_every_move_and_largest_characters() {
+        let _alone = alone();
+        let Some(ui) = studio(100, "marmalade") else { return };
+        let gpu = ui.gpu();
+        let mut dressed = Outfit::default();
+        for (slot, id) in [(Slot::Head, "top-hat"), (Slot::Back, "cape"), (Slot::Feet, "rain-boots")] {
+            dressed.set(slot, Some(Worn::new(id)));
+        }
+        let [cl, cu, cw, ch] = paint::MOVE_CROP;
+        let (x_min, x_max) = (cl as u32, (cl + cw) as u32);
+        let (y_min, y_max) = (cu as u32, (cu + ch) as u32);
+        for ch_def in ui
+            .all
+            .iter()
+            .filter(|c| matches!(c.id.as_str(), "marmalade" | "bunny" | "bear" | "golden" | "samoyed" | "husky" | "corgi"))
+        {
+            for o in [Outfit::default(), dressed.clone()] {
+                for spec in cat_core::IdleMove::SPECS {
+                    for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                        let t = if frac == 1.0 { spec.preview_at } else { spec.duration * frac };
+                        let st = cat_core::State::still_idle_move(spec.kind, t, -0.85);
+                        let (img, _) = gpu.dressed(ch_def, &o, Wardrobe::builtin(), &st, 1.0).unwrap();
+                        for (x, y, p) in img.enumerate_pixels() {
+                            if p[3] > 4 {
+                                assert!(
+                                    x >= x_min && x < x_max && y >= y_min && y < y_max,
+                                    "{} {:?}@{t:.2} 像素 ({x},{y}) 超出取景框 x:{x_min}..{x_max} y:{y_min}..{y_max}",
+                                    ch_def.id,
+                                    spec.kind
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

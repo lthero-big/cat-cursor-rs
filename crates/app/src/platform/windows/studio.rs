@@ -486,56 +486,68 @@ fn run(s: Settings, at: POINT, icon: HICON, requests: Receiver<Request>, events:
                 let _ = ImmSetCompositionWindow(ime, &form);
                 let _ = ImmReleaseContext(hwnd, ime);
             }
-            let (x, y, frame) = ui.window_frame(start.elapsed().as_secs_f32());
-            let (w, h) = (frame.width() as i32, frame.height() as i32);
-            pixels.clear();
-            pixels.extend_from_slice(frame.data());
-            if let Some(e) = ui.gpu().fault() {
+            let ok = {
+                let patches = ui.window_patches(start.elapsed().as_secs_f32());
+                if ui.gpu().fault().is_some() {
+                    None
+                } else {
+                    let dc = GetDC(Some(hwnd));
+                    let mut ok = !dc.is_invalid();
+                    if ok {
+                        for (x, y, frame) in patches.iter() {
+                            let (w, h) = (frame.width() as i32, frame.height() as i32);
+                            pixels.clear();
+                            pixels.extend_from_slice(frame.data());
+                            for px in pixels.chunks_exact_mut(4) {
+                                px.swap(0, 2)
+                            }
+                            let info = BITMAPINFO {
+                                bmiHeader: BITMAPINFOHEADER {
+                                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                                    biWidth: w,
+                                    biHeight: -h,
+                                    biPlanes: 1,
+                                    biBitCount: 32,
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            };
+                            let lines = StretchDIBits(
+                                dc,
+                                x,
+                                y,
+                                w,
+                                h,
+                                0,
+                                0,
+                                w,
+                                h,
+                                Some(pixels.as_ptr().cast()),
+                                &info,
+                                DIB_RGB_COLORS,
+                                SRCCOPY,
+                            );
+                            if lines == 0 || lines == -1 {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        ReleaseDC(Some(hwnd), dc);
+                    }
+                    Some(ok)
+                }
+            };
+            let Some(ok) = ok else {
                 // 换过一次还出错，就没有别的办法了
+                let e = ui.gpu().fault().unwrap_or_else(|| "显卡设备失效".into());
                 if std::mem::replace(&mut replaced, true) {
                     return Err(e.into());
                 }
                 ui.replace_gpu(open_software(&e)?);
                 dirty = true;
                 continue;
-            }
-            for px in pixels.chunks_exact_mut(4) {
-                px.swap(0, 2)
-            }
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
-                ..Default::default()
             };
-            let dc = GetDC(Some(hwnd));
-            let lines = if dc.is_invalid() {
-                0
-            } else {
-                let lines = StretchDIBits(
-                    dc,
-                    x,
-                    y,
-                    w,
-                    h,
-                    0,
-                    0,
-                    w,
-                    h,
-                    Some(pixels.as_ptr().cast()),
-                    &info,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-                ReleaseDC(Some(hwnd), dc);
-                lines
-            };
-            if lines == 0 || lines == -1 {
+            if !ok {
                 // 窗口完全被裁掉也可能返回 0，避免连续整帧重试。
                 next = Instant::now() + Duration::from_millis(250);
                 ui.expose();

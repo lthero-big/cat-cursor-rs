@@ -114,7 +114,7 @@ pub fn paint(
             };
             let top_r = 13 - border_w;
             if is_playing {
-                p.move_stage_bg(stage, top_r, !matches!(c.look, Look::Picture(_)));
+                p.move_stage_bg(stage, top_r);
                 active_stage = Some((spec.kind, stage, top_r));
             } else {
                 p.move_thumb(c, o, outline, spec.kind, stage, top_r);
