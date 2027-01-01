@@ -82,6 +82,8 @@ pub enum Status {
     /// 已下载并核对，重启即可换上。
     Ready(Version),
     UpToDate,
+    /// GitHub 尚未发布过正式版（404），不属于检查失败。
+    NoRelease,
     /// 曾经启动失败，不再安装。
     Skipped(Version),
     /// 程序所在目录不可写，只能手动下载。
@@ -103,6 +105,7 @@ impl Status {
             Self::Ready(v) => (format!("新版本 {v} 已就绪，点此重启"), true),
             Self::Manual(v) => (format!("新版本 {v} 需手动下载…"), true),
             Self::UpToDate => ("已是最新 · 再次检查".into(), true),
+            Self::NoRelease => ("还没有发布正式版 · 再次检查".into(), true),
             Self::Failed(_) => ("检查更新失败 · 重试".into(), true),
             Self::Skipped(v) => (format!("已跳过 {v} · 检查更新"), true),
             Self::Updated(v) => (format!("已更新到 {v} · 检查更新"), true),
@@ -117,10 +120,26 @@ impl Status {
             Self::Manual(v) => format!("新版本 {v}：程序所在文件夹不可写，点此手动下载"),
             Self::Updated(v) => format!("已更新到 {v}"),
             Self::UpToDate if manual => format!("已是最新版本 {VERSION}"),
+            Self::NoRelease if manual => "还没有发布正式版".into(),
             Self::Skipped(v) if manual => format!("新版本 {v} 曾经启动失败，已跳过"),
             Self::Failed(why) if manual => format!("检查更新失败：{why}"),
             _ => return None,
         })
+    }
+
+    /// 真正失败时的简短原因，供设置页直接显示。
+    pub fn short_reason(&self) -> Option<String> {
+        let Self::Failed(why) = self else { return None };
+        let line = why.lines().next().unwrap_or(why).trim();
+        let mut out = String::new();
+        for (i, ch) in line.chars().enumerate() {
+            if i == 28 {
+                out.push('…');
+                break;
+            }
+            out.push(ch);
+        }
+        (!out.is_empty()).then_some(out)
     }
 }
 
@@ -258,8 +277,8 @@ impl Worker {
         self.tell(Status::Checking, manual);
         self.fetch(&http, manual).unwrap_or_else(|error| match error {
             _ if http.closed() => Status::Idle,
-            // GitHub 上还没有发布过版本
-            Error::Http(404) => Status::Failed("还没有可用的更新".into()),
+            // GitHub 上还没有发布过正式版，404 单独处理，不归为失败
+            Error::Http(404) => Status::NoRelease,
             error => Status::Failed(error.to_string()),
         })
     }
@@ -497,7 +516,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(700));
         assert_eq!(setup.requests(), 0);
         updates.set_auto(true);
-        wait(&mut updates, "Failed", |s| matches!(s, Status::Failed(_)));
+        wait(&mut updates, "NoRelease", |s| *s == Status::NoRelease);
     }
 
     #[test]
@@ -532,7 +551,7 @@ mod tests {
     fn manual_check_always_answers() {
         let setup = Setup::new(Fault::None);
         let mut updates = setup.start(false, SOON);
-        let mut answer = |expected: &str| {
+        let answer = |updates: &mut Updates, expected: &str| {
             updates.check();
             let start = Instant::now();
             loop {
@@ -544,11 +563,35 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
-        answer("检查更新失败：还没有可用的更新");
+        answer(&mut updates, "还没有发布正式版");
+        assert_eq!(updates.status(), &Status::NoRelease);
+        assert_eq!(updates.status().menu(), ("还没有发布正式版 · 再次检查".into(), true));
+        assert_eq!(updates.status().short_reason(), None);
         setup.publish("0.1.0", "same");
-        answer(&format!("已是最新版本 {VERSION}"));
+        answer(&mut updates, &format!("已是最新版本 {VERSION}"));
         setup.publish("0.2.0", "new");
-        answer("新版本 0.2.0 已就绪，点此重启");
+        answer(&mut updates, "新版本 0.2.0 已就绪，点此重启");
+    }
+
+    #[test]
+    fn real_failures_report_short_reason() {
+        let setup = Setup::new(Fault::Tamper);
+        setup.publish("0.2.0", "new");
+        let mut updates = setup.start(false, SOON);
+        updates.check();
+        let notices = wait(&mut updates, "Failed", |s| matches!(s, Status::Failed(_)));
+        assert!(notices.iter().any(|n| n.starts_with("检查更新失败：")), "{notices:?}");
+        assert_eq!(updates.status().menu(), ("检查更新失败 · 重试".into(), true));
+        assert!(updates.status().short_reason().is_some_and(|r| !r.is_empty()));
+
+        for err in [Error::Offline, Error::Timeout, Error::BadSignature, Error::Http(503)] {
+            let status = Status::Failed(err.to_string());
+            assert_eq!(status.menu(), ("检查更新失败 · 重试".into(), true));
+            assert_eq!(status.short_reason().as_deref(), Some(err.to_string().as_str()));
+        }
+        let long = Status::Failed("a".repeat(50));
+        let short = long.short_reason().unwrap();
+        assert!(short.ends_with('…') && short.chars().count() == 29);
     }
 
     /// 服务器不响应时，主循环的每次调用仍然立即返回。
