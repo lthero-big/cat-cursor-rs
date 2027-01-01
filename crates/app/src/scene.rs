@@ -933,7 +933,7 @@ mod tests {
     #[test]
     fn cues_are_edges_for_every_character() {
         let all = cat_core::builtins();
-        assert_eq!(all.len(), 20);
+        assert_eq!(all.len(), 21);
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
         for c in &all {
             for input in [
@@ -950,6 +950,8 @@ mod tests {
                         assert_eq!(cue, Some(Sound::LargeDog), "{} 应使用大狗叫声", c.id);
                     } else if matches!(c.id.as_str(), "puppy" | "shiba" | "corgi" | "frenchie" | "poodle") {
                         assert_eq!(cue, Some(Sound::SmallDog), "{} 应使用小狗叫声", c.id);
+                    } else if c.id == "duck" {
+                        assert_eq!(cue, Some(Sound::Duck), "柯尔鸭应使用鸭子叫声");
                     }
                 }
                 for _ in 0..10 {
@@ -1454,4 +1456,104 @@ fn rapid_typing_frame_cost() {
     }
     times.sort_unstable();
     println!("30 Hz input, 3600 frames, CPU ns: median {} p95 {} p99 {}", times[1800], times[3420], times[3564]);
+}
+
+#[test]
+fn reload_content_pack_while_using_call_duck_keeps_duck_without_flicker_and_displays_pack_biped() {
+    use cat_core::{Look, Puppet, Slot, Worn};
+    use cat_update::content::{Catalog, BUILTIN};
+
+    let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+    let all = cat_core::builtins();
+    let duck = all.iter().find(|c| c.id == "duck").expect("应内置柯尔鸭").clone();
+    assert!(matches!(duck.look, Look::Biped(_)));
+
+    let mut settings = cat_settings::Settings::default();
+    settings.selected = "duck".into();
+    let mut scene = Scene::new(&duck, 1, &settings);
+    scene.cat.jump(p2(0., 0.));
+    let moving = MouseSample { p: p2(600., 0.), ..Default::default() };
+    for _ in 0..8 {
+        scene.step(1. / 60., &moving, options);
+    }
+    let skin_before = scene.skin_id;
+    let pose_before = match &scene.body {
+        Puppet::Biped(b) => b.pose,
+        _ => panic!("柯尔鸭应使用两足身体"),
+    };
+
+    // 1. 正在使用柯尔鸭时安装包含新两足角色与新服装的内容包：不切换角色、不淡出闪烁、不重置姿态。
+    let mut pack_duck = duck.clone();
+    pack_duck.id = "pack-duck".into();
+    pack_duck.name = "Pack Duck".into();
+    if let Look::Biped(s) = &mut pack_duck.look {
+        s.coat.fur = [0.98, 0.92, 0.62];
+    }
+    let mut chars = all.clone();
+    chars.push(pack_duck.clone());
+    let mut wardrobe = Wardrobe::builtin().clone();
+    let mut pack_hat = wardrobe.in_slot(Slot::Head).next().unwrap().clone();
+    pack_hat.id = "pack-duck-hat".into();
+    wardrobe.overlay(pack_hat, true);
+
+    let catalog = Arc::new(Catalog { version: cat_update::Version(1, 0, 0), characters: chars, wardrobe });
+    scene.reload(Arc::clone(&catalog), &settings);
+    assert_eq!(scene.character.id, "duck", "安装内容包后不应切换当前正在使用的柯尔鸭");
+    assert_eq!(scene.alpha, 255, "柯尔鸭外观未变化时不应淡出或闪烁");
+    assert!(scene.transition.is_none(), "不应触发淡入淡出过渡");
+    assert_eq!(scene.skin_id, skin_before, "不应无故重建贴图标识");
+    let pose_after = match &scene.body {
+        Puppet::Biped(b) => b.pose,
+        _ => panic!(),
+    };
+    assert_eq!(pose_after, pose_before, "安装内容包不应重置柯尔鸭动作姿态");
+
+    // 2. 内容包里的新两足角色可正常选中、穿新装并绘制（图元数与面积均在预算内）。
+    settings.selected = "pack-duck".into();
+    let mut ext_outfit = Outfit::default();
+    ext_outfit.set(Slot::Head, Some(Worn::new("pack-duck-hat")));
+    settings.outfits.insert("pack-duck".into(), ext_outfit.to_json());
+    let pack_scene = Scene::with_catalog(catalog.selected("pack-duck"), Some(Arc::clone(&catalog)), 2, &settings);
+    assert_eq!(pack_scene.character.id, "pack-duck");
+    let Drawing::Rig(r) = pack_scene.draw() else { panic!("两足内容包角色应走骨骼渲染") };
+    assert!(!r.prims.is_empty() && r.prims.len() <= cat_core::quadruped::MAX_PRIMS);
+    let view = cat_render::View { scale: 1., origin: [0.; 2], height: 220 };
+    let size = wgpu::Extent3d { width: 240, height: 220, depth_or_array_layers: 1 };
+    let [_, _, w, h] = cat_render::bounds(&r, view, size);
+    assert!(f64::from(w * h) / (240. * 220.) <= 0.52);
+
+    // 3. 若内容包确实更新了当前两足角色自身的外观，replace_look 走两足原地替换分支，淡出淡入且不跳姿。
+    settings.selected = "duck".into();
+    let mut updated_chars = all.clone();
+    let duck_mut = updated_chars.iter_mut().find(|c| c.id == "duck").unwrap();
+    if let Look::Biped(s) = &mut duck_mut.look {
+        s.coat.fur = [0.95, 0.90, 0.70];
+    }
+    let updated_catalog = Arc::new(Catalog {
+        version: cat_update::Version(1, 1, 0),
+        characters: updated_chars,
+        wardrobe: Wardrobe::builtin().clone(),
+    });
+    scene.reload(updated_catalog, &settings);
+    assert_eq!(scene.skin_id, skin_before, "刚触发更新时应先淡出再替换");
+    let mut swapped_delta = None;
+    for _ in 0..30 {
+        let prev_skin = scene.skin_id;
+        let prev_pose = match &scene.body {
+            Puppet::Biped(b) => b.pose,
+            _ => panic!(),
+        };
+        scene.step(1. / 60., &moving, options);
+        if scene.skin_id != prev_skin {
+            let next_pose = match &scene.body {
+                Puppet::Biped(b) => b.pose,
+                _ => panic!(),
+            };
+            swapped_delta = Some((next_pose.head.z - prev_pose.head.z).abs());
+        }
+    }
+    assert_eq!(scene.alpha, 255);
+    assert_eq!(scene.character.id, "duck");
+    assert!(swapped_delta.expect("应完成外观替换") < 6.0, "两足原地替换不应跳姿");
+    let _ = BUILTIN;
 }

@@ -49,9 +49,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    // 校验所有使用扩展形状（hood/coat/drape）或 requires 的服装均可正常穿戴且不超单帧预算
-    if let Some(sample) = catalog.characters.iter().find(|c| !matches!(c.look, Look::Picture(_))) {
-        let state = State::still(Act::Idle, 0.6, -0.8, 1.6);
+    // 校验所有使用扩展形状（hood/coat/drape）或 requires 的服装在四足与两足样本上均可正常穿戴且不超单帧预算
+    let samples = [
+        catalog.characters.iter().find(|c| matches!(c.look, Look::Quadruped(_))),
+        catalog.characters.iter().find(|c| matches!(c.look, Look::Biped(_))),
+    ];
+    let state = State::still(Act::Idle, 0.6, -0.8, 1.6);
+    for sample in samples.into_iter().flatten() {
         for g in catalog.wardrobe.items().iter().filter(|g| g.uses_extras() || g.requires.is_some()) {
             let mut o = Outfit::default();
             if let Some(req) = &g.requires {
@@ -65,14 +69,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut p = Puppet::new(sample);
             let problems = p.wear(&o, &catalog.wardrobe);
             if !problems.is_empty() {
-                return Err(format!("服装 {} 穿戴失败：{problems:?}", g.id).into());
+                return Err(format!("角色 {} 服装 {} 穿戴失败：{problems:?}", sample.id, g.id).into());
             }
             p.snap(&state);
             let Drawing::Rig(r) = p.draw(&state) else { unreachable!() };
             let [_, _, w, h] = cat_render::bounds(&r, view, size);
             let area = f64::from(w * h) / (240. * 220.);
             if r.prims.len() > 128 || area > 0.52 {
-                return Err(format!("服装 {} 超预算，骨头 {}，面积 {area}", g.id, r.prims.len()).into());
+                return Err(
+                    format!("角色 {} 服装 {} 超预算，骨头 {}，面积 {area}", sample.id, g.id, r.prims.len()).into(),
+                );
             }
         }
     }

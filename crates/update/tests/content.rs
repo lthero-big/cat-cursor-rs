@@ -45,6 +45,7 @@ fn entry(name: &str, data: &[u8]) -> Vec<u8> {
     out
 }
 const CAT: &str = include_str!("../../core/characters/01-midnight.json");
+const DUCK: &str = include_str!("../../core/characters/22-duck.json");
 const HAT: &str = include_str!("../../core/outfits/11-santa-hat.json");
 
 #[test]
@@ -334,4 +335,61 @@ fn startup() {
     publish(site.path(), 1, "deskpaw-content", "0.1.0", &data);
     store(root.path(), &server.base_url, BUILTIN).refresh(&*client(Duration::from_secs(5))).unwrap();
     measure("installed");
+}
+
+#[test]
+fn biped_character_in_content_pack_packs_validates_installs_and_draws() {
+    let mut pack_duck: serde_json::Value = serde_json::from_str(DUCK).unwrap();
+    pack_duck["id"] = "pack-call-duck".into();
+    pack_duck["name"] = "奶油柯尔鸭".into();
+    pack_duck["coat"]["fur"] = "FFF4D6".into();
+
+    let pack_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(pack_dir.path().join("characters")).unwrap();
+    fs::write(pack_dir.path().join("characters/pack-call-duck.json"), pack_duck.to_string()).unwrap();
+
+    // 1. 打包与解码校验（含 Character::max_prims 的 Look::Biped 精确图元上限校验）
+    let packed = content::pack(pack_dir.path()).unwrap();
+    let decoded = content::decode(&packed, Version(1, 0, 0), BUILTIN).unwrap();
+    let ch = decoded.selected("pack-call-duck");
+    assert_eq!(ch.id, "pack-call-duck");
+    assert_eq!(ch.category, cat_core::Category::Duck);
+    let cat_core::Look::Biped(spec) = &ch.look else { panic!("应解析为 Look::Biped") };
+    assert!(ch.max_prims(&decoded.wardrobe) <= cat_core::quadruped::MAX_PRIMS);
+
+    // 2. 通过本地 HTTP 签名发布并安装，重启后可从本地快照加载
+    let site = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(site.path(), 0, Fault::None).unwrap();
+    publish(site.path(), 1, "deskpaw-content", "0.1.0", &packed);
+    let s = store(home.path(), &server.base_url, BUILTIN);
+    let Status::Installed(installed) = s.refresh(&*client(Duration::from_secs(5))).unwrap() else { panic!() };
+    assert_eq!(installed.selected("pack-call-duck").id, "pack-call-duck");
+    let reloaded = s.load().expect("重启后应能加载已安装的两足内容包");
+    let loaded_ch = reloaded.selected("pack-call-duck");
+    assert_eq!(loaded_ch.id, "pack-call-duck");
+
+    // 3. 验证 bare_prims 与实际裸身绘制图元数完全一致，且穿满最重套装不超 MAX_PRIMS
+    let st = cat_core::State::still(cat_core::Act::Idle, 0.4, -0.8, 1.6);
+    let mut bare_puppet = cat_core::Puppet::with_wardrobe(loaded_ch, &reloaded.wardrobe);
+    bare_puppet.snap(&st);
+    let cat_core::Drawing::Rig(bare_frame) = bare_puppet.draw(&st) else { unreachable!() };
+    assert_eq!(bare_frame.prims.len(), spec.bare_prims(), "BipedSpec::bare_prims 应与实际绘制图元数一致");
+
+    let mut heavy = cat_core::Outfit::default();
+    for slot in cat_core::Slot::ALL {
+        let g = reloaded.wardrobe.in_slot(slot).max_by_key(|g| g.cost());
+        heavy.set(slot, g.map(|g| cat_core::Worn::new(&g.id)));
+    }
+    heavy.sanitize(&reloaded.wardrobe);
+    bare_puppet.wear(&heavy, &reloaded.wardrobe);
+    bare_puppet.snap(&st);
+    let cat_core::Drawing::Rig(heavy_frame) = bare_puppet.draw(&st) else { unreachable!() };
+    assert!(
+        heavy_frame.prims.len() <= loaded_ch.max_prims(&reloaded.wardrobe),
+        "实际满装图元 {} 不应超过 max_prims {}",
+        heavy_frame.prims.len(),
+        loaded_ch.max_prims(&reloaded.wardrobe)
+    );
+    assert!(heavy_frame.prims.len() <= cat_core::quadruped::MAX_PRIMS);
 }

@@ -210,6 +210,22 @@ impl Steps {
                     }
                 }
             }
+            Puppet::Biped(b) => {
+                for (i, [x, y, h]) in b.contacts(state).into_iter().enumerate() {
+                    if h > 2. {
+                        self.airborne[i] = true;
+                    }
+                    if h <= 0.65 && std::mem::take(&mut self.airborne[i]) {
+                        let shape = match b.footwear.as_deref() {
+                            Some("sneakers") => Shape::Sole(0),
+                            Some("rain-boots") => Shape::Sole(1),
+                            Some(_) => Shape::Sole(2),
+                            None => Shape::animal(b.spec.footprint, false),
+                        };
+                        place(shape, x, y);
+                    }
+                }
+            }
             Puppet::Picture(..) => {
                 self.distance += d;
                 if self.distance >= 19. {

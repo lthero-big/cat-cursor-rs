@@ -49,6 +49,7 @@ fn builtins_load() {
         "samoyed",
         "frenchie",
         "poodle",
+        "duck",
     ];
     assert_eq!(ids, expected);
     assert!(!ids.contains(&"frog"), "内置青蛙应已移除");
@@ -74,11 +75,14 @@ fn errors_name_the_field_and_what_is_expected() {
         (broken(|v| drop(v.as_object_mut().unwrap().remove("tail"))), &["tail 缺少这个字段"]),
         (broken(|v| v["ears"]["size"] = json!("big")), &["ears.size", "0.2 到 2", "\"big\""]),
         (broken(|v| v["body"]["chub"] = json!(99)), &["body.chub", "0.5 到 2", "99"]),
-        (broken(|v| v["ears"]["shape"] = json!("square")), &["ears.shape", "pointed、long、round、floppy、bat、semi_flop"]),
+        (
+            broken(|v| v["ears"]["shape"] = json!("square")),
+            &["ears.shape", "pointed、long、round、floppy、bat、semi_flop"],
+        ),
         (broken(|v| v["coat"]["fur"] = json!("#E2642B")), &["coat.fur", "六位颜色"]),
         (broken(|v| v["eyes"] = json!(3)), &["eyes 应为一组字段"]),
         (broken(|v| v["ears"]["colour"] = json!("000000")), &["ears.colour 是不认识的字段"]),
-        (broken(|v| v["kind"] = json!("biped")), &["kind", "quadruped、picture", "biped"]),
+        (broken(|v| v["kind"] = json!("winged")), &["kind", "quadruped、biped、picture", "winged"]),
         (broken(|v| v["schema_version"] = json!(2)), &["schema_version 应为 1，实际是 2"]),
         (broken(|v| drop(v.as_object_mut().unwrap().remove("schema_version"))), &["schema_version 缺少"]),
     ];
@@ -186,6 +190,7 @@ fn categories_parse_default_and_round_trip() {
     for id in ["fox", "bunny", "bear", "hamster"] {
         assert_eq!(cats[id], Category::Other, "{id}");
     }
+    assert_eq!(cats["duck"], Category::Duck, "duck");
 
     // 省略 category 的旧四足文件归为 Other，图片角色归为 Custom
     let mut legacy: Value = serde_json::from_str(FOX).unwrap();
@@ -228,6 +233,10 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
         keys("poodle"),
         vec![("fur", "主毛色"), ("fur2", "浅色毛"), ("muzzle", "口鼻"), ("inner", "耳朵"), ("nose", "鼻子")]
     );
+    assert_eq!(
+        by_id("duck").color_slots().iter().map(|s| (s.key, s.label)).collect::<Vec<_>>(),
+        vec![("fur", "羽毛"), ("fur2", "肚子"), ("bill", "嘴"), ("socks", "脚")]
+    );
 
     // 图片角色不支持毛色定制，返回空列表且 set_coat 无副作用
     let pic = Character::parse("sticker.json", PICTURE.as_bytes(), |_| Ok(b"\x89PNG\r\n\x1a\nfake".to_vec())).unwrap();
@@ -235,9 +244,9 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
     let mut pic_puppet = Puppet::new(&pic);
     pic_puppet.set_coat([("fur", [1.0, 0.0, 0.0])]);
 
-    // 未改过毛色与改后再恢复默认，Uniforms 逐比特一致；未知/被移除的部位键安全忽略
+    // 未改过毛色与改后再恢复默认，Uniforms 逐比特一致；未知/被移除的部位键安全忽略（含两足柯尔鸭）
     let state = State::still(Act::Walk, 0.4, -0.85, 1.6);
-    for id in ["marmalade", "shiba", "hamster", "midnight"] {
+    for id in ["marmalade", "shiba", "hamster", "midnight", "duck"] {
         let c = by_id(id);
         let mut p = Puppet::new(c);
         p.snap(&state);
@@ -252,17 +261,21 @@ fn color_slots_match_actual_character_parts_and_update_in_place() {
         assert_eq!(restored.prims, before.prims);
     }
 
-    // 极端深毛色下：黑眼角色睁眼、闭眼、晕倒、默认鼻头/微笑嘴角都自动拉开对比
-    let shiba = by_id("shiba");
-    let mut p = Puppet::new(shiba);
-    p.set_coat([("fur", [0.02, 0.02, 0.02]), ("fur2", [0.02, 0.02, 0.02])]);
-    for (act, t) in [(Act::Idle, 0.6), (Act::Sleep, 1.4), (Act::Purr, 0.5), (Act::Fall, 1.2)] {
-        let st = State::still(act, t, -1.57, 1.6);
-        p.snap(&st);
-        let Drawing::Rig(rig) = p.draw(&st) else { panic!() };
-        let d_eye = (0..3).map(|i| (rig.uniforms.eye[i] - 0.02).abs()).sum::<f32>();
-        let d_nose = (0..3).map(|i| (rig.uniforms.nose[i] - 0.02).abs()).sum::<f32>();
-        assert!(d_eye > 0.6, "shiba {act:?} 极暗毛色下眼睛对比度过低：{:?}", rig.uniforms.eye);
-        assert!(d_nose > 0.5, "shiba {act:?} 极暗毛色下默认鼻头/微笑嘴角对比度过低：{:?}", rig.uniforms.nose);
+    // 极端深毛色下：黑眼角色（含柯尔鸭）睁眼、闭眼、晕倒、默认鼻头/微笑嘴角都自动拉开对比
+    for id in ["shiba", "duck"] {
+        let c = by_id(id);
+        let mut p = Puppet::new(c);
+        p.set_coat([("fur", [0.02, 0.02, 0.02]), ("fur2", [0.02, 0.02, 0.02])]);
+        for (act, t) in [(Act::Idle, 0.6), (Act::Sleep, 1.4), (Act::Purr, 0.5), (Act::Fall, 1.2)] {
+            let st = State::still(act, t, -1.57, 1.6);
+            p.snap(&st);
+            let Drawing::Rig(rig) = p.draw(&st) else { panic!() };
+            let d_eye = (0..3).map(|i| (rig.uniforms.eye[i] - 0.02).abs()).sum::<f32>();
+            assert!(d_eye > 0.6, "{id} {act:?} 极暗毛色下眼睛对比度过低：{:?}", rig.uniforms.eye);
+            if id == "shiba" {
+                let d_nose = (0..3).map(|i| (rig.uniforms.nose[i] - 0.02).abs()).sum::<f32>();
+                assert!(d_nose > 0.5, "shiba {act:?} 极暗毛色下默认鼻头/微笑嘴角对比度过低：{:?}", rig.uniforms.nose);
+            }
+        }
     }
 }

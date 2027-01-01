@@ -8,7 +8,7 @@ mod common;
 use common::one_at_a_time;
 
 fn animals() -> Vec<Character> {
-    builtins().into_iter().filter(|c| matches!(c.look, Look::Quadruped(_))).collect()
+    builtins().into_iter().filter(|c| !matches!(c.look, Look::Picture(_))).collect()
 }
 
 /// 每个部位里占骨头最多的一件，包括最大的帽子。
@@ -122,7 +122,7 @@ fn characters_stay_within_budget() {
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
                 // 只画一部分角色，其余的面积规律相同
-                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);
@@ -136,7 +136,7 @@ fn characters_stay_within_budget() {
                 let drawing = posed(&c, &outfit, &s);
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
-                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);
@@ -243,12 +243,16 @@ fn base_outfits_never_create_extras_pipeline() {
     let skin = gpu.load(&cat).unwrap();
     let st = State::still(Act::Idle, 0.6, -0.8, 1.6);
 
-    // 1. 裸身绘制不创建扩展管线
+    // 1. 裸身绘制不创建扩展管线（四足与两足柯尔鸭）
+    let duck = animals().into_iter().find(|c| c.id == "duck").unwrap();
+    let duck_skin = gpu.load(&duck).unwrap();
     let bare = posed(&cat, &Outfit::default(), &st);
     gpu.image(&bare, &skin, 1.0).unwrap();
+    let duck_bare = posed(&duck, &Outfit::default(), &st);
+    gpu.image(&duck_bare, &duck_skin, 1.0).unwrap();
     assert!(!gpu.renderer().extras_pipeline_created(), "裸身绘制创建了扩展管线");
 
-    // 2. 全部旧服装（不含 Hood/Coat/Drape）逐件绘制都不创建扩展管线
+    // 2. 全部旧服装（不含 Hood/Coat/Drape）逐件绘制都不创建扩展管线（四足与两足柯尔鸭）
     let w = Wardrobe::builtin();
     let old_items: Vec<_> = w.items().iter().filter(|g| !g.uses_extras()).collect();
     assert!(old_items.len() >= 20, "旧服装数量异常：{}", old_items.len());
@@ -257,6 +261,8 @@ fn base_outfits_never_create_extras_pipeline() {
         o.set(g.slot, Some(Worn::new(&g.id)));
         let d = posed(&cat, &o, &st);
         gpu.image(&d, &skin, 1.0).unwrap();
+        let dd = posed(&duck, &o, &st);
+        gpu.image(&dd, &duck_skin, 1.0).unwrap();
         assert!(!gpu.renderer().extras_pipeline_created(), "旧服装 {} 意外创建了扩展管线", g.id);
     }
 
@@ -294,7 +300,9 @@ fn base_and_extras_pipelines_match_pixel_for_pixel() {
         State::still(Act::Fall, 0.5, -1.4, 1.6),
         State::still(Act::Roll, 0.45, -0.5, 1.6),
     ];
-    let breeds = ["marmalade", "tuxedo", "calico", "siamese", "corgi", "husky", "frenchie", "samoyed", "bunny", "hamster"];
+    let breeds = [
+        "marmalade", "tuxedo", "calico", "siamese", "corgi", "husky", "frenchie", "samoyed", "bunny", "hamster", "duck",
+    ];
     for (i, pid) in breeds.iter().enumerate() {
         let ch = all.iter().find(|c| c.id == *pid).unwrap();
         let skin = gpu.load(ch).unwrap();
