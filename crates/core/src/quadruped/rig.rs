@@ -388,7 +388,7 @@ impl Rig<'_> {
             sd /= 1.0 + 0.42 * c;
         }
         // 被提起时尾巴本来会下垂，穿披风时让它从上沿伸出。
-        if cloak {
+        if cloak && !self.rolling {
             el = el.max(0.4);
         }
         let feathered_low = lift < 0.0 && fluff > 1.0;
