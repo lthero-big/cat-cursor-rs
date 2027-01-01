@@ -964,3 +964,20 @@ fn garment_requires_enforced_across_wear_random_presets_and_dress() {
     assert!(solo.sanitize(w));
     assert!(solo.is_empty());
 }
+
+#[test]
+fn wizard_hat_has_smooth_brim_continuous_band_and_stays_in_budget() {
+    let w = Wardrobe::builtin();
+    let hat = w.get("wizard-hat").expect("内置应有巫师帽");
+    assert!(!hat.hides_ears);
+    assert!(!hat.uses_extras(), "巫师帽不应触发扩展着色器管线");
+    assert!(hat.cost() <= Slot::Head.budget(), "巫师帽图元超预算：{}", hat.cost());
+    let has_smooth_brim = hat.shapes.iter().any(|s| {
+        matches!(s, cat_core::Shape::Ring { segments, blend, .. } if *segments >= 11 && *blend > 0.0)
+    });
+    assert!(has_smooth_brim, "巫师帽帽檐应使用 >=11 段平滑圆环");
+    let has_cyl_band = hat.shapes.iter().any(|s| {
+        matches!(s, cat_core::Shape::Capsule { from, to, color: 1, .. } if (to[2] - from[2]).abs() >= 2.0)
+    });
+    assert!(has_cyl_band, "巫师帽黄色帽带应为立体柱带而非单点球");
+}

@@ -161,6 +161,8 @@ pub enum Shape {
         thickness: f32,
         segments: usize,
         facing: Facing,
+        /// 与相邻环段融合的圆滑度，默认 0 保持原有锐利轮廓。
+        blend: f32,
         mirror: bool,
         color: usize,
     },
@@ -322,6 +324,7 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
                 thickness: o.num("thickness", 0.3, 10.0),
                 segments: segments as usize,
                 facing: o.choice_or("facing", &[("up", Facing::Up), ("front", Facing::Front)]),
+                blend: o.num_or("blend", 0.0, 10.0, 0.0),
                 mirror: o.flag("mirror"),
                 color,
             }
