@@ -346,10 +346,10 @@ fn target(s: &State) -> BipedPose {
         }
         Act::Drag => {
             walk(&mut p, s.phase);
-            p.body_pitch = 0.22;
+            p.body_pitch = 0.16;
             p.chest.z -= 4.0;
             p.head = v3(12.0, 0.0, 56.0);
-            p.head_pitch = 0.06;
+            p.head_pitch = 0.18;
             // 双翅前伸拽住光标
             p.wing_l_mid = v3(11.0, 18.0, 31.0);
             p.wing_l_tip = v3(27.0, 8.0, 15.0);
@@ -472,7 +472,7 @@ fn target(s: &State) -> BipedPose {
         _ => {}
     }
 
-    // 休息时看向屏幕前的人（睡姿保持头埋进翅膀，不覆盖 head_yaw）
+    // 休息时看向屏幕前的人（睡姿保持头埋进翅膀，呼噜转圈时不额外拧头）
     let look = wrap_angle(-PI / 2.0 - s.heading);
     match s.act {
         Act::Sit | Act::Loading => {
@@ -567,12 +567,12 @@ fn run(p: &mut BipedPose, phase: f32) {
     let sway = sin(w);
     let flap = sin(w * 2.0);
     p.body_roll = 0.12 * sway;
-    p.body_pitch = 0.20;
+    p.body_pitch = 0.18;
     p.lift = flap.max(0.0) * 5.0;
     p.pelvis = v3(-6.0, 1.8 * sway, 27.5);
     p.chest = v3(6.5, 1.2 * sway, 36.0);
     p.head = v3(11.5, 0.8 * sway, 59.5);
-    p.head_pitch = 0.10;
+    p.head_pitch = 0.18;
     p.head_roll = -0.08 * sway;
     p.squash = flap * 0.04;
     p.tail_wag = -0.75 * sway;
@@ -613,14 +613,14 @@ fn sleep_pose(p: &mut BipedPose, time: f32, view_side: f32) {
     p.chest_r = 19.0;
     p.neck_r = 12.2;
     p.head = v3(1.5, view_side * 1.5, 40.5 + b * 0.45);
-    p.head_yaw = view_side * 1.72;
-    p.head_pitch = -0.08;
+    p.head_yaw = view_side * 1.82;
+    p.head_pitch = -0.06;
     p.head_roll = view_side * 0.04;
     p.foot_l = v3(3.0, 9.2, 3.2);
     p.foot_r = v3(3.0, -9.2, 3.2);
-    // 朝向屏幕一侧的翅膀抬起护住嘴尖，另一侧贴身收拢
-    let pillow_mid = v3(-4.5, view_side * 25.0, 33.5 + b * 0.3);
-    let pillow_tip = v3(-19.5, view_side * 19.5, 31.5 + b * 0.3);
+    // 朝向屏幕一侧的翅膀抬起完整包住嘴部（零橙色嘴尖外露），另一侧贴身收拢
+    let pillow_mid = v3(-2.5, view_side * 24.5, 32.5 + b * 0.3);
+    let pillow_tip = v3(-18.5, view_side * 19.5, 31.0 + b * 0.3);
     let tuck_mid = v3(-5.5, -view_side * 23.0, 19.5);
     let tuck_tip = v3(-16.5, -view_side * 18.5, 17.0);
     if view_side > 0.0 {

@@ -49,9 +49,10 @@ impl Mount {
         let mut u = u;
         if self.lens_l_shift.abs() > 1e-4 || self.temple_l_back > 0.0 {
             if f < 10.0 {
-                // 镜腿后端（f=4）贴合脸颊外侧并略抬高以抵消 25° 俯视透视下落，使正侧面镜腿保持接近水平
+                // 镜腿后端贴合圆脸颊外侧、收拢至耳位（f=0）并微降高度：正面平顺不翘浅 V，正侧面保持接近水平
+                f = 0.0;
                 l = l.signum() * self.temple_l_back;
-                u += 1.0;
+                u -= 0.4;
             } else {
                 if l.abs() > 0.5 {
                     // 镜片与鼻梁端点同步外移至宽眼距位置，既保持爱心瓣间距不变，也让鼻梁与左右镜框自然相连不断开
@@ -74,25 +75,45 @@ impl Rig<'_> {
                     self.shape(&m, s, colors, *slot == Slot::Back, time);
                 }
             }
+            let mut wing_paint: Option<(f32, f32, f32, usize)> = None;
             for s in shapes {
                 let Shape::Paint { on, from, to, stripes, color } = *s else { continue };
                 // 两足角色的鞋只穿在两只脚上，绝不把雨靴的前腿染色涂到翅膀上！
                 if *slot == Slot::Feet && matches!(on, Limb::UpperArm | Limb::Forearm) {
                     continue;
                 }
-                // 翅根用 Foreleg、翅尖用 Forelow，与毛衣/条纹衫袖子分段严格对应
+                // 两段翅膀统一使用 Part::Forelow（t0..t1 分别为 0..0.5 与 0.5..1.0），合并短袖/长袖染色范围
+                if matches!(on, Limb::UpperArm | Limb::Forearm) {
+                    let (a, b) = if matches!(on, Limb::UpperArm) {
+                        (from * 0.5, to * 0.5)
+                    } else {
+                        (0.5 + from * 0.5, 0.5 + to * 0.5)
+                    };
+                    wing_paint = Some(match wing_paint {
+                        Some((pa, pb, ps, pc)) => (pa.min(a), pb.max(b), ps.max(stripes), pc),
+                        None => (a, b, stripes, color),
+                    });
+                    continue;
+                }
                 let (part, from, to) = match on {
                     Limb::Torso => {
                         let to = if from == 0.0 && to <= 0.65 { 0.72 } else { to };
                         (Part::Body, from, to)
                     }
                     Limb::Neck => (Part::Neck, from, to),
-                    Limb::UpperArm => (Part::Foreleg, from, to),
-                    Limb::Forearm => (Part::Forelow, from, to),
+                    Limb::UpperArm | Limb::Forearm => unreachable!(),
                     Limb::Thigh => (Part::Hindleg, from, to),
                     Limb::Shin => (Part::Hindlow, from, to),
                 };
                 let idx = part as usize + if *slot == Slot::Feet { 7 } else { 0 };
+                paint[idx] = Paint {
+                    color: rgb(colors[color], 1.0),
+                    stripe: rgb(colors[1], stripes),
+                    range: [from, to, 0.0, 0.0],
+                };
+            }
+            if let Some((from, to, stripes, color)) = wing_paint {
+                let idx = Part::Forelow as usize;
                 paint[idx] = Paint {
                     color: rgb(colors[color], 1.0),
                     stripe: rgb(colors[1], stripes),
@@ -127,24 +148,25 @@ impl Rig<'_> {
             }
             Slot::Eyes => {
                 // 使用真实头部水平正交基 [f, l, u] 并沿圆头球面弧形包裹（f_wrap），
+                // 对齐恢复后的已确认眼位（eye_center = (-2.6, 0, 0.6), R = 18.0, eye_sep = 0.58）；
                 // 背向镜头的一侧镜片平滑收入头内由头部自然遮挡，正侧/背斜侧/背面绝不翘出头顶或头廓。
                 let l_unit = spec.eye_sep.clamp(0.35, 0.65);
                 let u_unit = 0.03;
                 let f_unit = (1.0 - l_unit * l_unit - u_unit * u_unit).max(0.05).sqrt();
                 let (ec_s, ec_c) = (sin(EYE_PITCH_COMP), cos(EYE_PITCH_COMP));
                 let eye_l = EYE_SPHERE_R * l_unit;
-                let eye_u = -4.2 + EYE_SPHERE_R * (f_unit * ec_s + u_unit * ec_c);
-                let cheek = 4.8 * spec.head_width;
+                let eye_u = 0.6 + EYE_SPHERE_R * (f_unit * ec_s + u_unit * ec_c);
+                let cheek = 4.6 * spec.head_width;
 
                 let scale_factor = 0.78;
                 let f_wrap = 0.015;
                 let l_eye_json = eye_l / scale_factor;
-                let f_crown_center = 16.9;
+                let f_eye_front = 13.8;
                 let origin = pose.head
-                    + self.f * ((f_crown_center + 1.35 - 18.0 * scale_factor) * self.hs)
-                    + self.u * ((eye_u + 0.15 - 0.6 * scale_factor) * self.hs);
+                    + self.f * ((f_eye_front - (18.0 - f_wrap * l_eye_json * l_eye_json) * scale_factor) * self.hs)
+                    + self.u * ((eye_u + 0.10 - 0.6 * scale_factor) * self.hs);
                 let lens_l_shift = l_eye_json - 8.2;
-                let temple_l_back = (cheek + 15.8) / scale_factor;
+                let temple_l_back = (cheek + 14.1) / scale_factor;
                 vec![Mount {
                     origin,
                     center: origin,
@@ -279,8 +301,9 @@ impl Rig<'_> {
         }
         let dir = rel * (1.0 / len);
         let facing = self.view_dir(dir, m.apply_waddle).z;
-        // facing >= +0.28 时完全不动；接近侧缘并转到头部背面（facing -> +0.02）时平滑收入头球内部，无硬切跳变
-        let hide = smooth((0.28 - facing) / 0.26);
+        let face_facing = self.view_dir(self.f, m.apply_waddle).z;
+        // facing >= +0.28 且未转至背面时完全不动；转到侧缘/背面（face_facing < -0.18）时平滑收入头球内，无硬切跳变
+        let hide = smooth((0.28 - facing) / 0.26).max(smooth((-0.18 - face_facing) / 0.35));
         if hide <= 1e-4 {
             return (p, r);
         }

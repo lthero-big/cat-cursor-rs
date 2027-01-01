@@ -635,14 +635,14 @@ fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
                 "柯尔鸭戴 {item} 在 {hname} 视角近侧镜腿倾角过大: {tilt_deg:.1}° (dx={dx:.1}, dy={dy:.1})"
             );
 
-            // 计算近侧眼球在头部表面（约 0.80 * head_c.w 前伸半径）上的 2D 投影位置，校验近侧镜片中心对准眼睛
+            // 计算近侧眼球在头部表面上的 2D 投影位置，校验近侧镜片中心对准眼睛
             let shc = f_side.uniforms.head_c;
             let shf = f_side.uniforms.head_f;
             let shl = f_side.uniforms.head_l;
             let shu = f_side.uniforms.head_u;
             let sep = if shl[3] > 0.0 { shl[3] } else { 0.43 };
             let up_u = 0.03f32;
-            let fwd_u = (1.0 - sep * sep - up_u * up_u).sqrt() * 0.80;
+            let fwd_u = (1.0 - sep * sep - up_u * up_u).sqrt();
             // heading=0/-0.5 时右侧眼（-l）朝向镜头
             let near_eye_x = shc[0] + shc[3] * (fwd_u * shf[0] - sep * shl[0] + up_u * shu[0]);
             let near_eye_y = shc[1] + shc[3] * (fwd_u * shf[1] - sep * shl[1] + up_u * shu[1]);

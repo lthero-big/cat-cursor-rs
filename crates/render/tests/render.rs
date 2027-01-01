@@ -807,6 +807,77 @@ fn call_duck_eyes_beak_and_glasses_pixel_quality() {
         );
     }
 
+    // 1.5 正侧面站立、走路、奔跑全循环：近侧眼睛必须清晰可见（面积不低于静态正侧面的 65%）且不与嘴重叠
+    let side_eye_and_beak = |s: &State| -> (usize, (u32, u32, u32, u32), (u32, u32, u32, u32)) {
+        let (img, rig) = render_duck(&bare, s, 2.0);
+        let (_, h) = img.dimensions();
+        let hy = h as f32 - rig.head.y * 2.0;
+        let neck_y = (h as f32 - (rig.head.y - 24.0) * 2.0) as u32;
+        let eyes = components(&img, &|_x, y, p| {
+            (y as f32) < hy + 36.0 && p[3] > 220 && p[0] < 110 && p[1] < 110 && p[2] < 110
+        });
+        let near_eye = eyes.iter().copied().max_by_key(|c| c.0).unwrap_or((0, 0, 0, 0, 0));
+        let orange = components(&img, &|_x, y, p| {
+            y < neck_y && p[3] > 200 && p[0] > 185 && p[1] > 95 && p[2] < 115 && (p[0] as i32 - p[2] as i32) > 95
+        });
+        let beak = orange.iter().copied().max_by_key(|c| c.0).unwrap_or((0, 0, 0, 0, 0));
+        (near_eye.0, (near_eye.1, near_eye.2, near_eye.3, near_eye.4), (beak.1, beak.2, beak.3, beak.4))
+    };
+    let (static_side_area, static_eye_box, static_beak_box) =
+        side_eye_and_beak(&State::still(Act::Idle, 0.5, 0.0, 1.6));
+    eprintln!(
+        "side_static: eye_area={static_side_area} eye_box={static_eye_box:?} beak_box={static_beak_box:?}"
+    );
+    assert!(static_side_area >= 65, "正侧面静态近侧眼睛面积过小: {static_side_area}");
+    let boxes_overlap = |a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)| {
+        a.0 <= b.2 && a.2 >= b.0 && a.1 <= b.3 && a.3 >= b.1
+    };
+    assert!(
+        !boxes_overlap(static_eye_box, static_beak_box),
+        "正侧面静态眼睛与嘴重叠: eye={static_eye_box:?} beak={static_beak_box:?}"
+    );
+    let min_cycle_area = (static_side_area * 65) / 100;
+    for (act_name, act) in [("walk", Act::Walk), ("run", Act::Run)] {
+        let mut worst = usize::MAX;
+        for step in 0..12 {
+            let phase = step as f32 / 12.0;
+            let mut s = State::still(act, 0.4, 0.0, 1.6);
+            s.phase = phase;
+            let (area, ebox, bbox) = side_eye_and_beak(&s);
+            worst = worst.min(area);
+            assert!(
+                area >= min_cycle_area,
+                "正侧面 {act_name} phase={phase:.2} 眼睛面积过小: {area} < {min_cycle_area}（静态 {static_side_area}）"
+            );
+            assert!(
+                !boxes_overlap(ebox, bbox),
+                "正侧面 {act_name} phase={phase:.2} 眼睛与嘴重叠: eye={ebox:?} beak={bbox:?}"
+            );
+        }
+        eprintln!("side_{act_name}_cycle: min_eye_area={worst} (static={static_side_area}, floor={min_cycle_area})");
+    }
+
+    // 1.6 睡姿：嘴必须完全藏进翅膀（头部区域 0 个橙色嘴像素），且闭眼线清晰可见
+    for (sname, heading) in [("sleep-R", -0.85f32), ("sleep-L", -2.29)] {
+        let s = State::still(Act::Sleep, 1.2, heading, 1.6);
+        let (img, rig) = render_duck(&bare, &s, 2.0);
+        let (_, h) = img.dimensions();
+        let neck_y = (h as f32 - (rig.head.y - 24.0) * 2.0) as u32;
+        let exposed_beak: usize = img
+            .enumerate_pixels()
+            .filter(|&(_x, y, p)| {
+                y < neck_y && p[3] > 200 && p[0] > 185 && p[1] > 95 && p[2] < 115 && (p[0] as i32 - p[2] as i32) > 95
+            })
+            .count();
+        let closed_arc: usize = img
+            .enumerate_pixels()
+            .filter(|&(_x, y, p)| y < neck_y && p[3] > 200 && p[0] < 130 && p[1] < 130 && p[2] < 130)
+            .count();
+        eprintln!("{sname}: exposed_beak={exposed_beak} closed_arc={closed_arc}");
+        assert_eq!(exposed_beak, 0, "{sname} 睡姿仍露出 {exposed_beak} 个橙色嘴像素");
+        assert!(closed_arc >= 18, "{sname} 睡姿闭眼线不清晰，仅 {closed_arc} 像素");
+    }
+
     // 2. 多个朝向（正面、-1.2、-0.85、-0.5、左斜侧、正侧面）鸭嘴：橙色像素必须为单一连通块（零散落橙点）
     for (name, heading) in
         [("front", -PI / 2.0), ("-1.2", -1.2), ("-0.85", -0.85), ("-0.5", -0.5), ("-2.29", -2.29), ("side", 0.0)]

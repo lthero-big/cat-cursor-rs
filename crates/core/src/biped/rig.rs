@@ -38,9 +38,9 @@ pub(super) enum Part {
 
 const WHITE: Rgb = [0.985, 0.98, 0.96];
 /// 眼睛投影球面的固定俯视补偿角：抵消镜头 25° 俯视带来的正面眼倾斜，保持单位正交基不变形。
-pub(super) const EYE_PITCH_COMP: f32 = 0.26;
-/// 眼睛投影球面半径（略大于头颊外廓，确保斜侧面与闭眼弧线远离球面奇异边缘，不拉扁、无灰拖影）。
-pub(super) const EYE_SPHERE_R: f32 = 21.0;
+pub(super) const EYE_PITCH_COMP: f32 = 0.31;
+/// 眼睛投影球面半径（与已确认的柯尔鸭脸部比例一致，配合单位正交基保持宽眼距竖直豆豆眼不变形、无拖影）。
+pub(super) const EYE_SPHERE_R: f32 = 18.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct Extra {
@@ -155,7 +155,7 @@ impl Rig<'_> {
         self.pose.head + (self.f * f + self.l * l + self.u * u) * self.hs
     }
     pub(super) fn eye_center_local(&self) -> V3 {
-        self.on_head(-0.4, 0.0, -4.2)
+        self.on_head(-2.6, 0.0, 0.6)
     }
     pub(super) fn add_with(
         &mut self,
@@ -265,9 +265,9 @@ impl Rig<'_> {
                     let r2 = (5.2 + 1.0 * pillow) * width;
                     let e0 = Extra { t0: 0.0, t1: 0.5, side: side_sign, ..UP };
                     let e1 = Extra { t0: 0.5, t1: 1.0, side: side_sign, ..UP };
-                    // 上段翅根用 Foreleg 与躯干柔顺衔接，外段翅尖用 Forelow 保留轮廓折线与羽色明暗，避免背面肘部自画碎线
-                    self.add((sh, r0), (mid, r1), Part::Foreleg, 2.4, e0);
-                    self.add((mid, r1), (tip, r2), Part::Forelow, 2.8, e1);
+                    // 两段翅膀统一用 Forelow，整只翅膀羽色一致无楔形色块，同时保留柔和轮廓与明暗
+                    self.add((sh, r0), (mid, r1), Part::Forelow, 2.4, e0);
+                    self.add((mid, r1), (tip, r2), Part::Forelow, 3.6, e1);
                 }
                 ArmStyle::Arm { length: _, thickness } => {
                     let e0 = Extra { t0: 0.0, t1: 0.5, side: side_sign, ..UP };
@@ -370,22 +370,22 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
     let neck_r = pose.neck_r * spec.chub.min(spec.head);
     r.add((neck_bot, neck_r + 1.8), (neck_top, neck_r), Part::Neck, 3.6, back);
 
-    // 5. 圆脸颊雪球头（饱满圆润，额头与头顶完整包裹眼眶区域）
+    // 5. 圆脸颊雪球头（恢复已确认比例，圆润饱满且眼嘴留白清晰）
     let crown = Extra { up: r.u, ..UP };
-    let cheek = 4.8 * spec.head_width;
+    let cheek = 4.6 * spec.head_width;
     r.add(
-        (r.on_head(-0.5, cheek, -2.0), 16.0 * hs),
-        (r.on_head(-0.5, -cheek, -2.0), 16.0 * hs),
+        (r.on_head(-0.5, cheek, -2.0), 15.8 * hs),
+        (r.on_head(-0.5, -cheek, -2.0), 15.8 * hs),
         Part::Head,
         4.2,
         crown,
     );
-    r.add((r.on_head(-0.4, 0.0, 1.2), 17.0 * hs), (r.on_head(0.8, 0.0, -1.6), 16.4 * hs), Part::Head, 5.5, crown);
+    r.add((r.on_head(-1.5, 0.0, 1.5), 16.5 * hs), (r.on_head(1.0, 0.0, -1.5), 16.0 * hs), Part::Head, 5.5, crown);
 
-    // 6. 扁嘴：单一平滑横向胶囊（blend=0 消除与白脸间的阶梯状着色接缝与散落橙点）；下嘴闭嘴时完全收进上嘴内部
+    // 6. 扁嘴：单一平滑横向胶囊（blend=0 零锯齿零碎点，较窄且清晰前伸匹配确认图比例）；下嘴闭嘴时完全收进上嘴内部
     if let Some(bill) = &spec.bill {
         let be = Extra { up: r.u, color: bill.color, ..UP };
-        let f_bill = bill.length - bill.thickness * 1.08;
+        let f_bill = bill.length - bill.thickness * 0.52;
         let u_bill = -bill.drop;
         let r_bill = bill.thickness * hs;
         r.add(
@@ -400,10 +400,10 @@ pub(super) fn build(pose: &BipedPose, spec: &BipedSpec, worn: &Dressed, state: &
         let open = pose.mouth.clamp(0.0, 1.0);
         let lower_col = bill.lower_color.unwrap_or(bill.color);
         let le = Extra { up: r.u, color: lower_col, ..UP };
-        let l_f = f_bill - 2.0 + 1.2 * open;
-        let l_w = bill.width * (0.35 + 0.42 * open);
-        let l_u = u_bill - 4.6 * open;
-        let l_r = bill.thickness * (0.38 + 0.36 * open) * hs;
+        let l_f = f_bill - 1.8 + 1.0 * open;
+        let l_w = bill.width * (0.35 + 0.45 * open);
+        let l_u = u_bill - 4.4 * open;
+        let l_r = bill.thickness * (0.36 + 0.36 * open) * hs;
         r.add((r.on_head(l_f, l_w, l_u), l_r), (r.on_head(l_f, -l_w, l_u), l_r), Part::Cloth, 0.0, le);
     }
 
