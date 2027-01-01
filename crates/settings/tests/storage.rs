@@ -589,3 +589,80 @@ fn coat_colors_persistence_compatibility_and_content_pack_safety() -> io::Result
     assert_eq!(reopened.settings().coat_hex("removed-pack-pet", "wing"), Some(0xabcdef));
     Ok(())
 }
+
+#[test]
+fn selected_santa_becomes_midnight_with_removable_hat() -> io::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"selected":"santa","outlineWidth":1.4,"outlineColor":"ABCDEF"}"#)?;
+    let mut store = Store::open(&dir)?;
+    let s = store.settings();
+    assert_eq!(s.selected, "midnight");
+    assert_eq!(
+        s.outfits["midnight"],
+        json!({
+            "schema_version": 1, "head": {"item":"santa-hat","colors":["D8392F"]}
+        })
+    );
+    assert_eq!(s.outline_width, 1.4);
+    assert_eq!(s.outline_color.as_deref(), Some("ABCDEF"));
+    let saved: Settings = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(&saved, s);
+
+    store.update(|s| {
+        s.outfits.remove("midnight");
+    })?;
+    store.flush()?;
+    drop(store);
+    let reopened = Store::open(&dir)?;
+    assert_eq!(reopened.settings().selected, "midnight");
+    assert!(reopened.settings().outfits.is_empty());
+    Ok(())
+}
+
+#[test]
+fn inactive_santa_transfers_saved_style_without_changing_current_pet() -> io::Result<()> {
+    let dir = tempdir()?;
+    let cap = json!({"schema_version":1,"head":{"item":"cap"}});
+    let fox = json!({"schema_version":1});
+    fs::write(
+        dir.path().join("settings.json"),
+        json!({
+            "selected":"fox", "outfits":{"santa":cap,"fox":fox},
+            "coats":{"santa":{"fur":"112233"},"fox":{"fur":"445566"}}
+        })
+        .to_string(),
+    )?;
+    let store = Store::open(&dir)?;
+    let s = store.settings();
+    assert_eq!(s.selected, "fox");
+    assert_eq!(s.outfits["fox"], fox);
+    assert_eq!(s.coat_hex("fox", "fur"), Some(0x445566));
+    assert_eq!(s.outfits["midnight"], cap);
+    assert_eq!(s.coat_hex("midnight", "fur"), Some(0x112233));
+    assert!(!s.outfits.contains_key("santa"));
+    assert!(!s.coats.contains_key("santa"));
+    Ok(())
+}
+
+#[test]
+fn existing_midnight_style_wins_even_when_explicitly_undressed() -> io::Result<()> {
+    let dir = tempdir()?;
+    let bare = json!({"schema_version":1});
+    fs::write(
+        dir.path().join("settings.json"),
+        json!({
+            "selected":"santa","outfits":{"midnight":bare,"santa":{"schema_version":1,"head":{"item":"cap"}}},
+            "coats":{"midnight":{"fur":"ABCDEF"},"santa":{"fur":"112233"}}
+        })
+        .to_string(),
+    )?;
+    let store = Store::open(&dir)?;
+    let s = store.settings();
+    assert_eq!(s.selected, "midnight");
+    assert_eq!(s.outfits["midnight"], bare);
+    assert_eq!(s.coat_hex("midnight", "fur"), Some(0xabcdef));
+    assert!(!s.outfits.contains_key("santa"));
+    assert!(!s.coats.contains_key("santa"));
+    Ok(())
+}
