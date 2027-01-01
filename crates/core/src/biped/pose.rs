@@ -548,19 +548,19 @@ fn target(s: &State, drowsy: bool) -> BipedPose {
                 p.head.z += 3.0;
             } else if t < 2.15 {
                 let k = sin(time * 9.0) * 3.0;
-                p.roll_x = PI * 0.88;
-                p.lift = 5.0;
-                p.pelvis = v3(-5.0, 0.0, 27.0);
-                p.chest = v3(5.0, 0.0, 35.0);
-                p.head = v3(12.0, 0.0, 56.0);
-                p.head_pitch = -0.25;
+                p.roll_x = PI * 0.82;
+                p.lift = 24.0;
+                p.pelvis = v3(-6.0, 0.0, 22.0);
+                p.chest = v3(4.0, 0.0, 29.0);
+                p.head = v3(12.0, 0.0, 44.0);
+                p.head_pitch = -0.55;
                 p.head_yaw = 0.25 * view_side;
                 p.foot_l = v3(2.0 + k, 10.5, 2.0);
                 p.foot_r = v3(2.0 - k, -10.5, 2.0);
-                p.wing_l_mid = v3(-2.0, 28.0, 35.0);
-                p.wing_l_tip = v3(-10.0, 31.0, 32.0);
-                p.wing_r_mid = v3(-2.0, -28.0, 35.0);
-                p.wing_r_tip = v3(-10.0, -31.0, 32.0);
+                p.wing_l_mid = v3(-2.0, 28.0, 31.0);
+                p.wing_l_tip = v3(-10.0, 31.0, 28.0);
+                p.wing_r_mid = v3(-2.0, -28.0, 31.0);
+                p.wing_r_tip = v3(-10.0, -31.0, 28.0);
             } else {
                 sit(&mut p, time);
                 p.head.z += 3.0;

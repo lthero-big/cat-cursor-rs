@@ -337,12 +337,44 @@ fn shade(at: vec2f) -> vec4f {
             col = mix(col, mark, cover(dx, 0.8 * inv) * ramp(0.45, 0.65, dot(bv, u.butt.xyz)) * select(0.0, 1.0, bh > 0.0));
         }
         if part < PAW && part != HEAD { // 染在身上的衣服，然后是鞋子
-            // 用立体的位置计算，骨头正对镜头时边缘也不会乱；两足角色轮廓外侧过渡像素未命中表面时回落到骨头深度，避免条纹衫/毛衣边缘杂点
+            // 用立体的位置计算，骨头正对镜头时边缘也不会乱；两足角色轮廓外侧过渡像素未命中表面时回落到骨头深度，避免条纹衫/毛衣边缘杂点；
+            // 两足角色躯干正对镜头（跑/走正面等）时解析求 3D 圆台胶囊的真实最前表面高度，消除 2D 投影 t 跳变导致的条纹竖缝与无条纹块。
             let bone = w.b.xyz - w.a.xyz; let len = max(length(bone), 1e-3);
-            let z_pos = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3 && u.head_u.w > 0.5);
+            var z_pos = select(best, mix(w.a.z, w.b.z, win_t), best < -9e3 && u.head_u.w > 0.5);
+            var cloth_light = nrm.y;
+            if part == BODY && u.head_u.w > 0.5 && (u.paint[part].color.w > 0.0 || u.paint[part + 7].color.w > 0.0) {
+                let ba = w.b.xy - w.a.xy;
+                let da = p - w.a.xy; let db = p - w.b.xy;
+                let ra = w.a.w; let rb = w.b.w; let dr = rb - ra; let dz = w.b.z - w.a.z;
+                let q0 = ra * ra - dot(da, da);
+                let q1 = ra * dr + dot(da, ba);
+                let q2 = dr * dr - dot(ba, ba);
+                let denom = q2 - dz * dz;
+                let num = dz * dz * (q2 * q0 - q1 * q1);
+                var ts = clamp(dot(da, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
+                if abs(q2) > 1e-4 && abs(denom) > 1e-4 && num / denom >= 0.0 {
+                    let u_s = select(1.0, -1.0, dz >= 0.0) * sqrt(num / denom);
+                    ts = clamp((u_s - q1) / q2, 0.0, 1.0);
+                } else if abs(q2) <= 1e-4 && abs(dz) > 1e-4 && abs(q1) > 1e-4 {
+                    ts = clamp(((q1 / dz) * (q1 / dz) - q0) / (2.0 * q1), 0.0, 1.0);
+                }
+                let c_s = mix(w.a.xy, w.b.xy, ts);
+                let r_s = mix(ra, rb, ts);
+                let ds = p - c_s;
+                let hs2 = r_s * r_s - dot(ds, ds);
+                let zs = select(-1e4, mix(w.a.z, w.b.z, ts) + sqrt(max(hs2, 0.0)), hs2 > 0.0);
+                let za = select(-1e4, w.a.z + sqrt(max(q0, 0.0)), q0 > 0.0);
+                let hb2 = rb * rb - dot(db, db);
+                let zb = select(-1e4, w.b.z + sqrt(max(hb2, 0.0)), hb2 > 0.0);
+                var z_true = zs;
+                var l_true = ds.y / max(r_s, 1e-3);
+                if za > z_true { z_true = za; l_true = da.y / max(ra, 1e-3); }
+                if zb > z_true { z_true = zb; l_true = db.y / max(rb, 1e-3); }
+                if z_true > -9e3 { z_pos = z_true; cloth_light = l_true; }
+            }
             let along = dot(vec3f(p, z_pos) - w.a.xyz, bone) / len;
-            col = wear(u.paint[part], col, along, len, nrm.y, aa);
-            col = wear(u.paint[part + 7], col, along, len, nrm.y, aa);
+            col = wear(u.paint[part], col, along, len, cloth_light, aa);
+            col = wear(u.paint[part + 7], col, along, len, cloth_light, aa);
         }
     }
 

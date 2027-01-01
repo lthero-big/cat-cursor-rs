@@ -604,37 +604,63 @@ pub(super) fn build(
     );
     r.add((r.on_head(-1.5, 0.0, 1.5), 16.5 * hs), (r.on_head(1.0, 0.0, -1.5), 16.0 * hs), Part::Head, 5.5, crown);
 
-    // 6. 扁嘴：三条前后贯通的同色收敛胶囊（左/中/右，blend=0 零锯齿零碎点）：
-    //    侧面三条重合为单一平滑前伸扁嘴（无上下两瓣分叉缺口），正面保持宽顶窄底的扁梯形；下嘴闭嘴时完全收进内部
+    // 6. 扁嘴：
+    //    - 困困鸭厚圆嘴（thickness > 3.9，选定 B 版）：三道由内向外的横向圆角胶囊（blend=0 零锯齿零碎点），
+    //      正面由最前横向胶囊主导，呈圆润厚实的圆角长方形（无顶凹口、无心形收窄），斜侧与侧面光滑凸弧无三处鼓包；
+    //    - 柯尔鸭扁嘴：维持三条前后收敛胶囊，画面逐像素不变。
     if let Some(bill) = &spec.bill {
         let be = Extra { up: r.u, color: bill.color, ..UP };
-        let f_base = bill.length - 4.8;
-        let f_tip = bill.length - 0.5;
-        let w_base = bill.width * 0.96;
-        let w_tip = bill.width * 0.52;
-        let u_base = -bill.drop;
-        let u_tip = -bill.drop - 1.0;
-        let r_base = bill.thickness * 1.02 * hs;
-        let r_tip = bill.thickness * 0.88 * hs;
-        for side in [1.0f32, 0.0, -1.0] {
-            r.add(
-                (r.on_head(f_base, side * w_base, u_base), r_base),
-                (r.on_head(f_tip, side * w_tip, u_tip), r_tip),
-                Part::Trim,
-                0.0,
-                be,
-            );
-        }
+        if bill.thickness > 3.9 {
+            let f_tip = bill.length - 0.5;
+            let f_mid = bill.length - 2.9;
+            let f_root = bill.length - 5.3;
+            let w_tip = bill.width * 0.78;
+            let w_mid = bill.width * 0.75;
+            let w_root = bill.width * 0.68;
+            let u_bill = -bill.drop - 1.1;
+            let r_bill = bill.thickness * 0.91 * hs;
+            for (f, w) in [(f_root, w_root), (f_mid, w_mid), (f_tip, w_tip)] {
+                r.add((r.on_head(f, w, u_bill), r_bill), (r.on_head(f, -w, u_bill), r_bill), Part::Trim, 0.0, be);
+            }
 
-        // 下嘴：闭嘴时严格缩进上嘴内部（零露像素、零 Z-fighting），张嘴叫声/进食时平滑探出
-        let open = pose.mouth.clamp(0.0, 1.0);
-        let lower_col = bill.lower_color.unwrap_or(bill.color);
-        let le = Extra { up: r.u, color: lower_col, ..UP };
-        let l_f = f_tip - 2.2 + 0.9 * open;
-        let l_w = w_tip * (0.45 + 0.45 * open);
-        let l_u = u_tip - 4.2 * open;
-        let l_r = bill.thickness * (0.36 + 0.36 * open) * hs;
-        r.add((r.on_head(l_f, l_w, l_u), l_r), (r.on_head(l_f, -l_w, l_u), l_r), Part::Cloth, 0.0, le);
+            // 下嘴：闭嘴时严格缩进上嘴内部，张嘴叫声/进食/打哈欠时从圆嘴下方平滑张开
+            let open = pose.mouth.clamp(0.0, 1.0);
+            let lower_col = bill.lower_color.unwrap_or(bill.color);
+            let le = Extra { up: r.u, color: lower_col, ..UP };
+            let l_f = f_tip - 2.2 + 0.8 * open;
+            let l_w = w_tip * (0.48 + 0.38 * open);
+            let l_u = u_bill - 4.3 * open;
+            let l_r = bill.thickness * (0.38 + 0.34 * open) * hs;
+            r.add((r.on_head(l_f, l_w, l_u), l_r), (r.on_head(l_f, -l_w, l_u), l_r), Part::Cloth, 0.0, le);
+        } else {
+            let f_base = bill.length - 4.8;
+            let f_tip = bill.length - 0.5;
+            let w_base = bill.width * 0.96;
+            let w_tip = bill.width * 0.52;
+            let u_base = -bill.drop;
+            let u_tip = -bill.drop - 1.0;
+            let r_base = bill.thickness * 1.02 * hs;
+            let r_tip = bill.thickness * 0.88 * hs;
+            for side in [1.0f32, 0.0, -1.0] {
+                r.add(
+                    (r.on_head(f_base, side * w_base, u_base), r_base),
+                    (r.on_head(f_tip, side * w_tip, u_tip), r_tip),
+                    Part::Trim,
+                    0.0,
+                    be,
+                );
+            }
+
+            // 下嘴：闭嘴时严格缩进上嘴内部（零露像素、零 Z-fighting），张嘴叫声/进食时平滑探出
+            let open = pose.mouth.clamp(0.0, 1.0);
+            let lower_col = bill.lower_color.unwrap_or(bill.color);
+            let le = Extra { up: r.u, color: lower_col, ..UP };
+            let l_f = f_tip - 2.2 + 0.9 * open;
+            let l_w = w_tip * (0.45 + 0.45 * open);
+            let l_u = u_tip - 4.2 * open;
+            let l_r = bill.thickness * (0.36 + 0.36 * open) * hs;
+            r.add((r.on_head(l_f, l_w, l_u), l_r), (r.on_head(l_f, -l_w, l_u), l_r), Part::Cloth, 0.0, le);
+        }
     }
 
     if let Some(m) = &spec.muzzle {
