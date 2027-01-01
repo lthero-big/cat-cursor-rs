@@ -613,3 +613,40 @@ fn maid_shoes_stay_on_all_four_feet() {
         }
     }
 }
+
+#[test]
+fn head_groups_come_from_garment_data() {
+    let w = Wardrobe::builtin();
+    for id in ["bear-hood", "bunny-hood", "shark-hood", "dino-hood", "frog-hood"] {
+        assert_eq!(w.get(id).unwrap().group, cat_core::HeadGroup::Hood, "{id}");
+    }
+    for id in ["wizard-hat", "pirate-hat", "musketeer-hat", "knight-helm", "merchant-cap"] {
+        assert_eq!(w.get(id).unwrap().group, cat_core::HeadGroup::Theme, "{id}");
+    }
+    for id in ["santa-hat", "cap", "top-hat", "beanie", "beret", "pearl-turban", "maid-headband"] {
+        assert_eq!(w.get(id).unwrap().group, cat_core::HeadGroup::Hat, "{id}");
+    }
+    let custom = cat_core::Garment::parse(
+        "custom-crown.json",
+        r#"{"schema_version":1,"id":"custom-crown","name":"皇冠","slot":"head","group":"theme","colors":["F0C850"],"shapes":[{"type":"capsule","from":[0,0,18],"to":[0,0,22],"radii":[6,5],"color":1}]}"#.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(custom.group, cat_core::HeadGroup::Theme);
+    let bad = cat_core::Garment::parse(
+        "bad-group.json",
+        r#"{"schema_version":1,"id":"bad","name":"坏","slot":"body","group":"hood","colors":["FFFFFF"],"shapes":[{"type":"paint","on":"torso","from":0.1,"to":0.9,"color":1}]}"#.as_bytes(),
+    );
+    assert!(bad.is_err(), "非 head 部位不应允许设置 group");
+}
+
+#[test]
+fn garments_respect_drape_and_shader_slot_limits() {
+    for g in Wardrobe::builtin().items() {
+        let drapes = g.shapes.iter().filter(|s| matches!(s, cat_core::Shape::Drape { .. })).count();
+        let coats = g.shapes.iter().filter(|s| matches!(s, cat_core::Shape::Coat { .. })).count();
+        let hoods = g.shapes.iter().filter(|s| matches!(s, cat_core::Shape::Hood { .. })).count();
+        assert!(drapes <= 1, "{} 含 {drapes} 个 drape（单件上限 1）", g.id);
+        assert!(coats <= 1, "{} 含 {coats} 个 coat（单件上限 1）", g.id);
+        assert!(hoods <= 1, "{} 含 {hoods} 个 hood（单件上限 1）", g.id);
+    }
+}

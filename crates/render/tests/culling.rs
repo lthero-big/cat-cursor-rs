@@ -144,11 +144,163 @@ fn characters_stay_within_budget() {
         }
     }
     let (mean, most) = (areas.iter().sum::<f64>() / areas.len() as f64, areas.iter().cloned().fold(0.0, f64::max));
-    println!("骨头 {bones} / 穿满 {dressed_bones}；面积平均 {mean:.3}，最大 {most:.3}");
+    // 防止裙摆/披风类垂坠形状越加越多：每件服装最多 1 个，单帧最多 2 个（body + back），面积仍在上限内。
+    const MAX_DRAPES: usize = 2;
+    let mut max_drapes = 0usize;
+    let mut drape_combo = heaviest();
+    drape_combo.set(Slot::Body, Some(Worn::new("maid-dress")));
+    drape_combo.set(Slot::Back, Some(Worn::new("grand-cloak")));
+    let mut drape_areas = Vec::new();
+    for g in Wardrobe::builtin().items() {
+        let n = g.shapes.iter().filter(|s| matches!(s, cat_core::Shape::Drape { .. })).count();
+        assert!(n <= 1, "{} 有 {n} 个垂坠形状，单件上限为 1", g.id);
+    }
+    for c in animals() {
+        let skin = gpu.load(&c).unwrap();
+        for act in Act::ALL {
+            let drawing = posed(&c, &drape_combo, &State::still(act, 0.6, -0.8, 1.6));
+            let Drawing::Rig(rig) = &drawing else { unreachable!() };
+            let active = rig.uniforms.drapes.iter().filter(|d| d.top[3] > 0.0).count();
+            max_drapes = max_drapes.max(active);
+            if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed"].contains(&c.id.as_str()) {
+                gpu.renderer().counts();
+                gpu.image(&drawing, &skin, 1.0).unwrap();
+                drape_areas.push(gpu.renderer().counts().shaded as f64 / whole);
+            }
+        }
+    }
+    let drape_mean = drape_areas.iter().sum::<f64>() / drape_areas.len() as f64;
+    let drape_most = drape_areas.iter().cloned().fold(0.0, f64::max);
+    println!(
+        "骨头 {bones} / 穿满 {dressed_bones}；面积平均 {mean:.3}，最大 {most:.3}；垂坠上限 {max_drapes}/{MAX_DRAPES}（平均 {drape_mean:.3}，最大 {drape_most:.3}）"
+    );
     assert!(bones <= 44, "没穿衣服最多用了 {bones} 段骨头");
     // 七个部位各穿最复杂的一件，正好用满 `MAX_PRIMS`；其中耳机占 12 段，不戴时没有这部分开销。
     assert!(dressed_bones <= 128, "穿满最多用了 {dressed_bones} 段骨头");
+    assert!(max_drapes <= MAX_DRAPES, "单帧垂坠形状超过上限：{max_drapes} > {MAX_DRAPES}");
     assert!(mean <= 0.38 && most <= 0.52, "画的面积变大了：平均 {mean:.3}，最大 {most:.3}");
+    assert!(drape_mean <= 0.38 && drape_most <= 0.52, "垂坠搭配面积超标：平均 {drape_mean:.3}，最大 {drape_most:.3}");
+}
+
+/// 穿新形状（头套、连续上衣、裙摆、披风）时，省略计算前后的画面逐像素一致。
+#[test]
+fn new_shape_outfits_cull_pixel_identical() {
+    let mut lock = one_at_a_time();
+    let (fast, slow) = lock.pair();
+    let all = animals();
+    let combo = |ids: &[&str]| {
+        let mut o = Outfit::default();
+        for id in ids {
+            let g = Wardrobe::builtin().get(id).unwrap();
+            o.set(g.slot, Some(Worn::new(&g.id)));
+        }
+        o
+    };
+    let outfits = [
+        combo(&["bear-hood", "grand-cloak"]),
+        combo(&["shark-hood", "wizard-cloak"]),
+        combo(&["maid-headband", "maid-collar", "maid-dress", "maid-apron", "maid-shoes"]),
+        combo(&["knight-helm", "knight-armor"]),
+        combo(&["pirate-hat", "eyepatch", "pirate-coat"]),
+        combo(&["merchant-cap", "merchant-vest", "merchant-pack"]),
+        combo(&["pearl-turban", "maid-apron"]),
+    ];
+    let breeds = ["marmalade", "bunny", "corgi", "samoyed", "frenchie", "poodle", "golden"];
+    let states = [
+        State::still(Act::Idle, 0.6, -std::f32::consts::FRAC_PI_2, 1.6),
+        State::still(Act::Idle, 0.6, -0.06, 1.6),
+        State::still(Act::Sit, 0.6, -0.9, 1.6),
+        State::still(Act::Sleep, 1.2, -0.8, 1.6),
+        State::still(Act::Run, 0.35, -0.2, 1.6),
+        State::still(Act::Roll, 0.45, -0.5, 1.6),
+        State::still(Act::Pounce, 0.35, -0.35, 1.6),
+        State::still(Act::Stretch, 0.6, -0.2, 1.6),
+    ];
+    for (i, outfit) in outfits.iter().enumerate() {
+        for (j, st) in states.iter().enumerate() {
+            let pid = breeds[(i + j) % breeds.len()];
+            let c = all.iter().find(|c| c.id == pid).unwrap();
+            let drawing = posed(c, outfit, st);
+            let skin = fast.load(c).unwrap();
+            assert!(
+                fast.image(&drawing, &skin, 1.0).unwrap() == slow.image(&drawing, &skin, 1.0).unwrap(),
+                "{pid} {:?} outfit #{i}",
+                st.act
+            );
+        }
+    }
+}
+
+/// 头套开口以外（背面头部区域）不漏毛色。
+#[test]
+fn hood_covers_head_without_fur_leak_outside_face() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let cat = animals().into_iter().find(|c| c.id == "marmalade").unwrap();
+    let skin = gpu.load(&cat).unwrap();
+    let mut o = Outfit::default();
+    o.set(Slot::Head, Some(Worn::new("bear-hood")));
+    // 纯背面视角：脸部开口完全背向镜头，头顶与后脑应无橘猫毛色渗出。
+    let st = State::still(Act::Idle, 0.6, std::f32::consts::FRAC_PI_2, 1.6);
+    let drawing = posed(&cat, &o, &st);
+    let Drawing::Rig(rig) = &drawing else { unreachable!() };
+    let img = gpu.image(&drawing, &skin, 2.0).unwrap();
+    // 头部中心以上的上半头区域（避开颈部与竖起尾巴中线 x 居中 14px）
+    let head_cy = ((220.0 - rig.head.y) * 2.0) as u32;
+    let head_cx = (rig.head.x * 2.0) as u32;
+    let mut orange_leaks = 0usize;
+    for y in head_cy.saturating_sub(34)..head_cy.saturating_sub(4) {
+        for x in head_cx.saturating_sub(40)..(head_cx + 40).min(img.width()) {
+            // 跳过中线竖直尾巴区域
+            if x.abs_diff(head_cx) <= 14 {
+                continue;
+            }
+            let p = img.get_pixel(x, y).0;
+            // 橘猫毛色（高红低蓝、且明显偏橙而非深棕头套）
+            if p[3] > 220 && p[0] > 205 && p[1] > 105 && p[2] < 65 {
+                orange_leaks += 1;
+            }
+        }
+    }
+    assert_eq!(orange_leaks, 0, "小熊头套背面头部漏出 {orange_leaks} 个橘毛像素");
+}
+
+/// 上衣在坐姿与斜前视角下应完整覆盖肩部与上臂，胸肩不漏毛。
+#[test]
+fn coat_covers_shoulders_without_fur_leak() {
+    let mut lock = one_at_a_time();
+    let gpu = lock.fast();
+    let cat = animals().into_iter().find(|c| c.id == "marmalade").unwrap();
+    let skin = gpu.load(&cat).unwrap();
+    let mut dress = Outfit::default();
+    dress.set(Slot::Body, Some(Worn::new("maid-dress")));
+    // 坐姿：旧版曾在此姿势胸口与肩臂漏出一大片橙色
+    let st = State::still(Act::Sit, 0.6, -std::f32::consts::FRAC_PI_2 + 0.45, 1.6);
+    let bare_d = posed(&cat, &Outfit::default(), &st);
+    let dress_d = posed(&cat, &dress, &st);
+    let Drawing::Rig(rig) = &dress_d else { unreachable!() };
+    let bare_img = gpu.image(&bare_d, &skin, 2.0).unwrap();
+    let dress_img = gpu.image(&dress_d, &skin, 2.0).unwrap();
+    // 胸口与上臂带：头底下方 4..34px 区域
+    let head_bot = ((220.0 - (rig.head.y - rig.uniforms.head_c[3])) * 2.0) as u32;
+    let cx = (rig.head.x * 2.0) as u32;
+    let (mut bare_orange, mut still_orange) = (0usize, 0usize);
+    let is_orange = |p: [u8; 4]| p[3] > 220 && p[0] > 200 && p[1] > 100 && p[2] < 70;
+    for y in (head_bot + 4)..(head_bot + 34).min(bare_img.height()) {
+        for x in cx.saturating_sub(26)..(cx + 26).min(bare_img.width()) {
+            if is_orange(bare_img.get_pixel(x, y).0) {
+                bare_orange += 1;
+                if is_orange(dress_img.get_pixel(x, y).0) {
+                    still_orange += 1;
+                }
+            }
+        }
+    }
+    assert!(bare_orange > 100, "采样区域未命中胸肩（bare_orange={bare_orange}）");
+    assert!(
+        still_orange * 20 <= bare_orange,
+        "坐姿女仆连衣裙胸肩区域仍漏毛：{still_orange}/{bare_orange}"
+    );
 }
 
 /// 玩具和特效与角色一起提交一次，只上传有内容的区域；重复使用贴图。

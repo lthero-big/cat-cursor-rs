@@ -288,6 +288,10 @@ fn render_maid_and_poses(gpu: &Offscreen, font: &FontSet, all: &[Character], out
     spin.idle_move = Some(IdleMove::Spin);
     let mut loaf = State::still(Act::Idle, IdleMove::Loaf.duration() * 0.5, -0.8, 1.6);
     loaf.idle_move = Some(IdleMove::Loaf);
+    let mut roll = State::still(Act::Roll, 0.45, -0.5, 1.6);
+    roll.roll_angle = 1.2;
+    let cloak = single("grand-cloak");
+    let wizard = builtin_sets().iter().find(|s| s.id == "wizard").unwrap().outfit.clone();
 
     let cells: Vec<(&str, &Outfit, State)> = vec![
         ("粉色女仆 · 侧前", &pink_maid, State::still(Act::Idle, 0.6, -0.85, 1.6)),
@@ -297,9 +301,14 @@ fn render_maid_and_poses(gpu: &Offscreen, font: &FontSet, all: &[Character], out
         ("女仆 · 趴着", &maid, loaf),
         ("女仆 · 睡觉", &maid, State::still(Act::Sleep, 1.5, -0.8, 1.6)),
         ("女仆 · 转圈", &maid, spin),
-        ("女仆 · 跑动", &maid, State::still(Act::Run, 0.25, -0.25, 1.6)),
-        ("女仆 · 伸懒腰", &maid, State::still(Act::Stretch, 0.6, -0.25, 1.6)),
+        ("女仆 · 跑动", &maid, State::still(Act::Run, 0.25, -0.18, 1.6)),
+        ("女仆 · 扑", &maid, State::still(Act::Pounce, 0.35, -0.35, 1.6)),
+        ("女仆 · 伸懒腰", &maid, State::still(Act::Stretch, 0.6, -0.20, 1.6)),
         ("女仆 · 喂食", &maid, State::still(Act::Eat, 0.55, -0.5, 1.6)),
+        ("女仆 · 追球", &maid, State::still_play(cat_core::Toy::Yarn, 0.6, -0.65)),
+        ("女仆 · 打滚", &maid, roll.clone()),
+        ("大披风 · 追球", &cloak, State::still_play(cat_core::Toy::Yarn, 0.6, -0.65)),
+        ("巫师 · 打滚", &wizard, roll),
     ];
 
     let (cols, tw, th, label_h, pad, scale) = (5u32, 220u32, 210u32, 36u32, 8u32, 2.4f32);
@@ -328,17 +337,19 @@ fn render_special_dogs(gpu: &Offscreen, font: &FontSet, all: &[Character], out: 
     let dogs = [("frenchie", "法斗"), ("samoyed", "萨摩耶"), ("poodle", "泰迪"), ("golden", "金毛")];
     let maid = builtin_sets().iter().find(|s| s.id == "maid").unwrap().outfit.clone();
     let knight = builtin_sets().iter().find(|s| s.id == "knight").unwrap().outfit.clone();
+    let wizard = builtin_sets().iter().find(|s| s.id == "wizard").unwrap().outfit.clone();
     let mut shark = Outfit::default();
     shark.set(Slot::Head, Some(Worn::new("shark-hood")));
     shark.set(Slot::Back, Some(Worn::new("grand-cloak")));
     let mut earmuffs = Outfit::default();
     earmuffs.set(Slot::Ears, Some(Worn::new("earmuffs")));
     earmuffs.set(Slot::Eyes, Some(Worn::new("eyepatch")));
-    let cols: [(&str, &Outfit, f32); 4] = [
+    let cols: [(&str, &Outfit, f32); 5] = [
         ("鲨鱼头套 + 大披风", &shark, -0.85),
         ("毛绒耳包 + 海盗眼罩", &earmuffs, -1.2),
         ("女仆套装", &maid, -0.85),
         ("骑士套装", &knight, -0.85),
+        ("巫师套装", &wizard, -0.85),
     ];
     let (scale, tw, th, label_w, header_h, pad) = (2.4f32, 220u32, 210u32, 128u32, 46u32, 8u32);
     let w = pad + label_w + cols.len() as u32 * (tw + pad);

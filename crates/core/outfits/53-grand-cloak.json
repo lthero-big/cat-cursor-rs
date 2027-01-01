@@ -8,10 +8,10 @@
     {
       "type": "drape",
       "anchor": "cloak",
-      "top": [-3.0, 0.0, 1.8],
+      "top": [-4.0, 0.0, 1.15],
       "bot": [-6.0, 0.0, -19.5],
-      "radii": [17.8, 28.5],
-      "aspect": 1.44,
+      "radii": [17.4, 28.5],
+      "aspect": 1.45,
       "open": 0.60,
       "pleats": 12.0,
       "trim_width": 0.12,

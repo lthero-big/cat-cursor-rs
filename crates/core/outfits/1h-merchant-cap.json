@@ -3,6 +3,7 @@
   "id": "merchant-cap",
   "name": "行商软帽",
   "slot": "head",
+  "group": "theme",
   "colors": ["4A6B52", "E8B954"],
   "shapes": [
     { "type": "ring", "at": [-0.5, 0, 15.6], "size": [12.4, 13.4], "thickness": 3.6, "segments": 8, "color": 2 },

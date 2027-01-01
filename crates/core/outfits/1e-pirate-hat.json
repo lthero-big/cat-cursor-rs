@@ -3,16 +3,17 @@
   "id": "pirate-hat",
   "name": "海盗帽",
   "slot": "head",
+  "group": "theme",
   "colors": ["2A262B", "E8BD48"],
   "shapes": [
-    { "type": "capsule", "from": [-2.2, 0, 16.5], "to": [-2.2, 0, 24.5], "radii": [11.4, 10.4], "color": 1 },
-    { "type": "capsule", "from": [4.8, 0, 30.2], "to": [3.2, 11.8, 27.0], "radii": [4.8, 4.0], "blend": 1.6, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [3.2, 11.8, 27.0], "to": [-1.8, 19.6, 23.2], "radii": [4.0, 2.4], "blend": 1.4, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [4.6, 0, 22.0], "to": [1.2, 14.0, 20.2], "radii": [4.2, 3.4], "blend": 1.6, "mirror": true, "color": 1 },
-    { "type": "capsule", "from": [5.2, 0, 34.6], "to": [3.6, 12.0, 30.8], "radii": [1.5, 1.4], "blend": 0.8, "mirror": true, "color": 2 },
-    { "type": "capsule", "from": [3.6, 12.0, 30.8], "to": [-1.8, 20.2, 25.4], "radii": [1.4, 1.2], "blend": 0.8, "mirror": true, "color": 2 },
-    { "type": "capsule", "from": [9.0, -1.2, 24.6], "to": [9.0, 1.2, 24.6], "radii": [2.0, 2.0], "color": 2 },
-    { "type": "capsule", "from": [9.1, 0, 28.4], "to": [9.1, 0, 28.6], "radii": [1.2, 1.2], "color": 2 },
-    { "type": "capsule", "from": [8.9, 2.8, 27.4], "to": [8.9, 2.8, 27.6], "radii": [1.1, 1.1], "mirror": true, "color": 2 }
+    { "type": "capsule", "from": [-1.8, 0, 17.6], "to": [-1.8, 0, 25.8], "radii": [13.0, 11.6], "blend": 1.4, "color": 1 },
+    { "type": "capsule", "from": [4.8, 0, 30.2], "to": [2.8, 11.8, 27.0], "radii": [5.2, 4.4], "blend": 1.8, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [2.8, 11.8, 27.0], "to": [-2.2, 19.6, 23.2], "radii": [4.4, 2.8], "blend": 1.6, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [-6.8, 0, 24.4], "to": [-2.2, 16.5, 22.2], "radii": [5.6, 4.0], "blend": 2.0, "mirror": true, "color": 1 },
+    { "type": "capsule", "from": [5.2, 0, 34.6], "to": [3.4, 12.0, 30.8], "radii": [1.5, 1.4], "blend": 0.8, "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [3.4, 12.0, 30.8], "to": [-2.2, 20.2, 25.4], "radii": [1.4, 1.2], "blend": 0.8, "mirror": true, "color": 2 },
+    { "type": "capsule", "from": [9.4, -1.2, 24.8], "to": [9.4, 1.2, 24.8], "radii": [2.0, 2.0], "color": 2 },
+    { "type": "capsule", "from": [9.5, 0, 28.6], "to": [9.5, 0, 28.8], "radii": [1.2, 1.2], "color": 2 },
+    { "type": "capsule", "from": [9.3, 2.8, 27.6], "to": [9.3, 2.8, 27.8], "radii": [1.1, 1.1], "mirror": true, "color": 2 }
   ]
 }

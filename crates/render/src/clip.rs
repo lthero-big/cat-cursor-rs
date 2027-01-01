@@ -39,9 +39,8 @@ pub(crate) fn bounds(f: &RigFrame, v: View, target: wgpu::Extent3d) -> [u32; 4] 
             let ry = (r * aspect * d.fwd[1]).hypot(r * d.left[1]) + drape_edge;
             add(c[0], c[1], rx, ry);
         }
-        let sh_a = aspect.max(1.0);
-        let st = d.top[3] * sh_a * 0.85 + SHADOW;
-        let sb = d.bot[3] * sh_a * 0.85 + SHADOW;
+        let st = d.top[3] * 0.85 + SHADOW;
+        let sb = d.bot[3] * 0.85 + SHADOW;
         add(d.sh[0], d.sh[1], st, st / 2.1);
         add(d.sh[2], d.sh[3], sb, sb / 2.1);
     }

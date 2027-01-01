@@ -56,12 +56,26 @@ impl Slot {
     }
 }
 
+/// 头饰在换装页中的分组，直接由服装数据声明以便新增服装自动归类。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeadGroup {
+    /// 日常帽饰、发箍、头巾。
+    #[default]
+    Hat,
+    /// 动物头套。
+    Hood,
+    /// 主题套装帽盔。
+    Theme,
+}
+
 /// 一件服装，来自一个数据文件。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Garment {
     pub id: String,
     pub name: String,
     pub slot: Slot,
+    /// 头饰分组（仅 `Slot::Head` 使用，缺省为 `HeadGroup::Hat`）。
+    pub group: HeadGroup,
     /// 是否盖住角色原有的耳朵和头顶蓬毛（动物头套、头巾、头盔等）。
     pub hides_ears: bool,
     /// 默认颜色：主色，以及可能有的辅色。
@@ -227,11 +241,18 @@ impl Garment {
                     painted.push(*on);
                 }
             }
+            let group = o.choice_or(
+                "group",
+                &[("hat", HeadGroup::Hat), ("hood", HeadGroup::Hood), ("theme", HeadGroup::Theme)],
+            );
+            if group != HeadGroup::Hat && slot != Slot::Head {
+                o.problem("group", "只能用于 head 部位");
+            }
             let hides_ears = o.flag("hides_ears");
             if hides_ears && slot != Slot::Head {
                 o.problem("hides_ears", "只能用于 head 部位");
             }
-            Garment { id: o.text("id"), name: o.text("name"), slot, hides_ears, colors, shapes }
+            Garment { id: o.text("id"), name: o.text("name"), slot, group, hides_ears, colors, shapes }
         })
     }
 }
@@ -320,10 +341,10 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
                 o.problem("type", "为 coat 时，slot 只能是 body 或 back");
             }
             let mode = o.choice_or("mode", &[("tunic", CoatMode::Tunic), ("apron", CoatMode::Apron)]);
-            let from = o.num_or("from", -0.5, 1.6, 0.12);
-            let to = o.num_or("to", -0.5, 1.8, 1.32);
-            let up_range = o.nums_or("up_range", -1.5, 1.5, [-1.5, 1.5]);
-            let trim_width = o.num_or("trim_width", 0.0, 0.5, 0.0);
+            let from = o.num_or("from", -0.6, 1.6, 0.12);
+            let to = o.num_or("to", -0.5, 2.2, 1.32);
+            let up_range = o.nums_or("up_range", -3.0, 3.0, [-3.0, 3.0]);
+            let trim_width = o.num_or("trim_width", 0.0, 5.0, 0.0);
             Shape::Coat { mode, from, to, up_range, trim_width, color }
         }
         _ => {

@@ -5,12 +5,8 @@
   "slot": "body",
   "colors": ["7A5438", "F2E6D0"],
   "shapes": [
-    { "type": "paint", "on": "torso", "from": 0.14, "to": 0.94, "color": 1 },
-    { "type": "paint", "on": "neck", "from": 0, "to": 0.32, "color": 2 },
+    { "type": "coat", "mode": "tunic", "from": -0.05, "to": 1.32, "up_range": [-3.0, 3.0], "trim_width": 1.4, "color": 1 },
     { "type": "paint", "on": "upper_arm", "from": 0, "to": 1, "color": 2 },
-    { "type": "paint", "on": "forearm", "from": 0, "to": 0.28, "color": 2 },
-    { "type": "capsule", "from": [-2.6, 0, 1.6], "to": [-2.6, 11.0, -3.0], "radii": [2.2, 2.2], "blend": 1.0, "mirror": true, "color": 2 },
-    { "type": "capsule", "from": [-2.6, 11.0, -3.0], "to": [-2.6, 15.2, -13.8], "radii": [2.2, 2.2], "blend": 1.0, "mirror": true, "color": 2 },
-    { "type": "capsule", "from": [-7.2, 13.8, -10.5], "to": [-10.2, 14.0, -12.0], "radii": [3.2, 3.0], "blend": 1.2, "mirror": true, "color": 1 }
+    { "type": "paint", "on": "forearm", "from": 0, "to": 0.28, "color": 2 }
   ]
 }

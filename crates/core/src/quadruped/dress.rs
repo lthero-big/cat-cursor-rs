@@ -190,7 +190,9 @@ impl Rig<'_> {
         let sway_y = sin(time * 2.4) * sway;
         let (top_w, mut bot_w, r_scale) = match anchor {
             DrapeAnchor::Skirt => {
-                let waist = V3::mix(pose.hip, pose.chest, 0.35);
+                // 后开前半围裙（open < -0.01）略靠前锚定，使前片顺胸前直接落到裙摆，不被前腿隔断。
+                let anchor_t = if open < -0.01 { 0.52 } else { 0.35 };
+                let waist = V3::mix(pose.hip, pose.chest, anchor_t);
                 let top_w = waist + v3(top[0] * bl * chub, top[1] * chub, top[2] * chub);
                 let bot_w = waist + v3(bot[0] * bl * chub, bot[1] * chub + sway_y, bot[2] * chub);
                 (top_w, bot_w, chub * fluff_r)
@@ -198,18 +200,23 @@ impl Rig<'_> {
             DrapeAnchor::Cloak => {
                 let body_top = (pose.hip.z + hip_r).max(pose.chest.z + chest_r);
                 let upright = ((pose.head.z - pose.chest.z) / 24.0).clamp(0.0, 1.0);
-                let z_off = (-1.8 + (top[2] + 1.8) * upright) * chub;
+                // 趴伏时也始终高于背部最高点，防止萨摩耶蓬松肩背穿出破洞。
+                let min_clear = 1.15f32.max(top[2]);
+                let z_off = (1.15 + (min_clear - 1.15) * upright) * chub;
+                // 坐姿躯干竖起时领口略后收，避免与宽脸下巴发生深度穿插红点。
+                let sit_back = (pose.chest.z - pose.hip.z - 8.0).clamp(0.0, 18.0) * 0.22;
                 let top_w = v3(
-                    pose.chest.x + top[0] * bl * chub,
+                    pose.chest.x + top[0] * bl * chub - sit_back,
                     top[1] * chub,
                     body_top + z_off,
                 );
+                let tuck_k = 1.0 - 0.45 * pose.tuck;
                 let bot_w = v3(
-                    pose.hip.x + bot[0] * bl * chub,
+                    pose.hip.x + bot[0] * bl * chub * tuck_k,
                     bot[1] * chub + sway_y,
-                    pose.hip.z + bot[2] * chub,
+                    pose.hip.z + bot[2] * chub * tuck_k,
                 );
-                let loft = 0.86 + 0.14 * upright;
+                let loft = (0.95 + 0.05 * upright) * (1.0 - 0.18 * pose.tuck);
                 (top_w, bot_w, chub.max(self.hs) * fluff_r * loft)
             }
         };

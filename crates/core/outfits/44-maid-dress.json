@@ -5,7 +5,7 @@
   "slot": "body",
   "colors": ["2B2833", "FBFAF5"],
   "shapes": [
-    { "type": "coat", "mode": "tunic", "from": -0.45, "to": 1.65, "up_range": [-1.15, 1.5], "color": 1 },
+    { "type": "coat", "mode": "tunic", "from": -0.45, "to": 1.85, "up_range": [-3.0, 3.0], "color": 1 },
     { "type": "paint", "on": "forearm", "from": 0, "to": 0.3, "color": 2 },
     {
       "type": "drape",

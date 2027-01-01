@@ -50,6 +50,7 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     rig: wgpu::RenderPipeline,
+    rig_extras: wgpu::RenderPipeline,
     rig_uniforms: wgpu::Buffer,
     rig_prims: wgpu::Buffer,
     rig_group: wgpu::BindGroup,
@@ -119,8 +120,28 @@ impl Renderer {
             })
         };
         let wgsl = |text: &'static str| wgpu::ShaderSource::Wgsl(text.into());
-        let constants = [("CULL", f64::from(u8::from(cull)))];
-        let rig = pipeline("cat", wgsl(include_str!("cat.wgsl")), None, &constants);
+        let rig_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cat layout"),
+            entries: &[0u32, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }),
+        });
+        let rig_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cat pipeline layout"),
+            bind_group_layouts: &[Some(&rig_bgl)],
+            immediate_size: 0,
+        });
+        let base_c = [("CULL", f64::from(u8::from(cull))), ("EXTRAS", 0.0)];
+        let extra_c = [("CULL", f64::from(u8::from(cull))), ("EXTRAS", 1.0)];
+        let rig = pipeline_with("cat", wgsl(include_str!("cat.wgsl")), None, &base_c, Some(&rig_layout));
+        let rig_extras = pipeline_with("cat extras", wgsl(include_str!("cat.wgsl")), None, &extra_c, Some(&rig_layout));
         let picture = pipeline("picture", wgsl(include_str!("picture.wgsl")), None, &[]);
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         // 垫在已经画好的角色下面，与先画小图再画角色的效果相同。
@@ -143,7 +164,14 @@ impl Renderer {
         let rig_prims = buffer("cat bones", (size_of::<Prim>() * MAX_PRIMS) as u64);
         let picture_uniforms = buffer("picture uniforms", PICTURE_UNIFORMS);
         Renderer {
-            rig_group: group(&rig, &[&rig_uniforms, &rig_prims]),
+            rig_group: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &rig_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: rig_uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: rig_prims.as_entire_binding() },
+                ],
+            }),
             picture_group: group(&picture, &[&picture_uniforms]),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -154,6 +182,7 @@ impl Renderer {
             device: device.clone(),
             queue: queue.clone(),
             rig,
+            rig_extras,
             rig_uniforms,
             rig_prims,
             picture,
@@ -238,7 +267,14 @@ impl Renderer {
             Drawing::Rig(f) => {
                 self.write_rig(f, view);
                 let area = if self.cull { clip::bounds(f, view, size) } else { [0, 0, size.width, size.height] };
-                self.pass(target, &self.rig, &[&self.rig_group], area, layers);
+                let u = &f.uniforms;
+                let needs_extras = u.hood.color[3] > 0.0
+                    || u.coat[0].color[3] > 0.0
+                    || u.coat[1].color[3] > 0.0
+                    || u.drapes[0].top[3] > 0.0
+                    || u.drapes[1].top[3] > 0.0;
+                let pipe = if needs_extras { &self.rig_extras } else { &self.rig };
+                self.pass(target, pipe, &[&self.rig_group], area, layers);
             }
             Drawing::Picture(f) => {
                 self.write_picture(f, view);

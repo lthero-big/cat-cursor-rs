@@ -3,6 +3,7 @@
   "id": "maid-headband",
   "name": "女仆发箍",
   "slot": "head",
+  "group": "hat",
   "colors": ["FBFAF5", "2B2833"],
   "shapes": [
     { "type": "capsule", "from": [5.2, 0, 18.8], "to": [4.8, 9.4, 16.8], "radii": [2.0, 1.9], "blend": 1.2, "mirror": true, "color": 2 },

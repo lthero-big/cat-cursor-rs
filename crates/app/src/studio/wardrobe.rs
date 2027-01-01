@@ -43,15 +43,10 @@ pub const SETS_TAB: usize = Slot::ALL.len();
 const HEAD_GROUPS: [&str; 4] = ["全部", "帽饰", "头套", "主题"];
 
 fn head_group_of(g: &Garment) -> usize {
-    if g.id.ends_with("-hood") {
-        2
-    } else if matches!(
-        g.id.as_str(),
-        "wizard-hat" | "pirate-hat" | "musketeer-hat" | "knight-helm" | "merchant-cap"
-    ) {
-        3
-    } else {
-        1
+    match g.group {
+        cat_core::HeadGroup::Hat => 1,
+        cat_core::HeadGroup::Hood => 2,
+        cat_core::HeadGroup::Theme => 3,
     }
 }
 
