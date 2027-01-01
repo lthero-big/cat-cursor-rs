@@ -5,6 +5,7 @@ use std::{env, fmt::Write, fs, path::PathBuf};
 fn main() {
     collect("characters");
     collect("outfits");
+    collect("moves");
 }
 
 fn collect(folder: &str) {

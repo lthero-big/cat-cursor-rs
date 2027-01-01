@@ -514,7 +514,8 @@ fn signed_preview_skips_unknown_and_owned_items_and_cancel_keeps_snapshot() {
     payload["inventory"] = serde_json::json!([
  {"kind":"animal","id":"midnight"},{"kind":"animal","id":"new-cat"},
  {"kind":"future","id":"unknown","icon":"ignored"},
- {"kind":"outfit","id":"new-hat","icon":"f".repeat(3264)}]);
+ {"kind":"outfit","id":"new-hat","icon":"f".repeat(3264)},
+ {"kind":"move","id":"sway"},{"kind":"move","id":"look-around"}]);
     let sign = |p: &serde_json::Value| {
         let json = p.to_string();
         let sig = common::hex(&key().sign(json.as_bytes()).to_bytes());
@@ -522,7 +523,7 @@ fn signed_preview_skips_unknown_and_owned_items_and_cancel_keeps_snapshot() {
     };
     sign(&payload);
     let Status::Available(o) = s.refresh_with(&*http, |_| false, |_, _| panic!()).unwrap() else { panic!() };
-    assert_eq!(o.summary, "新增 1 件衣服");
+    assert_eq!(o.summary, "新增 1 件衣服、1 个小动作");
     assert_eq!(o.images[0].len(), 56*56*4);
     assert!(!s.notified(o.version));
     s.mark_notified(o.version).unwrap();
@@ -546,4 +547,76 @@ fn signed_preview_skips_unknown_and_owned_items_and_cancel_keeps_snapshot() {
     sign(&payload);
     assert!(matches!(s.refresh(&*http), Err(Error::Corrupt)));
     assert_eq!(s.load().unwrap().version, Version(1, 0, 0));
+}
+
+#[test]
+fn moves_pack_adds_revises_rejects_invalid_and_recovers_on_removal() {
+    let base_sway: serde_json::Value = serde_json::from_str(include_str!("../../core/moves/01-sway.json")).unwrap();
+
+    // 新动作：pack-look；修订内置动作：sway（延长时长并改名）
+    let mut pack_look = base_sway.clone();
+    pack_look["id"] = "pack-look".into();
+    pack_look["name"] = "左右张望".into();
+    pack_look["name_en"] = "Look Around".into();
+    pack_look["duration"] = 2.2.into();
+    pack_look["preview_at"] = 0.8.into();
+
+    let mut revised_sway = base_sway.clone();
+    revised_sway["name"] = "轻柔左右扭动".into();
+    revised_sway["duration"] = 2.6.into();
+
+    // 1. 打包、解码并经本地 HTTP 安装含 moves/ 的内容包
+    let pack_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(pack_dir.path().join("moves")).unwrap();
+    fs::write(pack_dir.path().join("moves/pack-look.json"), pack_look.to_string()).unwrap();
+    fs::write(pack_dir.path().join("moves/sway.json"), revised_sway.to_string()).unwrap();
+    let v1_bytes = content::pack(pack_dir.path()).unwrap();
+
+    let site = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(site.path(), 0, Fault::None).unwrap();
+    let s = store(home.path(), &server.base_url, BUILTIN);
+    let http = client(Duration::from_secs(5));
+    publish(site.path(), 1, "deskpaw-content", "0.1.0", &v1_bytes);
+
+    let Status::Installed(v1) = s.refresh(&*http).unwrap() else { panic!() };
+    assert_eq!(v1.moves.get("pack-look").unwrap().name(), "左右张望");
+    assert_eq!(v1.moves.get("sway").unwrap().name(), "轻柔左右扭动");
+    assert_eq!(v1.moves.items().len(), cat_core::MoveLibrary::builtin().items().len() + 1);
+
+    // 若内置版本高于内容包版本，内置修订不被旧包覆盖，但旧包独有的新动作仍可用
+    let newer_builtin = store(home.path(), &server.base_url, Version(1, 1, 0)).load().unwrap();
+    assert_eq!(newer_builtin.moves.get("sway").unwrap().name(), "左右扭动");
+    assert!(newer_builtin.moves.get("pack-look").is_some());
+
+    // 2. 拒绝非法动作包：未知高版本、未知字段、重复 id、越界时长、非 json 扩展名
+    let mut future_ver = pack_look.clone();
+    future_ver["schema_version"] = 2.into();
+    let mut unknown_field = pack_look.clone();
+    unknown_field["magic_script"] = "run()".into();
+    let mut bad_dur = pack_look.clone();
+    bad_dur["duration"] = 99.0.into();
+
+    for bad in [
+        entry("moves/future.json", future_ver.to_string().as_bytes()),
+        entry("moves/unknown.json", unknown_field.to_string().as_bytes()),
+        entry("moves/bad-dur.json", bad_dur.to_string().as_bytes()),
+        entry("moves/bad.lua", b"return 1"),
+        [
+            entry("moves/a.json", pack_look.to_string().as_bytes()),
+            entry("moves/b.json", pack_look.to_string().as_bytes()),
+        ]
+        .concat(),
+    ] {
+        publish(site.path(), 2, "deskpaw-content", "0.1.0", &bad);
+        assert!(s.refresh(&*http).is_err(), "非法动作包应被拒绝");
+        assert_eq!(s.load().unwrap().version, Version(1, 0, 0), "拒绝后应保留上一个可用快照");
+    }
+
+    // 3. 新版内容包移除 pack-look，内置 6 个动作仍完整可用
+    let v2_bytes = entry("characters/c.json", CAT.replace("midnight", "pack-only-cat").as_bytes());
+    publish(site.path(), 2, "deskpaw-content", "0.1.0", &v2_bytes);
+    let Status::Installed(v2) = s.refresh(&*http).unwrap() else { panic!() };
+    assert!(v2.moves.get("pack-look").is_none());
+    assert_eq!(v2.moves.items().len(), cat_core::MoveLibrary::builtin().items().len());
 }

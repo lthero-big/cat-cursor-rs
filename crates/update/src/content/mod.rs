@@ -79,6 +79,7 @@ impl Offer {
                 if match kind {
                     "animal" => chars.iter().any(|c| c.id == item.id),
                     "outfit" => wardrobe.get(&item.id).is_some(),
+                    "move" => current.map_or(cat_core::MoveLibrary::builtin(), |c| &c.moves).get(&item.id).is_some(),
                     _ => false,
                 } {
                     continue;

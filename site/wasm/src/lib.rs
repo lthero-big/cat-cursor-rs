@@ -2,7 +2,8 @@
 
 use cat_core::{
     math::p2,
-    Act, Body, Character, Drawing, Follower, Gaze, IdleMove, MouseSample, Puppet, Rng, State, Wardrobe, ORIGIN,
+    Act, Body, Character, Drawing, Follower, Gaze, IdleMove, MouseSample, MoveLibrary, Puppet, Rng, State, Wardrobe,
+    ORIGIN,
 };
 #[cfg(target_arch = "wasm32")]
 use cat_render::WebRigRenderer;
@@ -31,7 +32,7 @@ pub fn catalog_json() -> String {
     json!({
         "character_count": chars.len(),
         "outfit_count": wardrobe.items().len(),
-        "idle_move_count": IdleMove::SPECS.len(),
+        "idle_move_count": MoveLibrary::builtin().items().len(),
         "act_count": Act::ALL.len(),
         "characters": items,
     })
@@ -69,7 +70,7 @@ impl StagePet {
             puppet,
             state,
             rng: Rng::new(0xD35C_9A01),
-            idle_move: Some(IdleMove::Sway),
+            idle_move: MoveLibrary::builtin().get("sway").cloned(),
             transition_yaw: 0.0,
             transition_hop: 0.0,
             base_heading: -1.12,
@@ -379,7 +380,7 @@ impl DeskPawEngine {
         let in_scroll_arc = transition_hop > 0.05;
         self.stage.switch_character(&c, target_heading);
         self.cursor.switch_character(&c, in_scroll_arc);
-        self.stage.idle_move = IdleMove::from_id(idle_move_id);
+        self.stage.idle_move = MoveLibrary::builtin().get(idle_move_id).cloned();
         self.stage.transition_yaw = transition_yaw;
         self.stage.transition_hop = transition_hop.clamp(0.0, 1.0);
         self.stage.base_heading = base_heading;
@@ -389,7 +390,7 @@ impl DeskPawEngine {
     #[wasm_bindgen]
     pub fn trigger_stage_hop(&mut self) {
         self.stage.state.play(Act::Idle, true);
-        self.stage.state.idle_move = Some(IdleMove::Hop);
+        self.stage.state.idle_move = MoveLibrary::builtin().get("hop").cloned();
     }
 
     #[wasm_bindgen]
@@ -581,10 +582,10 @@ impl DeskPawEngine {
             if s.state.act != Act::Idle {
                 s.state.play(Act::Idle, false);
             }
-            if let Some(mv) = s.idle_move {
-                if s.state.idle_move != Some(mv) || s.state.t >= mv.duration() {
+            if let Some(mv) = &s.idle_move {
+                if s.state.idle_move.as_ref() != Some(mv) || s.state.t >= mv.duration() {
                     s.state.play(Act::Idle, true);
-                    s.state.idle_move = Some(mv);
+                    s.state.idle_move = Some(mv.clone());
                 }
             }
             s.state.step(dt, &mut s.rng);

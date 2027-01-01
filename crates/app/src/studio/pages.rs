@@ -240,12 +240,13 @@ impl Studio {
                 p,
                 c,
                 &self.wardrobe,
+                &self.moves,
                 s,
                 o,
                 &coat,
                 outline,
-                self.hovered_move,
-                self.move_play.map(MovePlay::kind),
+                self.hovered_move.as_deref(),
+                self.move_play.as_ref().map(MovePlay::id),
                 &mut self.scroll,
             );
             self.move_stage = stage;
@@ -354,8 +355,8 @@ impl Studio {
                 p.button(580, 388, 120, "选择角色", Page(PAGE_CHARACTERS), true);
             }
             PAGE_ACTIONS => {
-                let total = cat_core::IdleMove::SPECS.len();
-                let enabled = cat_core::IdleMove::SPECS.iter().filter(|spec| s.idle_move_enabled(spec.id)).count();
+                let total = self.moves.items().len();
+                let enabled = self.moves.items().iter().filter(|mv| s.idle_move_enabled(mv.id())).count();
                 let summary = if !s.idle_moves {
                     "闲置小动作已关闭".to_owned()
                 } else if enabled == 0 {

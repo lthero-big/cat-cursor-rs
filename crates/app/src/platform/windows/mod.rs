@@ -436,10 +436,11 @@ fn follow_mouse(
                                     }
                                     if let Some(next_catalog) = updates.take_catalog() {
                                         log(&format!(
-                                            "已加载内容包 {}（{} 个角色，{} 件服装）",
+                                            "已加载内容包 {}（{} 个角色，{} 件服装，{} 个动作）",
                                             next_catalog.version,
                                             next_catalog.characters.len(),
-                                            next_catalog.wardrobe.items().len()
+                                            next_catalog.wardrobe.items().len(),
+                                            next_catalog.moves.items().len()
                                         ));
                                         scene.apply_initial_catalog(next_catalog.clone(), store.settings());
                                         desktop::restore(&mut scene, &mut store, at)?;
@@ -608,10 +609,11 @@ fn follow_mouse(
         }
         if let Some(next_catalog) = updates.take_catalog() {
             log(&format!(
-                "已加载内容包 {}（{} 个角色，{} 件服装）",
+                "已加载内容包 {}（{} 个角色，{} 件服装，{} 个动作）",
                 next_catalog.version,
                 next_catalog.characters.len(),
-                next_catalog.wardrobe.items().len()
+                next_catalog.wardrobe.items().len(),
+                next_catalog.moves.items().len()
             ));
             scene.reload(next_catalog.clone(), store.settings());
             studio.catalog(next_catalog.clone());
@@ -716,6 +718,10 @@ fn follow_mouse(
             Some(c) => &c.wardrobe,
             None => cat_core::Wardrobe::builtin(),
         };
+        let moves = match &catalog {
+            Some(c) => &c.moves,
+            None => cat_core::MoveLibrary::builtin(),
+        };
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
             if action == ContentAction {
@@ -730,14 +736,16 @@ fn follow_mouse(
                 check = true;
                 continue;
             }
-            if let TryIdleMove(m) = action {
+            if let TryIdleMove(idx) = action {
                 if store.settings().enabled {
-                    scene.cat.try_idle_move(m);
+                    if let Some(mv) = moves.items().get(idx) {
+                        scene.cat.try_idle_move(mv.clone());
+                    }
                 }
                 continue;
             }
             dress |= action.changes_outfit();
-            store.update(|s| crate::studio::edit(s, chars, wardrobe, action, value, random))?;
+            store.update(|s| crate::studio::edit(s, chars, wardrobe, moves, action, value, random))?;
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);
             }

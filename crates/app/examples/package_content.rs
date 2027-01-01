@@ -1,5 +1,5 @@
 //! 与 render/tests/culling.rs 使用相同的状态、骨头和面积上限，在 CPU 上检查。
-use cat_core::{Act, Drawing, IdleMove, Look, Outfit, Puppet, Slot, State, Worn};
+use cat_core::{Act, Drawing, Look, Outfit, Puppet, Slot, State, Worn};
 use cat_update::{
     content::{decode, pack, BUILTIN},
     Version,
@@ -29,11 +29,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
         let states =
-            Act::ALL.into_iter().map(|a| State::still(a, 0.6, -0.8, 1.6)).chain(IdleMove::ALL.into_iter().map(|m| {
-                let mut s = State::still(Act::Idle, m.duration() * 0.55, -0.8, 1.6);
-                s.idle_move = Some(m);
-                s
-            }));
+            Act::ALL.into_iter().map(|a| State::still(a, 0.6, -0.8, 1.6)).chain(catalog.moves.items().iter().flat_map(
+                |m| [0.25f32, 0.55, 0.8].into_iter().map(|u| State::still_idle_move(m.clone(), m.duration() * u, -0.8)),
+            ));
         for state in states {
             for (outfit, limit) in [(&Outfit::default(), 44), (&heavy, 128)] {
                 let mut p = Puppet::new(c);
@@ -77,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let area = f64::from(w * h) / (240. * 220.);
             if r.prims.len() > 128 || area > 0.52 {
                 return Err(
-                    format!("角色 {} 服装 {} 超预算，骨头 {}，面积 {area}", sample.id, g.id, r.prims.len()).into(),
+                    format!("角色 {} 服装 {} 超预算，骨头 {}，面积 {area}", sample.id, g.id, r.prims.len()).into()
                 );
             }
         }
@@ -99,6 +97,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 inventory.push(Item { kind: "outfit".into(), id: g.id.clone(), icon: String::new() });
             }
         }
+        for mv in catalog.moves.items() {
+            if cat_core::MoveLibrary::builtin().get(mv.id()).is_none() {
+                inventory.push(Item { kind: "move".into(), id: mv.id().into(), icon: String::new() });
+            }
+        }
         let count = ((15800usize.saturating_sub(serde_json::to_vec(&inventory)?.len())) / (ICON_LEN + 12)).min(4);
         if count == 0 && !inventory.is_empty() {
             return Err("清单过大".into());
@@ -107,14 +110,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 从目录末尾选图，优先保留最近追加的条目。
         for item in inventory.iter_mut().rev().take(count) {
             let mut outfit = Outfit::default();
-            let c = if item.kind == "animal" {
+            let mut pose = None;
+            let c = if item.kind == "move" {
+                let mv = catalog.moves.get(&item.id).unwrap();
+                pose = Some(State::still_idle_move(mv.clone(), mv.preview_at(), -0.8));
+                catalog.selected("marmalade")
+            } else if item.kind == "animal" {
                 catalog.selected(&item.id)
             } else {
                 let g = catalog.wardrobe.get(&item.id).unwrap();
                 outfit.wear_slot(g.slot, Some(Worn::new(&g.id)), &catalog.wardrobe);
                 catalog.selected("marmalade")
             };
-            let img = gpu.dressed(c, &outfit, &catalog.wardrobe, &state, 1.)?.0;
+            let img = gpu.dressed(c, &outfit, &catalog.wardrobe, pose.as_ref().unwrap_or(&state), 1.)?.0;
             let mut bounds = [img.width(), img.height(), 0, 0];
             for (x, y, p) in img.enumerate_pixels() {
                 if p[3] > 32 {

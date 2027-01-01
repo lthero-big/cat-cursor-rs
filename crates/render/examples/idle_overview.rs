@@ -1,6 +1,6 @@
 //! 以 60 Hz 推进姿势，每三帧输出一张 20 fps 预览帧到 `idle-frames/<Move>/`，
 //! 同时生成每动作的关键帧拼图 `idle-frames/<Move>_sheet.png` 供检查。
-use cat_core::{builtins, Act, Body, IdleMove, Outfit, Puppet, Rng, Slot, State, Wardrobe, Worn};
+use cat_core::{builtins, Act, Body, MoveLibrary, Outfit, Puppet, Rng, Slot, State, Wardrobe, Worn};
 use cat_render::Offscreen;
 use image::{imageops, Rgba, RgbaImage};
 
@@ -59,18 +59,18 @@ fn main() {
 
     let total_w = PAD + COLS * (TILE_W + PAD);
 
-    for m in IdleMove::ALL {
+    for m in MoveLibrary::builtin().items() {
         if let Some(name) = std::env::args().nth(1) {
-            if name != format!("{m:?}") {
+            if !name.eq_ignore_ascii_case(m.id()) {
                 continue;
             }
         }
-        let path = format!("idle-frames/{m:?}");
+        let path = format!("idle-frames/{}", m.id());
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
 
         // 揣手趴着连续展示两个相反待机尾摆相位（t0=0.9s 与 t0=2.8s），验证尾巴都能稳定贴地。
-        let runs: &[(&str, f32)] = if m == IdleMove::Loaf {
+        let runs: &[(&str, f32)] = if m.id() == "loaf" {
             &[("LOAF START TIME 0.9S", 0.9), ("LOAF START TIME 2.8S", 2.8)]
         } else {
             &[("", 0.0)]
@@ -122,7 +122,7 @@ fn main() {
                 for n in 0..steps_per_run {
                     if n == lead_in {
                         s.play(Act::Idle, true);
-                        s.idle_move = Some(m);
+                        s.idle_move = Some(m.clone());
                     } else if n == lead_in + end {
                         s.play(Act::Idle, true);
                     }
@@ -153,8 +153,8 @@ fn main() {
             let sy = PAD + (idx as u32 / 2) * (thumb_h + PAD);
             imageops::overlay(&mut sheet, &small, sx as i64, sy as i64);
         }
-        sheet.save(format!("idle-frames/{m:?}_sheet.png")).unwrap();
-        println!("{m:?}: {frame_count} frames ({total_w}x{total_h})");
+        sheet.save(format!("idle-frames/{}_sheet.png", m.id())).unwrap();
+        println!("{}: {frame_count} frames ({total_w}x{total_h})", m.id());
     }
 }
 

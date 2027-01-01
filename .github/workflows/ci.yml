@@ -22,14 +22,15 @@ jobs:
       # 渲染测试需要一个 Vulkan 驱动，CI 上用软件实现；设置窗口的测试需要中文字体
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers fonts-noto-cjk
       - run: cargo check --workspace --all-targets --locked
-      - name: Package a character and garment with a temporary key
+      - name: Package a character, garment, and idle move with a temporary key
         run: |
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
           openssl genpkey -algorithm ed25519 -out "$work/key.pem"
-          mkdir -p "$work/input"/{characters,outfits}
+          mkdir -p "$work/input"/{characters,outfits,moves}
           sed 's/midnight/sample-cat/g' crates/core/characters/01-midnight.json > "$work/input/characters/sample.json"
           sed 's/santa-hat/sample-hat/g' crates/core/outfits/11-santa-hat.json > "$work/input/outfits/sample.json"
+          sed 's/"sway"/"sample-sway"/g' crates/core/moves/01-sway.json > "$work/input/moves/sample.json"
           scripts/package-content.sh "$work/input" 1.0.0 0.1.0 "$work/key.pem" "$work/site"
           test -s "$work/site/content.manifest"
           test -s "$work/site/deskpaw-content-1.0.0.paw"
@@ -138,13 +139,69 @@ jobs:
           sign 0.2.0 target/release/deskpaw.exe good
           sign 0.9.0 target/release/deskpaw.exe wrong       # 版本号与程序不符
           sign 0.9.0 target/release/update-demo.exe crash   # 不认识启动参数，一启动就出错
-          # 用同一临时测试密钥打包一个含新角色与新服装的内容包，供 Windows 桌面端到端测试
+          # 用同一临时测试密钥打包一个含新角色、新服装与新闲置小动作的内容包，供 Windows 桌面端到端测试
           pack_in=$RUNNER_TEMP/content-in
-          mkdir -p "$pack_in/characters" "$pack_in/outfits"
+          mkdir -p "$pack_in/characters" "$pack_in/outfits" "$pack_in/moves"
           sed -e 's/"midnight"/"pack-cat"/g' -e 's/"Midnight"/"\\u4e91\\u6735\\u732b"/g' -e 's/"fur": "050505"/"fur": "4FA3A5"/' \
             crates/core/characters/01-midnight.json > "$pack_in/characters/pack-cat.json"
           sed -e 's/"santa-hat"/"pack-hat"/g' -e 's/"name": "[^"]*"/"name": "\\u661f\\u5149\\u5e3d"/' -e 's/"D8392F"/"3E8EDE"/g' \
             crates/core/outfits/11-santa-hat.json > "$pack_in/outfits/pack-hat.json"
+          cat > "$pack_in/moves/pack-look.json" <<'EOF'
+          {
+            "schema_version": 1,
+            "id": "pack-look",
+            "name": "\u5de6\u53f3\u5f20\u671b",
+            "name_en": "Look Around",
+            "group": "calm",
+            "duration": 2.2,
+            "weight": 1.5,
+            "after_fall": true,
+            "preview_at": 0.65,
+            "signals": {
+              "look": {
+                "type": "keys",
+                "points": [
+                  { "t": 0.0, "v": 0.0, "ease": "smooth" },
+                  { "t": 0.45, "v": 1.0, "ease": "hold" },
+                  { "t": 0.85, "v": 1.0, "ease": "smooth" },
+                  { "t": 1.35, "v": -1.0, "ease": "hold" },
+                  { "t": 1.75, "v": -1.0, "ease": "smooth" },
+                  { "t": 2.2, "v": 0.0 }
+                ]
+              },
+              "perk": {
+                "type": "keys",
+                "points": [
+                  { "t": 0.0, "v": 0.0, "ease": "smooth" },
+                  { "t": 0.35, "v": 1.0, "ease": "hold" },
+                  { "t": 1.85, "v": 1.0, "ease": "smooth" },
+                  { "t": 2.2, "v": 0.0 }
+                ]
+              }
+            },
+            "quadruped": [
+              { "target": "head_yaw", "signal": "look", "scale": 0.52 },
+              { "target": "head_roll", "signal": "look", "scale": 0.14 },
+              { "target": "head.y", "signal": "look", "scale": 3.5 },
+              { "target": "head.z", "signal": "perk", "scale": 3.0 },
+              { "target": "chest.z", "signal": "perk", "scale": 1.5 },
+              { "target": "ear_back", "signal": "perk", "scale": -0.10 },
+              { "target": "tail_side", "signal": "look", "scale": -0.35 }
+            ],
+            "biped": [
+              { "target": "head_yaw", "signal": "look", "scale": 0.52 },
+              { "target": "head_roll", "signal": "look", "scale": 0.14 },
+              { "target": "head.y", "signal": "look", "scale": 2.5 },
+              { "target": "head.z", "signal": "perk", "scale": 2.5 },
+              { "target": "body_roll", "signal": "look", "scale": 0.08 },
+              { "target": "tail_wag", "signal": "look", "scale": -0.35 }
+            ],
+            "picture": [
+              { "target": "rotation", "signal": "look", "scale": 0.16 },
+              { "target": "y", "signal": "perk", "scale": 3.0 }
+            ]
+          }
+          EOF
           target/release/examples/package_content.exe "$pack_in" 1.0.0 0.1.0 "$RUNNER_TEMP/content.paw" "$RUNNER_TEMP/items.json"
           scripts/package-update.sh --app deskpaw-content --version 1.0.0 --minimum 0.1.0 \
             --inventory "$RUNNER_TEMP/items.json" --exe "$RUNNER_TEMP/content.paw" --key "$key" --out target/trial/content

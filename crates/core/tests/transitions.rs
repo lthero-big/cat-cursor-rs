@@ -447,8 +447,8 @@ fn chasing_the_ball_is_smooth() {
 #[test]
 fn idle_moves_enter_finish_and_yield() {
     for c in builtins() {
-        for m in IdleMove::ALL {
-            // 覆盖站立/坐姿进入、完整自然结束、以及中途被奔跑/拍爪/打字/进食/玩耍/坐下打断，四足与图片角色均无硬切。
+        for m in MoveLibrary::builtin().items() {
+            // 覆盖站立/坐姿进入、完整自然结束、以及中途被奔跑/拍爪/打字/进食/玩耍/坐下打断，四足、两足与图片角色均无硬切。
             for start_act in [Act::Idle, Act::Sit] {
                 for (cut, next) in [
                     (1.0, Act::Idle),
@@ -464,13 +464,13 @@ fn idle_moves_enter_finish_and_yield() {
                     body.snap(&s);
                     let mut rng = Rng::new(1);
                     let end = (cut * m.duration() * 60.0).round() as usize;
-                    let name = format!("{} {start_act:?}->{m:?} cut={cut} to {next:?}", c.id);
+                    let name = format!("{} {start_act:?}->{} cut={cut} to {next:?}", c.id, m.id());
                     for n in 0..end + 36 {
                         let before = s.clone();
                         let drawing = body.draw(&s);
                         if n == 0 {
                             s.play(Act::Idle, true);
-                            s.idle_move = Some(m);
+                            s.idle_move = Some(m.clone());
                         }
                         if n == end {
                             s.play(next, true);
@@ -589,11 +589,12 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
                     body.snap(&s);
                     let mut rng = Rng::new(1);
 
+                    let loaf = MoveLibrary::builtin().get("loaf").unwrap().clone();
                     // 从当前待机相位切入揣手趴着，保留 s.time
                     s.play(Act::Idle, true);
-                    s.idle_move = Some(IdleMove::Loaf);
-                    let total = ((IdleMove::Loaf.duration() + 0.5) * 60.0).round() as usize;
-                    let end = (IdleMove::Loaf.duration() * 60.0).round() as usize;
+                    s.idle_move = Some(loaf.clone());
+                    let total = ((loaf.duration() + 0.5) * 60.0).round() as usize;
+                    let end = (loaf.duration() * 60.0).round() as usize;
 
                     for n in 0..total {
                         let before = s.clone();
@@ -606,7 +607,7 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
                         compare(&before, drawing, &s, body.draw(&s), &format!("loaf-{} t0={start_time}", c.id), n);
 
                         // 稳定趴下阶段：t ∈ [1.15, 3.25]
-                        if s.idle_move == Some(IdleMove::Loaf) && s.t >= 1.15 && s.t <= 3.25 && n % 12 == 0 {
+                        if s.idle_move.as_ref().is_some_and(|m| m.id() == "loaf") && s.t >= 1.15 && s.t <= 3.25 && n % 12 == 0 {
                             let Drawing::Rig(rig) = body.draw(&s) else { unreachable!() };
                             let tail_prims: Vec<_> =
                                 rig.prims.iter().filter(|p| (p.info[0] - 9.0).abs() < 0.1).collect();
