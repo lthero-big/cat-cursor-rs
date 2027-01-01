@@ -137,12 +137,13 @@ pub fn paint(
     if presets.is_empty() {
         p.text(346, saved + 66, "保存一套搭配后，可以在这里一键换上。", 15, MUTED, false)
     }
+    let coat = s.coat_colors(&c.id);
     for (j, (i, (name, look))) in presets.iter().enumerate() {
         let (x, y) = (344 + j as i32 % 3 * 201, saved + 33 + j as i32 / 3 * 106);
         let picked = look == o;
         p.panel(x, y, 190, 94, picked);
         p.hit(x, y, 190, 94, Load(*i));
-        p.icon(c, look, w, x + 43, y + 47, 70, 68);
+        p.icon(c, look, w, &coat, x + 43, y + 47, 70, 68);
         p.label(x + 126, y + 47, 92, name, 16, INK);
         if picked {
             p.check(x + 174, y + 16)
@@ -174,10 +175,16 @@ pub fn popup(
     color_edit: Option<&input::ColorEdit>,
 ) {
     p.hit(0, 0, 960, 640, Cancel);
+    let coat = s.coat_colors(&c.id);
     match a {
-        Palette(..) | OutlinePalette => {
+        Palette(..) | OutlinePalette | CoatPalette(_) => {
             let title = match a {
                 Palette(slot, k) => format!("{} · {}", slot_name(slot), part(k)),
+                CoatPalette(k) => {
+                    let slots = c.color_slots();
+                    let label = slots.get(k).map_or("毛色", |s| s.label);
+                    format!("毛色 · {label}")
+                }
                 _ => "描边颜色".into(),
             };
             p.panel(600, 214, 324, 276, false);
@@ -218,7 +225,7 @@ pub fn popup(
             }
         }
         Save => {
-            dialog(p, c, w, o, "保存当前搭配", ConfirmSave(label(text.0)), "保存");
+            dialog(p, c, w, o, &coat, "保存当前搭配", ConfirmSave(label(text.0)), "保存");
             p.panel(516, 364, 248, 36, false);
             let shown = if text.0.is_empty() { "输入名称" } else { text.0 };
             let wide = p.width(shown, 15);
@@ -232,7 +239,7 @@ pub fn popup(
         }
         Delete(i) => {
             if let Some((name, look)) = s.presets.get(i).and_then(preset) {
-                dialog(p, c, w, &look, &format!("删除“{name}”？"), ConfirmDelete(i), "删除")
+                dialog(p, c, w, &look, &coat, &format!("删除“{name}”？"), ConfirmDelete(i), "删除")
             }
         }
         _ => (),
@@ -243,12 +250,22 @@ fn knob(p: &mut Canvas, x: i32, y: i32, color: u32) {
     p.dot(x, y, 9, WHITE);
     p.dot(x, y, 7, color)
 }
-fn dialog(p: &mut Canvas, c: &Character, w: &Wardrobe, o: &Outfit, title: &str, a: Action, ok: &str) {
+#[allow(clippy::too_many_arguments)]
+fn dialog(
+    p: &mut Canvas,
+    c: &Character,
+    w: &Wardrobe,
+    o: &Outfit,
+    coat: &[(&str, [f32; 3])],
+    title: &str,
+    a: Action,
+    ok: &str,
+) {
     let tall = matches!(a, ConfirmSave(_)) as i32 * 46;
     p.panel(476, 230, 328, 212 + tall, false);
     p.hit(476, 230, 328, 212 + tall, Hold);
     p.label(640, 260, 290, title, 18, INK);
-    p.icon(c, o, w, 640, 316, 86, 78);
+    p.icon(c, o, w, coat, 640, 316, 86, 78);
     p.button(522, 382 + tall, 106, "取消", Cancel, false);
     p.button(652, 382 + tall, 106, ok, a, true)
 }

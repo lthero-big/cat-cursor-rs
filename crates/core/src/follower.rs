@@ -3,7 +3,7 @@ mod bat;
 mod facing;
 mod pet;
 mod recovery;
-use crate::{math::*, Act, Anchor, Body, IdleMove, Plaything, Rng, State};
+use crate::{math::*, Act, Anchor, Body, IdleMove, IdleMoveSet, Plaything, Rng, State};
 pub use ball::Ball;
 pub use pet::{Food, Screen};
 
@@ -85,6 +85,8 @@ pub struct Follower {
     pub bat_cursor: bool,
     /// 闲置小动作开关；默认在核心关闭以保持历史回归基线，应用设置里默认开启。
     pub idle_moves: bool,
+    /// 允许随机触发的闲置小动作集合；全部关闭时等同关闭闲置小动作。
+    pub enabled_idle_moves: IdleMoveSet,
     chasing: bool,
     pause: Option<recovery::Pause>,
     recovery_rng: Rng,
@@ -97,6 +99,8 @@ pub struct Follower {
     idle_rng: Rng,
     next_idle_move: f64,
     last_idle_move: Option<IdleMove>,
+    /// 用户点击「试一下」主动触发的一次闲置小动作；不受总开关或单项开关拦截。
+    manual_idle_move: Option<IdleMove>,
     dir_x: f64,
     run_x: f64,
     run_start: f64,
@@ -168,6 +172,7 @@ impl Follower {
             chase_limit: 1600.,
             bat_cursor: true,
             idle_moves: false,
+            enabled_idle_moves: IdleMoveSet::ALL,
             chasing: false,
             pause: None,
             recovery_rng: Rng::new(seed ^ 0x57414b45),
@@ -178,6 +183,7 @@ impl Follower {
             idle_rng: Rng::new(seed ^ 0x4944_4C45),
             next_idle_move: 5.5,
             last_idle_move: None,
+            manual_idle_move: None,
             dir_x: 0.0,
             run_x: 0.0,
             run_start: 0.0,
@@ -279,7 +285,34 @@ impl Follower {
         }
     }
 
+    /// 是否存在可用的闲置小动作（总开关开启且至少保留一个动作）。
+    pub fn has_idle_moves(&self) -> bool {
+        self.idle_moves && !self.enabled_idle_moves.is_empty()
+    }
+
+    /// 让桌宠马上平滑地做一次指定的闲置小动作（例如设置窗口点击「试一下」）。
+    /// 不受总开关或单项开关影响，完成后自然恢复待机；若正在进食或被抓起则不强行打断。
+    pub fn try_idle_move(&mut self, m: IdleMove) {
+        if self.state.act == Act::Eat || self.grab.is_some() {
+            return;
+        }
+        self.pause = None;
+        self.hurry = false;
+        self.chasing = false;
+        self.state.bat = None;
+        self.clear_typing();
+        self.stop_ball();
+        if self.home.is_none() {
+            self.wanted = if cos(self.wanted) <= 0.0 { -2.35 } else { -0.8 };
+        }
+        self.manual_idle_move = Some(m);
+        self.last_idle_move = Some(m);
+        self.state.play(Act::Idle, true);
+        self.state.idle_move = Some(m);
+    }
+
     fn hit(&mut self, act: Act) {
+        self.manual_idle_move = None;
         self.state.play(act, true);
         self.cue = Some(act);
     }
@@ -526,6 +559,28 @@ impl Follower {
         body: &mut impl Body,
     ) {
         let sleep_after = if self.toy == Plaything::None { SLEEP_AFTER } else { SLEEP_AFTER_WITH_TOY };
+        if let Some(mv) = self.manual_idle_move {
+            let grace = self.state.t < 0.25;
+            let clicks = m.left_clicks + m.right_clicks + m.other_clicks > 0;
+            let interrupted = shake.is_some()
+                || self.dragging
+                || self.ball.is_some()
+                || self.food.is_some()
+                || self.typing_active
+                || m.scroll != 0.0
+                || m.volume.is_some()
+                || (!grace && (clicks || moving));
+            if !interrupted && act == Act::Idle && self.state.idle_move == Some(mv) {
+                if self.state.t < mv.duration() {
+                    return;
+                }
+                self.manual_idle_move = None;
+                self.state.play(if self.idle > 6.0 { Act::Sit } else { Act::Idle }, true);
+                self.next_idle_move = self.idle + self.idle_rng.range(10.0, 20.0);
+                return;
+            }
+            self.manual_idle_move = None;
+        }
         let interruptible = matches!(act, Act::Pounce | Act::Swat)
             || act == Act::Stretch && ((moving && dist > 70.0 * k) || self.typing_active);
         if let Some(s) = shake {
@@ -589,21 +644,30 @@ impl Follower {
             }
         } else if act == Act::Idle && self.state.idle_move.is_some() {
             let m = self.state.idle_move.unwrap();
-            if !self.idle_moves || self.ball.is_some() || self.food.is_some() || self.state.t >= m.duration() {
+            if !self.idle_moves
+                || !self.enabled_idle_moves.contains(m)
+                || self.ball.is_some()
+                || self.food.is_some()
+                || self.state.t >= m.duration()
+            {
                 self.state.play(if self.idle > 6.0 { Act::Sit } else { Act::Idle }, true);
                 self.next_idle_move = self.idle + self.idle_rng.range(10.0, 20.0);
             }
-        } else if self.idle_moves
+        } else if self.has_idle_moves()
             && self.ball.is_none()
             && self.food.is_none()
             && self.idle >= self.next_idle_move
             && self.calm >= 3.0
         {
-            if let Some(m) = IdleMove::pick(&mut self.idle_rng, self.last_idle_move, false, None) {
+            if let Some(m) =
+                IdleMove::pick_from(&mut self.idle_rng, self.last_idle_move, false, None, self.enabled_idle_moves)
+            {
                 self.last_idle_move = Some(m);
                 self.state.play(Act::Idle, true);
                 self.state.idle_move = Some(m);
                 self.next_idle_move = self.idle + f64::from(m.duration()) + self.idle_rng.range(10.0, 20.0);
+            } else {
+                self.next_idle_move = self.idle + self.idle_rng.range(10.0, 20.0);
             }
         } else if self.idle > 6.0 {
             if self.idle > self.next_stretch {

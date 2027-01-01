@@ -17,12 +17,9 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
         &[
             (Speed, "跟随速度"),
             (Nap, "离开时打盹"),
-            (Toy, "闲置玩具"),
             (Tracks, "脚印"),
             (TrackTime, "脚印保留时间"),
             (Keys, "键盘互动"),
-            (Bat, "闲时扒拉光标"),
-            (IdleMoves, "闲置小动作"),
             (SleepWait, "睡醒后多久追光标"),
             (FallWait, "晕倒醒来后多久追光标"),
             (Chase, "醒后追光标速度"),
@@ -32,9 +29,8 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
     ("启动", &[(Startup, "启动时打开设置")]),
     ("更新", &[(AutoUpdate, "自动更新"), (Version, "版本与状态")]),
 ];
-const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
 fn row_span(f: Field) -> i32 {
-    if matches!(f, Toy | Tracks | Version) { 2 } else { 1 }
+    if matches!(f, Tracks | Version) { 2 } else { 1 }
 }
 pub fn overflow() -> i32 {
     let total: i32 = GROUPS
@@ -77,22 +73,139 @@ pub fn numeric_fields(c: &Character, s: &Settings, info: &crate::update::UpdateI
         .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, info))
         .collect()
 }
-const CHAR_TOP: i32 = 138;
+pub const CHAR_TOP: i32 = 286;
+/// 常用毛色快捷色板（毛发、花纹、脚爪、口鼻）。
+const COAT_COLORS: [u32; 10] =
+    [0xfbf8f2, 0xf2e2c6, 0xedb861, 0xe2742b, 0xa86438, 0x5c3c2e, 0x8f99a6, 0x3f444f, 0x16171c, 0xf4b6c2];
+/// 耳内与鼻子常用色板。
+const DETAIL_COLORS: [u32; 10] =
+    [0xf6b8be, 0xed808c, 0xd96b78, 0xf2ccb8, 0xd9b48c, 0x9c5a3c, 0x5c3d2e, 0x3a3840, 0x161418, 0xfbf8f2];
+
+fn coat_panel(p: &mut Canvas, c: &Character, s: &Settings, coat_slot: usize) {
+    p.panel(344, 174, 592, 104, false);
+    p.text(360, 200, "毛色", 15, INK, true);
+    let slots = c.color_slots();
+    if slots.is_empty() {
+        p.rect(404, 187, 56, 26, 13, TILE);
+        p.text(-432, 200, "不支持", 12, MUTED, true);
+        p.rect(360, 222, 560, 1, 0, 0xf2ebe4);
+        p.text_fit(
+            360,
+            250,
+            560,
+            "当前是用户导入的图片角色，画面直接来自原 PNG 图片，没有可单独染色的毛发部位。",
+            13,
+            MUTED,
+            false,
+        );
+        return;
+    }
+
+    let active_k = coat_slot.min(slots.len() - 1);
+    let active_slot = slots[active_k];
+    let slot_color = |slot: &cat_core::ColorSlot| {
+        s.coat_hex(&c.id, slot.key).unwrap_or_else(|| wardrobe::hex(slot.default))
+    };
+    let active_color = slot_color(&active_slot);
+    let has_custom = s.has_coat_override(&c.id);
+
+    let mut sx = 404;
+    let sy = 186;
+    let sh = 28;
+    for (k, slot) in slots.iter().enumerate() {
+        let on = k == active_k;
+        let col = slot_color(slot);
+        let label_w = p.measure(slot.label, 13, on).ceil() as i32;
+        let pw = (24 + label_w + 11).min((834 - sx).max(0));
+        if pw < 36 {
+            break;
+        }
+        if on {
+            p.rect(sx, sy, pw, sh, 14, RED);
+            p.rect(sx + 1, sy + 1, pw - 2, sh - 2, 13, PALE);
+        } else {
+            p.rect(sx, sy, pw, sh, 14, EDGE);
+            p.rect(sx + 1, sy + 1, pw - 2, sh - 2, 13, PAPER);
+        }
+        p.dot(sx + 13, sy + 14, 6, EDGE);
+        p.dot(sx + 13, sy + 14, 5, col);
+        p.text_fit(sx + 24, sy + 14, (pw - 32).max(16), slot.label, 13, if on { RED } else { INK }, on);
+        p.hit(sx, sy, pw, sh, CoatTab(k));
+        sx += pw + 6;
+    }
+
+    let (rx, ry, rw, rh) = (842, 186, 78, 28);
+    if has_custom {
+        p.rect(rx, ry, rw, rh, 9, EDGE);
+        p.rect(rx + 1, ry + 1, rw - 2, rh - 2, 8, WHITE);
+        p.text(-rx - rw / 2, ry + rh / 2, "恢复默认", 13, INK, true);
+        p.hit(rx, ry, rw, rh, CoatReset);
+    } else {
+        p.rect(rx, ry, rw, rh, 9, 0xf2ebe4);
+        p.rect(rx + 1, ry + 1, rw - 2, rh - 2, 8, PAPER);
+        p.text(-rx - rw / 2, ry + rh / 2, "恢复默认", 13, 0xb6aca5, false);
+    }
+
+    p.rect(360, 222, 560, 1, 0, 0xf2ebe4);
+
+    let palette = if matches!(active_slot.key, "inner" | "nose") { &DETAIL_COLORS } else { &COAT_COLORS };
+    let cy = 250;
+    for (idx, &color) in palette.iter().enumerate() {
+        let x = 374 + 38 * idx as i32;
+        wardrobe::swatch(p, x, cy, color, color == active_color);
+        p.hit(x - 18, cy - 18, 36, 36, CoatColor(active_k, color));
+    }
+    let custom = !palette.contains(&active_color);
+    wardrobe::swatch(p, 758, cy, if custom { active_color } else { WHITE }, custom);
+    let light = [16, 8, 0].iter().map(|sh| (active_color >> sh) & 255).sum::<u32>() > 420;
+    p.text(-758, cy, "+", 15, if custom && !light { WHITE } else { MUTED }, true);
+    p.hit(740, cy - 18, 36, 36, CoatPalette(active_k));
+
+    p.rect(790, 235, 130, 30, 9, EDGE);
+    p.rect(791, 236, 128, 28, 8, PAPER);
+    p.text(802, cy, &format!("#{active_color:06X}"), 13, INK, true);
+    p.text(882, cy, "输入", 12, RED, true);
+    p.hit(790, 235, 130, 30, CoatPalette(active_k));
+}
+/// 根据当前角色列表列出有效分类（没有角色的分类不显示）。
+pub fn visible_categories(all: &[Character]) -> Vec<Option<cat_core::Category>> {
+    let mut cats = vec![None];
+    for cat in cat_core::Category::ALL {
+        if all.iter().any(|c| c.category == cat) {
+            cats.push(Some(cat));
+        }
+    }
+    cats
+}
+/// 解析当前生效的角色分类筛选；若上次保存的分类当前没有角色，回退到全部。
+pub fn active_category(s: &Settings, all: &[Character]) -> Option<cat_core::Category> {
+    let wanted = cat_core::Category::from_key(&s.character_category)?;
+    all.iter().any(|c| c.category == wanted).then_some(wanted)
+}
 impl Studio {
     pub(super) fn paint(&mut self, i: usize, o: &Outfit) {
         let p = &mut self.canvas;
         let s = &self.settings;
         let c = &self.all[i];
         p.hits.clear();
+        self.move_stage = None;
+        self.move_cards.clear();
         p.rect(0, 0, 960, 640, 0, PAPER);
         let dressable = !matches!(c.look, Look::Picture(_));
-        if self.page == 0 {
-            let rows = self.all.len().div_ceil(5) as i32;
-            let max = (152 + rows * 141 - 13 + 16 - 640).max(0);
+        let char_filter = active_category(s, &self.all);
+        let filtered_chars: Vec<(usize, &Character)> = self
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, ch)| char_filter.is_none_or(|cat| ch.category == cat))
+            .collect();
+        if self.page == PAGE_CHARACTERS {
+            let rows = filtered_chars.len().div_ceil(5) as i32;
+            let max = (292 + rows * 141 - 13 + 16 - 640).max(0);
             self.scroll = self.scroll.clamp(0, max);
-            for (j, ch) in self.all.iter().enumerate() {
-                let x = 344 + j as i32 % 5 * 121;
-                let y = 152 + j as i32 / 5 * 141 - self.scroll;
+            for (pos, &(j, ch)) in filtered_chars.iter().enumerate() {
+                let x = 344 + pos as i32 % 5 * 121;
+                let y = 292 + pos as i32 / 5 * 141 - self.scroll;
                 if y + 128 <= CHAR_TOP || y >= 640 {
                     continue;
                 }
@@ -101,25 +214,45 @@ impl Studio {
                 if hit_h > 0 {
                     p.hit(x, y, 108, hit_h, Pick(j));
                 }
-                p.icon(ch, &ch.outfit, &self.wardrobe, x + 54, y + 51, 85, 73);
+                let ch_coat = s.coat_colors(&ch.id);
+                p.icon(ch, &ch.outfit, &self.wardrobe, &ch_coat, x + 54, y + 51, 85, 73);
                 p.text(-x - 54, y + 104, name(ch), 15, if i == j { RED } else { INK }, i == j);
                 if i == j {
                     p.check(x + 93, y + 15)
                 }
             }
             p.cover(320, CHAR_TOP);
-            wardrobe::bar(p, 150, 616 - 150, self.scroll, max);
-        } else if self.page == 1 && dressable {
+            wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
+        } else if self.page == PAGE_WARDROBE && dressable {
             // 滚动的内容先画，再用标题栏盖住
             let max = wardrobe::paint(p, c, &self.wardrobe, s, o, self.slot, &mut self.scroll);
             p.cover(320, wardrobe::TOP);
             wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
+        } else if self.page == PAGE_ACTIONS {
+            let outline = (s.outline_width as f32, s.outline_rgb());
+            let coat = s.coat_colors(&c.id);
+            let (max, stage, cards) = actions::paint(
+                p,
+                c,
+                &self.wardrobe,
+                s,
+                o,
+                &coat,
+                outline,
+                self.hovered_move,
+                self.move_play.map(MovePlay::kind),
+                &mut self.scroll,
+            );
+            self.move_stage = stage;
+            self.move_cards = cards;
+            p.cover(320, actions::TOP);
+            wardrobe::bar(p, 148, 616 - 148, self.scroll, max);
         }
         p.rect(0, 0, 960, 69, 0, EDGE);
         p.rect(0, 0, 960, 68, 0, WHITE);
         logo(p, 25, 16);
         p.text(73, 34, NAME, 18, INK, true);
-        for (j, title) in ["角色", "换装", "设置"].iter().enumerate() {
+        for (j, title) in ["角色", "换装", "动作", "设置"].iter().enumerate() {
             let x = 318 + j as i32 * 112;
             let on = self.page == j;
             let color = if on { RED } else { MUTED };
@@ -166,6 +299,10 @@ impl Studio {
                     ],
                     color,
                 ),
+                2 => {
+                    p.line(&[(x - 3, 27), (x + 7, 34), (x - 3, 41), (x - 3, 27)], color);
+                    p.line(&[(x - 8, 29), (x - 10, 34), (x - 8, 39)], color);
+                }
                 _ => {
                     for k in [-5, 5] {
                         p.rect(x - 9, 33 + k, 18, 2, 1, color);
@@ -178,20 +315,50 @@ impl Studio {
         p.text(-921, 34, "×", 24, INK, false);
         p.hit(896, 8, 52, 52, Close);
         preview(p, c, s.follow_cursor);
-        p.text(344, 113, ["选择角色", "我的衣柜", "设置"][self.page], 23, INK, true);
+        p.text(344, 113, ["选择角色", "我的衣柜", "动作", "设置"][self.page], 23, INK, true);
         match self.page {
-            0 => {
-                p.text(454, 115, &format!("{} 个角色", self.all.len()), 14, MUTED, false);
+            PAGE_CHARACTERS => {
+                p.text(454, 115, &format!("{} 个角色", filtered_chars.len()), 14, MUTED, false);
+                let cats = visible_categories(&self.all);
+                let mut fx = 344;
+                let fy = 136;
+                for opt in cats {
+                    let label = opt.map_or("全部", cat_core::Category::name);
+                    let on = opt == char_filter;
+                    let w = (p.measure(label, 14, true).ceil() as i32 + 28).max(52);
+                    if on {
+                        p.rect(fx, fy, w, 30, 15, RED);
+                    } else {
+                        p.rect(fx, fy, w, 30, 15, EDGE);
+                        p.rect(fx + 1, fy + 1, w - 2, 28, 14, WHITE);
+                    }
+                    p.text(-fx - w / 2, fy + 15, label, 14, if on { WHITE } else { INK }, on);
+                    p.hit(fx, fy, w, 30, CategoryFilter(opt));
+                    fx += w + 8;
+                }
+                coat_panel(p, c, s, self.coat_slot);
             }
-            1 if dressable => {
+            PAGE_WARDROBE if dressable => {
                 p.button(745, 93, 90, "脱下全部", Clear, false);
                 p.button(847, 93, 89, "随机换装", Random, true)
             }
-            1 => {
+            PAGE_WARDROBE => {
                 p.panel(344, 150, 592, 300, false);
-                p.icon(c, o, &self.wardrobe, 640, 265, 120, 112);
+                p.icon(c, o, &self.wardrobe, &[], 640, 265, 120, 112);
                 p.text(-640, 356, &format!("{}是图片角色，没有可穿戴服饰的部位。", name(c)), 16, MUTED, false);
-                p.button(580, 388, 120, "选择角色", Page(0), true);
+                p.button(580, 388, 120, "选择角色", Page(PAGE_CHARACTERS), true);
+            }
+            PAGE_ACTIONS => {
+                let total = cat_core::IdleMove::SPECS.len();
+                let enabled = cat_core::IdleMove::SPECS.iter().filter(|spec| s.idle_move_enabled(spec.id)).count();
+                let summary = if !s.idle_moves {
+                    "闲置小动作已关闭".to_owned()
+                } else if enabled == 0 {
+                    "所有动作已关闭，等同关闭闲置小动作".to_owned()
+                } else {
+                    format!("已开启 {enabled}/{total} 个闲置小动作 · 悬停或点卡片预览")
+                };
+                p.text_fit(408, 115, 520, &summary, 14, MUTED, false);
             }
             _ => preferences(p, c, s, self.scroll, &self.update, self.numeric_edit.as_mut()),
         }
@@ -384,28 +551,6 @@ fn preferences(
                             p.check(x + 63, y - 7)
                         }
                         p.hit(x, y - 16, 72, 78, TrackPick(mode));
-                    }
-                }
-                Toy => {
-                    for (i, t) in TOYS.iter().enumerate() {
-                        let x = 454 + 78 * i as i32;
-                        let on = Plaything::ALL[i] == s.toy;
-                        p.panel(x, y - 16, 72, 78, on);
-                        match i {
-                            0 => p.none(x + 36, y + 11, 14),
-                            1 => {
-                                p.rect(x + 21, y - 4, 30, 30, 7, RED);
-                                for (a, b) in [(29, 4), (43, 4), (36, 11), (29, 18), (43, 18)] {
-                                    p.dot(x + a, y + b, 2, WHITE)
-                                }
-                            }
-                            _ => p.toy(i - 2, x + 36, y + 11),
-                        }
-                        p.text(-x - 36, y + 45, t, 13, if on { RED } else { INK }, on);
-                        if on {
-                            p.check(x + 63, y - 7)
-                        }
-                        p.hit(x, y - 16, 72, 78, ToyPick(i));
                     }
                 }
                 Version => {

@@ -122,6 +122,21 @@ fn signed_snapshots_over_local_http() {
 }
 
 #[test]
+fn pack_characters_support_explicit_and_default_category() {
+    let mut with_cat: serde_json::Value = serde_json::from_str(CAT).unwrap();
+    with_cat["id"] = "pack-duck".into();
+    with_cat["category"] = "duck".into();
+    let mut no_cat: serde_json::Value = serde_json::from_str(CAT).unwrap();
+    no_cat["id"] = "pack-default".into();
+    no_cat.as_object_mut().unwrap().remove("category");
+    let mut data = entry("characters/duck.json", with_cat.to_string().as_bytes());
+    data.extend(entry("characters/default.json", no_cat.to_string().as_bytes()));
+    let catalog = content::decode(&data, Version(1, 0, 0), BUILTIN).unwrap();
+    assert_eq!(catalog.selected("pack-duck").category, cat_core::Category::Duck);
+    assert_eq!(catalog.selected("pack-default").category, cat_core::Category::Other);
+}
+
+#[test]
 fn picture_requires_decodable_bounded_png() {
     let mut c: serde_json::Value = serde_json::from_str(CAT).unwrap();
     c["kind"] = "picture".into();

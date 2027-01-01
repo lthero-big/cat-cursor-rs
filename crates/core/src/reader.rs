@@ -190,6 +190,10 @@ impl<'a> Obj<'a> {
             None => options[0].1,
         }
     }
+    /// 可以不写或写 null；写了就必须匹配给定选项之一。
+    pub fn maybe_choice<T: Copy>(&self, key: &str, options: &[(&str, T)]) -> Option<T> {
+        self.optional(key).map(|_| self.choice(key, options))
+    }
     pub fn color(&self, key: &str) -> Rgb {
         self.required(key).map_or([0.0; 3], |v| self.parse_color(key, v))
     }

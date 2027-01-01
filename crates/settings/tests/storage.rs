@@ -469,3 +469,123 @@ fn removed_frog_selected_falls_back_to_default_preserving_other_settings() -> io
     assert_eq!(reopened.settings().outline_color.as_deref(), Some("7AB8E8"));
     Ok(())
 }
+
+#[test]
+fn character_category_and_disabled_idle_moves_compatibility() -> io::Result<()> {
+    // 1. 旧设置文件缺少这两个字段时，自动取默认值且保留原有闲置设置
+    let dir = tempdir()?;
+    fs::write(
+        dir.path().join("settings.json"),
+        r#"{"selected":"fox","idleMoves":false,"batCursor":false,"toy":"fish"}"#,
+    )?;
+    {
+        let store = Store::open(&dir)?;
+        let s = store.settings();
+        assert_eq!(s.character_category, "all");
+        assert!(s.disabled_idle_moves.is_empty());
+        assert!(s.idle_move_enabled("sway"));
+        assert!(!s.idle_moves && !s.bat_cursor && s.toy == Plaything::Fish);
+    }
+
+    // 2. 非法值容错：回退默认值且不触发 .bak 备份重置
+    for raw in [
+        r#"{"size":88.0,"characterCategory":"unknown","disabledIdleMoves":"bad"}"#,
+        r#"{"size":88.0,"characterCategory":123,"disabledIdleMoves":[123,null,"","  SWAY  ","sway"]}"#,
+    ] {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("settings.json"), raw)?;
+        let store = Store::open(&dir)?;
+        assert_eq!(store.settings().character_category, "all");
+        assert_eq!(store.settings().size, 88.0);
+        let has_bak = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bak"));
+        assert!(!has_bak, "输入 {raw} 不应触发坏文件备份重置");
+    }
+
+    // 3. 写入、排序去重、重启保留
+    let dir = tempdir()?;
+    {
+        let mut store = Store::open(&dir)?;
+        store.update(|s| {
+            s.character_category = "dog".into();
+            s.set_idle_move_enabled("spin", false);
+            s.set_idle_move_enabled("hop", false);
+            s.set_idle_move_enabled("spin", false);
+        })?;
+        store.flush()?;
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
+    assert_eq!(saved["characterCategory"], json!("dog"));
+    assert_eq!(saved["disabledIdleMoves"], json!(["hop", "spin"]));
+    let reopened = Store::open(&dir)?;
+    assert_eq!(reopened.settings().character_category, "dog");
+    assert!(!reopened.settings().idle_move_enabled("hop"));
+    assert!(!reopened.settings().idle_move_enabled("spin"));
+    assert!(reopened.settings().idle_move_enabled("loaf"));
+    Ok(())
+}
+
+#[test]
+fn coat_colors_persistence_compatibility_and_content_pack_safety() -> io::Result<()> {
+    // 1. 旧存档没有 coats 字段：正常加载为空，未改毛色时不写入多余字段
+    let dir = tempdir()?;
+    fs::write(dir.path().join("settings.json"), r#"{"selected":"marmalade","size":80.0}"#)?;
+    {
+        let mut store = Store::open(&dir)?;
+        assert!(store.settings().coats.is_empty());
+        assert!(!store.settings().has_coat_override("marmalade"));
+        assert!(store.settings().coat_colors("marmalade").is_empty());
+        store.update(|s| s.size = 84.0)?;
+        store.flush()?;
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
+    assert!(saved.get("coats").is_none(), "未改过毛色时不应落盘空 coats");
+
+    // 2. 畸形或损坏的 coats 值安全清洗，不破坏其他设置、不触发 .bak 备份重置
+    for raw in [
+        r#"{"size":88.0,"coats":123}"#,
+        r#"{"size":88.0,"coats":"bad"}"#,
+        r##"{"size":88.0,"coats":{"marmalade":"bad","fox":{"fur":"xyz","fur2":"#3e8ede","": "112233","inner":99},"":{"fur":"112233"}}}"##,
+    ] {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("settings.json"), raw)?;
+        let store = Store::open(&dir)?;
+        assert_eq!(store.settings().size, 88.0, "输入 {raw}");
+        let has_bak = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bak"));
+        assert!(!has_bak, "输入 {raw} 不应触发坏文件备份重置");
+    }
+
+    // 3. 每个角色独立保存、只保存改过的项、恢复单个或全部后自动清理空键，并兼容内容包新增/移除的角色与部位键
+    let dir = tempdir()?;
+    {
+        let mut store = Store::open(&dir)?;
+        store.update(|s| {
+            s.set_coat_color("marmalade", "fur", Some(0x3e8ede));
+            s.set_coat_color("marmalade", "fur2", Some(0x112233));
+            s.set_coat_color("call-duck", "fur", Some(0xffee88));
+            s.set_coat_color("call-duck", "beak", Some(0xff9922));
+            s.set_coat_color("removed-pack-pet", "wing", Some(0xabcdef));
+        })?;
+        assert_eq!(store.settings().coat_hex("marmalade", "fur"), Some(0x3e8ede));
+        assert_eq!(store.settings().coat_hex("call-duck", "beak"), Some(0xff9922));
+        // 去掉单个部位只影响该部位；全部去掉后自动删掉角色键
+        store.update(|s| s.set_coat_color("marmalade", "fur2", None))?;
+        assert_eq!(store.settings().coats["marmalade"].len(), 1);
+        store.update(|s| s.reset_coat("call-duck"))?;
+        assert!(!store.settings().has_coat_override("call-duck"));
+        assert!(store.settings().has_coat_override("marmalade"));
+        assert!(store.settings().has_coat_override("removed-pack-pet"));
+        store.flush()?;
+    }
+    let saved: Value = serde_json::from_slice(&fs::read(dir.path().join("settings.json"))?)?;
+    assert_eq!(saved["coats"]["marmalade"], json!({"fur": "3E8EDE"}));
+    assert_eq!(saved["coats"]["removed-pack-pet"], json!({"wing": "ABCDEF"}));
+    assert!(saved["coats"].get("call-duck").is_none());
+    let reopened = Store::open(&dir)?;
+    assert_eq!(reopened.settings().coat_hex("marmalade", "fur"), Some(0x3e8ede));
+    assert_eq!(reopened.settings().coat_hex("removed-pack-pet", "wing"), Some(0xabcdef));
+    Ok(())
+}

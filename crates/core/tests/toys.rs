@@ -299,6 +299,7 @@ fn all_characters_including_picture_play_within_prim_limit() {
     all.push(Character {
         id: "sticker".into(),
         name: "Sticker".into(),
+        category: Category::Custom,
         word: "POP!".into(),
         accent: [0.9, 0.7, 0.2],
         anchor: Anchor { reach: 33.0, scale: 1.0 },

@@ -29,6 +29,7 @@ enum FadePhase {
         catalog: Arc<cat_update::content::Catalog>,
         character: Character,
         outfit: Outfit,
+        coat: Vec<(String, [f32; 3])>,
         outline_width: f32,
         outline_color: Option<[f32; 3]>,
     },
@@ -93,6 +94,7 @@ impl Scene {
         if settings.outfits.contains_key(&character.id) {
             body.wear(&crate::studio::outfit(settings, &character), wardrobe);
         }
+        body.set_coat(settings.coat_colors(&character.id));
         body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         body.snap(&cat.state);
         let base_alpha = (settings.opacity * 255.).round() as u8;
@@ -125,6 +127,7 @@ impl Scene {
                 None => Wardrobe::builtin(),
             };
             self.body.wear(&next_outfit, wardrobe);
+            self.body.set_coat(settings.coat_colors(&self.character.id));
             return;
         }
         let start_progress = match &self.transition {
@@ -132,11 +135,13 @@ impl Scene {
             Some(Transition { phase: FadePhase::In, progress }) => (1.0 - *progress).clamp(0.0, 1.0),
             None => 0.0,
         };
+        let coat = settings.coat_colors(&next.id).into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
         self.transition = Some(Transition {
             phase: FadePhase::Out {
                 character: next.clone(),
                 catalog,
                 outfit: next_outfit,
+                coat,
                 outline_width: settings.outline_width as f32,
                 outline_color: settings.outline_rgb(),
             },
@@ -157,7 +162,7 @@ impl Scene {
     fn advance_transition(&mut self, dt: f64) {
         let Some(mut tr) = self.transition.take() else { return };
         match tr.phase {
-            FadePhase::Out { catalog, character, outfit, outline_width, outline_color } => {
+            FadePhase::Out { catalog, character, outfit, coat, outline_width, outline_color } => {
                 tr.progress += dt / FADE_OUT;
                 if tr.progress >= 1.0 {
                     self.character = character;
@@ -176,10 +181,11 @@ impl Scene {
                         &outfit,
                         &self.cat.state,
                     );
+                    self.body.set_coat(coat.iter().map(|(k, v)| (k.as_str(), *v)));
                     self.transition = Some(Transition { phase: FadePhase::In, progress: 0.0 });
                 } else {
                     self.transition = Some(Transition {
-                        phase: FadePhase::Out { catalog, character, outfit, outline_width, outline_color },
+                        phase: FadePhase::Out { catalog, character, outfit, coat, outline_width, outline_color },
                         progress: tr.progress,
                     });
                 }
@@ -212,11 +218,14 @@ impl Scene {
         cat.chase_limit = settings.chase_limit;
         cat.bat_cursor = settings.bat_cursor;
         cat.idle_moves = settings.idle_moves;
+        cat.enabled_idle_moves =
+            cat_core::IdleMoveSet::from_disabled(settings.disabled_idle_moves.iter().map(String::as_str));
     }
     pub fn apply(&mut self, settings: &cat_settings::Settings, clothes: bool) {
         Self::configure(&mut self.cat, settings);
         self.base_alpha = (settings.opacity * 255.).round() as u8;
         self.sync_alpha();
+        self.body.set_coat(settings.coat_colors(&self.character.id));
         self.body.set_outline(settings.outline_width as f32, settings.outline_rgb());
         if clothes {
             let outfit = crate::studio::outfit(settings, &self.character);
@@ -227,12 +236,13 @@ impl Scene {
             self.body.wear(&outfit, wardrobe);
         }
         if let Some(Transition {
-            phase: FadePhase::Out { character, outfit, outline_width, outline_color, .. },
+            phase: FadePhase::Out { character, outfit, coat, outline_width, outline_color, .. },
             ..
         }) = &mut self.transition
         {
             *outline_width = settings.outline_width as f32;
             *outline_color = settings.outline_rgb();
+            *coat = settings.coat_colors(&character.id).into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
             if clothes {
                 *outfit = crate::studio::outfit(settings, character);
             }
@@ -547,6 +557,90 @@ mod tests {
     }
 
     #[test]
+    fn reload_preserves_custom_coat_and_ignores_missing_slots() {
+        use cat_core::{quadruped::Pattern, Look};
+        use cat_update::content::{Catalog, BUILTIN};
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let all = cat_core::builtins();
+        // 选带花纹、口鼻、鼻头与耳内色的狐狸，覆盖全部毛色部位。
+        let fox = all.iter().find(|c| c.id == "fox").unwrap().clone();
+        let mut settings = cat_settings::Settings::default();
+        settings.selected = "fox".into();
+        settings.set_coat_color("fox", "fur", Some(0x336699));
+        settings.set_coat_color("fox", "fur2", Some(0xAA5522));
+        settings.set_coat_color("fox", "muzzle", Some(0xFFEEDD));
+        settings.set_coat_color("fox", "inner", Some(0xEE88AA));
+        settings.set_coat_color("fox", "nose", Some(0x224466));
+        settings.set_coat_color("fox", "socks", Some(0x112233));
+        let saved_coats_before = settings.coats.clone();
+
+        let mut scene = Scene::new(&fox, 1, &settings);
+        // 1. 内容包更新该角色：改为纯色且去掉口鼻与鼻头，不再有 fur2/muzzle/nose 部位。
+        let mut updated_chars = all.clone();
+        let updated_fox = updated_chars.iter_mut().find(|c| c.id == "fox").unwrap();
+        if let Look::Quadruped(spec) = &mut updated_fox.look {
+            spec.coat.pattern = Pattern::Solid;
+            spec.coat.fur = [0.5, 0.5, 0.5];
+            spec.coat.socks = None;
+            spec.muzzle = None;
+            spec.nose = None;
+        }
+        let updated_catalog = Arc::new(Catalog {
+            version: cat_update::Version(1, 0, 0),
+            characters: updated_chars,
+            wardrobe: Wardrobe::builtin().clone(),
+        });
+        scene.reload(updated_catalog, &settings);
+        for _ in 0..30 {
+            scene.step(1. / 60., &MouseSample::default(), options);
+        }
+        let Drawing::Rig(rig) = scene.draw() else { panic!() };
+        // 仍然存在的 fur 和 inner 保留用户自定义毛色；已不存在的部位被忽略且不崩溃。
+        assert!((rig.uniforms.fur[0] - 0x33 as f32 / 255.0).abs() < 1e-3);
+        assert!((rig.uniforms.fur[1] - 0x66 as f32 / 255.0).abs() < 1e-3);
+        assert!((rig.uniforms.fur[2] - 0x99 as f32 / 255.0).abs() < 1e-3);
+        assert!((rig.uniforms.inner[0] - 0xEE as f32 / 255.0).abs() < 1e-3);
+        assert_eq!(rig.uniforms.muzzle[3], 0.0);
+        assert_eq!(rig.uniforms.nose[3], 0.0);
+        assert_eq!(settings.coats, saved_coats_before, "内容包更新角色时不应改写用户存下的毛色");
+
+        // 2. 扩展角色被内容包移除后回退到首个内置角色，用户为扩展角色存下的毛色保留且不崩溃。
+        let mut pack_cat = fox.clone();
+        pack_cat.id = "pack-fox".into();
+        settings.selected = "pack-fox".into();
+        settings.set_coat_color("pack-fox", "fur", Some(0x22AA88));
+        settings.set_coat_color("midnight", "fur", Some(0x445566));
+        let coats_with_pack = settings.coats.clone();
+        let mut with_pack = all.clone();
+        with_pack.push(pack_cat.clone());
+        let with_pack_cat = Arc::new(Catalog {
+            version: cat_update::Version(1, 1, 0),
+            characters: with_pack,
+            wardrobe: Wardrobe::builtin().clone(),
+        });
+        scene.reload(with_pack_cat, &settings);
+        for _ in 0..30 {
+            scene.step(1. / 60., &MouseSample::default(), options);
+        }
+        assert_eq!(scene.character.id, "pack-fox");
+
+        // 下一版内容包移除 pack-fox，回退到首个内置角色（midnight）并应用 midnight 自己的自定义毛色。
+        let removed_cat = Arc::new(Catalog {
+            version: BUILTIN,
+            characters: all.clone(),
+            wardrobe: Wardrobe::builtin().clone(),
+        });
+        scene.reload(removed_cat, &settings);
+        for _ in 0..30 {
+            scene.step(1. / 60., &MouseSample::default(), options);
+        }
+        assert_eq!(scene.character.id, all[0].id);
+        let Drawing::Rig(fallback_rig) = scene.draw() else { panic!() };
+        assert!((fallback_rig.uniforms.fur[0] - 0x44 as f32 / 255.0).abs() < 1e-3);
+        assert_eq!(settings.coats, coats_with_pack, "移除或回退角色后原毛色存档应保留");
+    }
+
+    #[test]
     fn clicks_are_silent_by_default() {
         let mut s = cat_settings::Settings::default();
         let heard = |s: &_| Sound::ALL.iter().filter(|v| audible(s, **v)).count();
@@ -818,6 +912,50 @@ mod tests {
     }
 
     #[test]
+    fn coat_color_updates_in_place_and_random_outfit_preserves_coat() {
+        let all = cat_core::builtins();
+        let cat = all.iter().find(|c| c.id == "marmalade").unwrap();
+        let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+        let mut settings = cat_settings::Settings::default();
+        let mut scene = Scene::new(cat, 7, &settings);
+        let baseline = rig(&scene);
+        // 让角色走动到中途，验证改毛色不重建身体、不造成位置或姿势跳动
+        scene.cat.jump(p2(0., 0.));
+        for _ in 0..25 {
+            scene.step(1. / 60., &MouseSample { p: p2(600., 0.), ..Default::default() }, options);
+        }
+        let pos_before = scene.cat.pos;
+        let state_before = (scene.cat.state.act, scene.cat.state.t, scene.cat.state.phase, scene.cat.state.heading);
+        let mid_before = rig(&scene);
+
+        settings.set_coat_color("marmalade", "fur", Some(0x3e8ede));
+        settings.set_coat_color("marmalade", "removed_future_slot", Some(0xff00ff));
+        scene.apply(&settings, false);
+        let mid_after = rig(&scene);
+        assert_eq!(scene.cat.pos, pos_before, "改毛色不应移动位置");
+        assert_eq!(
+            (scene.cat.state.act, scene.cat.state.t, scene.cat.state.phase, scene.cat.state.heading),
+            state_before,
+            "改毛色不应重置动作状态"
+        );
+        assert_eq!(mid_after.prims, mid_before.prims, "改毛色不应重建身体或造成姿势跳动");
+        assert_ne!(mid_after.uniforms.fur, mid_before.uniforms.fur, "桌面角色应立即变色");
+
+        // 随机换装与脱下全部绝不改动毛色
+        scene.dress(&mut settings, Some(123));
+        assert_eq!(settings.coat_hex("marmalade", "fur"), Some(0x3e8ede));
+        assert_eq!(rig(&scene).uniforms.fur, mid_after.uniforms.fur);
+        scene.dress(&mut settings, None);
+        assert_eq!(settings.coat_hex("marmalade", "fur"), Some(0x3e8ede));
+        assert_eq!(rig(&scene).uniforms.fur, mid_after.uniforms.fur);
+
+        // 恢复默认后与未改过的新建 Scene 逐比特一致
+        settings.reset_coat("marmalade");
+        let fresh = Scene::new(cat, 7, &settings);
+        assert_eq!(rig(&fresh).uniforms, baseline.uniforms);
+    }
+
+    #[test]
     fn drag_across_dpi_preserves_grip_food_and_drop() {
         let all = cat_core::builtins();
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
@@ -879,6 +1017,7 @@ mod tests {
         cases.push(Character {
             id: "custom-picture".into(),
             name: "Sticker".into(),
+            category: cat_core::Category::Custom,
             word: "POP!".into(),
             accent: [0.9, 0.7, 0.2],
             anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },

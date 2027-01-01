@@ -1,14 +1,21 @@
 //! Shared by the Windows host and headless screenshot tests.
+mod actions;
 pub mod input;
 mod pages;
 mod paint;
 mod wardrobe;
 pub use input::Key;
+pub use paint::Patches;
 use cat_core::{Character, Garment, Look, Outfit, Slot, Wardrobe, Worn};
 use cat_settings::{Plaything, Settings};
 use paint::Canvas;
 use std::collections::VecDeque;
 use tiny_skia::Pixmap;
+
+pub const PAGE_CHARACTERS: usize = 0;
+pub const PAGE_WARDROBE: usize = 1;
+pub const PAGE_ACTIONS: usize = 2;
+pub const PAGE_SETTINGS: usize = 3;
 
 pub const NAME: &str = "DeskPaw（桌爪）";
 /// The same 36-unit paw artwork feeds the title bar and Win32 icon.
@@ -116,6 +123,22 @@ use Field::*;
 pub enum Action {
     Page(usize),
     Pick(usize),
+    /// 角色页分类筛选；`None` 表示全部。
+    CategoryFilter(Option<cat_core::Category>),
+    /// 角色页切换当前编辑的毛色部位。
+    CoatTab(usize),
+    /// 修改当前角色指定毛色部位的颜色。
+    CoatColor(usize, u32),
+    /// 打开当前角色指定毛色部位的取色弹窗。
+    CoatPalette(usize),
+    /// 恢复当前角色的默认毛色。
+    CoatReset,
+    /// 动作页选中/取消选中某个闲置小动作卡片（选中时播放预览）。
+    SelectIdleMove(cat_core::IdleMove),
+    /// 动作页单独开关某个闲置小动作。
+    ToggleIdleMove(cat_core::IdleMove),
+    /// 动作页点击「试一下」让桌面上的宠物马上做一次。
+    TryIdleMove(cat_core::IdleMove),
     Follow(bool),
     Toggle(Field),
     Slide(Field),
@@ -166,6 +189,9 @@ pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value:
                 s.selected = ch.id.clone();
             }
         }
+        CategoryFilter(cat) => s.character_category = cat.map_or("all", cat_core::Category::key).into(),
+        ToggleIdleMove(m) => s.toggle_idle_move(m.id()),
+        SelectIdleMove(_) | TryIdleMove(_) => (),
         Follow(on) => s.follow_cursor = on,
         Toggle(Hide) => s.hide_pointer = !s.hide_pointer,
         Toggle(Dot) if s.hide_pointer => s.show_dot = !s.show_dot,
@@ -208,6 +234,18 @@ pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value:
         ToyPick(i) => s.toy = Plaything::ALL[i],
         TrackPick(mode) => s.track = mode,
         _ if matches!(c.look, Look::Picture(_)) => (),
+        CoatColor(k, rgb) => {
+            let slots = c.color_slots();
+            if let Some(slot) = slots.get(k) {
+                let rgb = rgb & 0x00ff_ffff;
+                if rgb == wardrobe::hex(slot.default) {
+                    s.set_coat_color(&c.id, slot.key, None);
+                } else {
+                    s.set_coat_color(&c.id, slot.key, Some(rgb));
+                }
+            }
+        }
+        CoatReset => s.reset_coat(&c.id),
         OutlineColorPick(color) if s.outline_width > 0. => {
             s.outline_color = color.map(|n| format!("{n:06X}"));
         }
@@ -258,6 +296,21 @@ pub fn edit(s: &mut Settings, all: &[Character], w: &Wardrobe, a: Action, value:
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MovePlay {
+    /// 点击卡片选中：循环播放直到再次点击或切页。
+    Loop(cat_core::IdleMove),
+    /// 点击「试一下」：只播放一遍后自动回到静止。
+    Once(cat_core::IdleMove),
+}
+impl MovePlay {
+    fn kind(self) -> cat_core::IdleMove {
+        match self {
+            Self::Loop(m) | Self::Once(m) => m,
+        }
+    }
+}
+
 pub struct Studio {
     pub settings: Settings,
     update: crate::update::UpdateInfo,
@@ -267,6 +320,16 @@ pub struct Studio {
     scroll: i32,
     /// 换装页正在看的部位，`Slot::ALL` 里的序号。
     slot: usize,
+    /// 角色页正在编辑的毛色部位序号。
+    coat_slot: usize,
+    /// 动作页当前鼠标悬停或选中的闲置小动作（平时静止，悬停或选中时才播放）。
+    hovered_move: Option<cat_core::IdleMove>,
+    /// 点「试一下」后若光标停在同一张卡片上，等移开再重新触发悬停，避免单次播放变成无限循环。
+    hover_suppressed: Option<cat_core::IdleMove>,
+    move_play: Option<MovePlay>,
+    move_anim_start: Option<f32>,
+    move_stage: Option<(cat_core::IdleMove, paint::Rect, i32)>,
+    move_cards: Vec<(paint::Rect, cat_core::IdleMove)>,
     popup: Option<Action>,
     /// 正在拖动的控件和它的范围。
     drag: Option<(Action, paint::Rect)>,
@@ -297,9 +360,16 @@ impl Studio {
             update: crate::update::UpdateInfo::off(),
             all: cat_core::builtins(),
             wardrobe: Wardrobe::builtin().clone(),
-            page: 0,
+            page: PAGE_CHARACTERS,
             scroll: 0,
             slot: 0,
+            coat_slot: 0,
+            hovered_move: None,
+            hover_suppressed: None,
+            move_play: None,
+            move_anim_start: None,
+            move_stage: None,
+            move_cards: Vec::new(),
             popup: None,
             drag: None,
             hsv: [0.; 3],
@@ -349,15 +419,36 @@ impl Studio {
                 self.color_edit = None;
             }
         }
+        if let Some(CoatPalette(k)) = self.popup {
+            let slots = self.all[selected(&self.settings, &self.all)].color_slots();
+            if k >= slots.len() {
+                self.popup = None;
+                self.color_edit = None;
+            }
+        }
+        self.coat_slot = 0;
         self.dirty = true;
     }
     pub fn sync(&mut self, s: Settings) {
+        if self.settings.selected != s.selected {
+            self.coat_slot = 0;
+        }
         self.settings = s;
         self.popup = None;
         self.drag = None;
+        self.hovered_move = None;
+        self.hover_suppressed = None;
+        self.move_anim_start = None;
         self.numeric_edit = None;
         self.color_edit = None;
         self.dirty = true;
+    }
+    pub fn leave(&mut self) {
+        self.hover_suppressed = None;
+        if self.hovered_move.take().is_some() {
+            self.move_anim_start = None;
+            self.dirty = true;
+        }
     }
     pub fn wheel(&mut self, delta: i32) {
         if self.popup.is_some() {
@@ -366,10 +457,10 @@ impl Studio {
         if let Some(e) = self.commit_numeric() {
             self.queued.push_back(e);
         }
-        // 角色页和换装页按点滚动，画的时候再限制范围；设置页按行滚动
+        // 角色、换装、动作页按点滚动，画的时候再限制范围；设置页按行滚动
         self.scroll = match self.page {
-            0 | 1 => (self.scroll + delta * 48).max(0),
-            2 => (self.scroll + delta).clamp(0, pages::overflow()),
+            PAGE_CHARACTERS | PAGE_WARDROBE | PAGE_ACTIONS => (self.scroll + delta * 48).max(0),
+            PAGE_SETTINGS => (self.scroll + delta).clamp(0, pages::overflow()),
             _ => 0,
         };
         self.dirty = true;
@@ -377,10 +468,12 @@ impl Studio {
     pub fn release(&mut self) {
         self.drag = None;
     }
+    fn is_color_popup(&self) -> bool {
+        matches!(self.popup, Some(Palette(..) | OutlinePalette | CoatPalette(..)))
+    }
     /// 当前是否有文本/数值/颜色输入框处于活跃编辑状态。
     pub fn editing(&self) -> bool {
-        self.numeric_edit.is_some()
-            || matches!(self.popup, Some(Save | Palette(..) | OutlinePalette))
+        self.numeric_edit.is_some() || matches!(self.popup, Some(Save)) || self.is_color_popup()
     }
     /// 取出排队中的后续修改（例如提交数值同时点击其他按钮）。
     pub fn take_edit(&mut self) -> Option<Edit> {
@@ -429,7 +522,7 @@ impl Studio {
         self.dirty = true;
     }
     fn ensure_field_visible(&mut self, field: Field) {
-        if self.page != 2 {
+        if self.page != PAGE_SETTINGS {
             return;
         }
         let Some(row) = pages::field_row(field) else { return };
@@ -451,6 +544,7 @@ impl Studio {
                 match self.popup {
                     Some(Palette(slot, k)) => self.apply(Color(slot, k, rgb), 0.),
                     Some(OutlinePalette) => self.apply(OutlineColorPick(Some(rgb)), 0.),
+                    Some(CoatPalette(k)) => self.apply(CoatColor(k, rgb), 0.),
                     _ => None,
                 }
             }
@@ -488,14 +582,58 @@ impl Studio {
                 Page(i) => {
                     self.page = i;
                     self.scroll = 0;
+                    self.hovered_move = None;
+                    self.hover_suppressed = None;
+                    if i != PAGE_ACTIONS {
+                        self.move_play = None;
+                    }
+                    self.move_anim_start = None;
                     self.color_edit = None;
                     return committed;
+                }
+                CategoryFilter(cat) => {
+                    self.scroll = 0;
+                    self.color_edit = None;
+                    let next = self.apply(CategoryFilter(cat), 0.);
+                    return self.emit(committed, next);
+                }
+                SelectIdleMove(m) => {
+                    self.color_edit = None;
+                    self.hover_suppressed = None;
+                    self.move_play = if self.move_play == Some(MovePlay::Loop(m)) {
+                        None
+                    } else {
+                        Some(MovePlay::Loop(m))
+                    };
+                    self.move_anim_start = None;
+                    return committed;
+                }
+                TryIdleMove(m) => {
+                    self.color_edit = None;
+                    self.hovered_move = None;
+                    self.hover_suppressed = Some(m);
+                    self.move_play = Some(MovePlay::Once(m));
+                    self.move_anim_start = None;
+                    self.seed = self.seed.wrapping_add(1);
+                    let next = Some((TryIdleMove(m), 0., self.seed));
+                    return self.emit(committed, next);
                 }
                 Tab(i) => {
                     self.slot = i;
                     self.scroll = 0;
                     self.color_edit = None;
                     return committed;
+                }
+                CoatTab(k) => {
+                    self.coat_slot = k;
+                    self.color_edit = None;
+                    return committed;
+                }
+                Pick(idx) => {
+                    self.coat_slot = 0;
+                    self.color_edit = None;
+                    let next = self.apply(Pick(idx), 0.);
+                    return self.emit(committed, next);
                 }
                 EditNumber(f) => {
                     self.color_edit = None;
@@ -508,6 +646,24 @@ impl Studio {
                         let o = outfit(&self.settings, &self.all[selected(&self.settings, &self.all)]);
                         let now = wardrobe::worn(&self.wardrobe, &o, slot).and_then(|w| w.1.get(k).copied());
                         let color = now?;
+                        self.hsv = wardrobe::to_hsv(color);
+                        self.color_edit = Some(input::ColorEdit::new(color));
+                    } else if let Some(ce) = &mut self.color_edit {
+                        ce.focused = false;
+                    }
+                    self.popup = Some(a);
+                    return committed;
+                }
+                CoatPalette(k) => {
+                    if open != Some(a) {
+                        let c = &self.all[selected(&self.settings, &self.all)];
+                        let slots = c.color_slots();
+                        let Some(slot) = slots.get(k) else {
+                            self.color_edit = None;
+                            return committed;
+                        };
+                        let color = self.settings.coat_hex(&c.id, slot.key).unwrap_or_else(|| wardrobe::hex(slot.default));
+                        self.coat_slot = k;
                         self.hsv = wardrobe::to_hsv(color);
                         self.color_edit = Some(input::ColorEdit::new(color));
                     } else if let Some(ce) = &mut self.color_edit {
@@ -598,6 +754,21 @@ impl Studio {
                 }
             }
         }
+        if self.drag.is_none() {
+            if self.page == PAGE_ACTIONS && self.popup.is_none() {
+                let raw = self.move_cards.iter().find(|(r, _)| r.contains(x, y)).map(|(_, m)| *m);
+                if raw != self.hover_suppressed {
+                    self.hover_suppressed = None;
+                }
+                let next = if raw == self.hover_suppressed { None } else { raw };
+                if next != self.hovered_move {
+                    self.hovered_move = next;
+                    self.move_anim_start = None;
+                    self.dirty = true;
+                }
+            }
+            return None;
+        }
         let (a, r) = self.drag?;
         let [u, v] = [(x - r.x) as f64 / r.w as f64, (y - r.y) as f64 / r.h as f64].map(|v| v.clamp(0., 1.));
         match (a, self.popup) {
@@ -626,6 +797,18 @@ impl Studio {
                 }
                 self.apply(OutlineColorPick(Some(color)), 0.)
             }
+            (_, Some(CoatPalette(k))) => {
+                if a == Hue {
+                    self.hsv[0] = u as f32
+                } else {
+                    (self.hsv[1], self.hsv[2]) = (u as f32, 1. - v as f32)
+                }
+                let color = wardrobe::from_hsv(self.hsv);
+                if let Some(ce) = &mut self.color_edit {
+                    ce.sync_from_color(color);
+                }
+                self.apply(CoatColor(k, color), 0.)
+            }
             _ => None,
         }
     }
@@ -634,9 +817,7 @@ impl Studio {
         if self.popup == Some(Save) {
             return Some(wardrobe::CARET);
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette))
-            && self.color_edit.as_ref().is_some_and(|ce| ce.focused)
-        {
+        if self.is_color_popup() && self.color_edit.as_ref().is_some_and(|ce| ce.focused) {
             return Some(wardrobe::COLOR_CARET);
         }
         self.numeric_edit.as_ref().map(|e| (e.rect.x, e.rect.y + e.rect.h))
@@ -693,7 +874,7 @@ impl Studio {
                 }
             }
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             match key {
                 Key::Escape => {
                     self.popup = None;
@@ -785,7 +966,7 @@ impl Studio {
             }
             return None;
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             if let Some(ce) = &mut self.color_edit {
                 if !ce.focused {
                     ce.focused = true;
@@ -816,7 +997,7 @@ impl Studio {
         if let Some(edit) = &self.numeric_edit {
             return Some(edit.input.copy());
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             if let Some(ce) = &mut self.color_edit {
                 let text = if ce.focused { ce.input.copy() } else { format!("#{:06X}", wardrobe::from_hsv(self.hsv)) };
                 if !ce.invalid {
@@ -840,7 +1021,7 @@ impl Studio {
             }
             return (taken, None);
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             if let Some(ce) = &mut self.color_edit {
                 if ce.focused {
                     let taken = ce.input.cut();
@@ -873,7 +1054,7 @@ impl Studio {
             }
             return None;
         }
-        if matches!(self.popup, Some(Palette(..) | OutlinePalette)) {
+        if self.is_color_popup() {
             if let Some(ce) = &mut self.color_edit {
                 if ce.focused && ce.input.insert_char(ch) {
                     return self.apply_color_input();
@@ -910,17 +1091,29 @@ impl Studio {
     // 首帧即使提交成功也可能没有留在窗口上。约 1/4 秒后补送一次当前画面。
     // 按实际输出帧计数，首帧耗时和最小化期间的等待都不计入。
     const REPLAY_DELAY: u8 = 1 + 8;
-    pub fn window_frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+    pub fn window_patches(&mut self, time: f32) -> Patches<'_> {
         if self.replay_in > 0 {
             self.replay_in -= 1;
             if self.replay_in == 0 {
                 self.expose();
             }
         }
-        self.frame(time)
+        self.frame_patches(time)
     }
-    /// 要更新的图片和位置（像素）。界面没变时只有预览里的角色。
-    pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+    pub fn window_frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+        self.window_patches(time).main
+    }
+    /// 要更新的局部区域和位置（像素）。平时只更新左侧预览；动作卡片播放时只额外更新该卡片画面区。
+    pub fn frame_patches(&mut self, time: f32) -> Patches<'_> {
+        if self.page == PAGE_ACTIONS && self.popup.is_none() && self.hovered_move.is_none() {
+            if let (Some(MovePlay::Once(m)), Some(start)) = (self.move_play, self.move_anim_start) {
+                if time - start >= m.duration() {
+                    self.move_play = None;
+                    self.move_anim_start = None;
+                    self.dirty = true;
+                }
+            }
+        }
         let i = selected(&self.settings, &self.all);
         let o = outfit(&self.settings, &self.all[i]);
         if self.dirty {
@@ -929,8 +1122,24 @@ impl Studio {
             self.full = true;
         }
         let full = std::mem::take(&mut self.full);
+        let coat = self.settings.coat_colors(&self.all[i].id);
         let outline = (self.settings.outline_width as f32, self.settings.outline_rgb());
-        self.canvas.animate(&self.all[i], &o, &self.wardrobe, outline, time, full)
+        let active_move = if self.page == PAGE_ACTIONS && self.popup.is_none() {
+            self.move_stage.map(|(m, rect, top_r)| {
+                let start = *self.move_anim_start.get_or_insert(time);
+                let elapsed = (time - start).max(0.0);
+                let once = self.hovered_move.is_none() && self.move_play == Some(MovePlay::Once(m));
+                let mt = if once { elapsed.min(m.duration()) } else { elapsed.rem_euclid(m.duration() + 0.35) };
+                (m, rect, top_r, mt)
+            })
+        } else {
+            None
+        };
+        self.canvas.animate(&self.all[i], &o, &self.wardrobe, &coat, outline, time, active_move, full)
+    }
+    /// 要更新的主区域图片和位置（像素）。界面没变时为左侧预览，整窗刷新时为整个窗口。
+    pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
+        self.frame_patches(time).main
     }
 }
 
@@ -948,6 +1157,8 @@ mod tests {
         let mut apply = |a, v| store.update(|s| edit(s, &all, w, a, v, 7)).unwrap();
         for a in [
             Pick(1),
+            CategoryFilter(Some(cat_core::Category::Dog)),
+            ToggleIdleMove(cat_core::IdleMove::Spin),
             Follow(false),
             Toggle(Keys),
             Toggle(Nap),
@@ -1003,6 +1214,8 @@ mod tests {
         assert_eq!(s.track, cat_settings::Track::Mud);
         assert_eq!(s.track_seconds, [2, 16, 30]);
         assert_eq!(s.selected, "marmalade");
+        assert_eq!(s.character_category, "dog");
+        assert_eq!(s.disabled_idle_moves, vec!["spin".to_string()]);
         assert_eq!(s.presets.len(), 1);
         let (name, look) = preset(&s.presets[0]).unwrap();
         assert_eq!((name.as_str(), &look), ("秋日出游", &outfit(&s, &all[1])));
@@ -1012,8 +1225,12 @@ mod tests {
         assert_eq!(live.cat.size, 1.5);
         assert!(live.cat.keyboard_interact && !live.cat.allow_sleep);
         assert_eq!(live.cat.toy, cat_core::Plaything::Mouse);
-        let motion = |c: &cat_core::Follower| (c.sleep_wait, c.fall_wait, c.chase_limit, c.bat_cursor, c.idle_moves);
-        assert_eq!(motion(&live.cat), (3., 1., 2400., false, false));
+        let motion = |c: &cat_core::Follower| {
+            (c.sleep_wait, c.fall_wait, c.chase_limit, c.bat_cursor, c.idle_moves, c.enabled_idle_moves)
+        };
+        let mut expected_moves = cat_core::IdleMoveSet::ALL;
+        expected_moves.set(cat_core::IdleMove::Spin, false);
+        assert_eq!(motion(&live.cat), (3., 1., 2400., false, false, expected_moves));
         let scene = crate::scene::Scene::new(&all[1], 1, &s);
         assert_eq!(scene.alpha, 77);
         assert!(scene.cat.keyboard_interact && !scene.cat.allow_sleep);
@@ -1093,6 +1310,7 @@ mod tests {
         Character {
             id: "custom-picture".into(),
             name: "自定义图片".into(),
+            category: cat_core::Category::Custom,
             word: "POP!".into(),
             accent: [0.9, 0.7, 0.2],
             anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
@@ -1198,7 +1416,7 @@ mod tests {
         ui.wheel(5);
         ui.frame(0.6);
         assert!(ui.scroll > 0);
-        assert!(ui.canvas.hits.iter().all(|(r, a)| !matches!(a, Pick(_)) || r.y >= 138));
+        assert!(ui.canvas.hits.iter().all(|(r, a)| !matches!(a, Pick(_)) || r.y >= pages::CHAR_TOP));
         press(&mut ui, Pick(poodle));
         assert_eq!(ui.settings.selected, "poodle");
         ui.wheel(-100);
@@ -1212,23 +1430,296 @@ mod tests {
         ui.wheel(10);
         ui.frame(0.6);
         press(&mut ui, Pick(pic_idx));
-        press(&mut ui, Page(1));
+        press(&mut ui, Page(PAGE_WARDROBE));
         assert!(ui.canvas.hits.iter().all(|(_, a)| matches!(a, Page(_) | Close)));
     }
-    /// 玩具单击生效，更新状态决定按钮能否点击。
     #[test]
-    fn settings_page() {
+    fn character_category_filter() {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
-        press(&mut ui, Page(2));
-        use crate::update::Status;
-        ui.wheel(3);
+        use cat_core::Category;
+        // 没有角色的分类（鸭、自定义）不显示
+        let shown_cats = |ui: &Studio| -> Vec<Option<Category>> {
+            ui.canvas
+                .hits
+                .iter()
+                .filter_map(|(_, a)| match a {
+                    CategoryFilter(c) => Some(*c),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(shown_cats(&ui), vec![None, Some(Category::Cat), Some(Category::Dog), Some(Category::Other)]);
+
+        // 切到“狗”分类：只显示狗，不改变当前选中的橘猫，并记住该分类
+        press(&mut ui, CategoryFilter(Some(Category::Dog)));
+        assert_eq!(ui.settings.character_category, "dog");
+        assert_eq!(ui.settings.selected, "marmalade", "当前角色不在所选分类里时不应改变当前角色");
+        let picked_ids: Vec<&str> = ui
+            .canvas
+            .hits
+            .iter()
+            .filter_map(|(_, a)| match a {
+                Pick(idx) => Some(ui.all[*idx].id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(picked_ids.len(), 9);
+        assert!(picked_ids.iter().all(|id| ui.all.iter().find(|c| c.id == *id).unwrap().category == Category::Dog));
+
+        // 记住的分类在重新打开设置窗口时自动恢复；若保存的分类当前没有角色，回退到全部
+        let mut reopened = Studio::new(ui.settings.clone(), 1.0, cat_render::Offscreen::new().unwrap()).unwrap();
+        reopened.frame(0.6);
+        assert_eq!(pages::active_category(&reopened.settings, &reopened.all), Some(Category::Dog));
+
+        let mut missing_cat = ui.settings.clone();
+        missing_cat.character_category = "duck".into();
+        let mut fallback = Studio::new(missing_cat, 1.0, cat_render::Offscreen::new().unwrap()).unwrap();
+        fallback.frame(0.6);
+        assert_eq!(pages::active_category(&fallback.settings, &fallback.all), None);
+
+        // 加入自定义图片角色与鸭角色后，对应分类自动出现
+        let mut duck = ui.all[0].clone();
+        duck.id = "call-duck".into();
+        duck.name = "柯尔鸭".into();
+        duck.category = Category::Duck;
+        ui.all.push(duck);
+        ui.all.push(sample_picture_character());
+        ui.dirty = true;
+        ui.frame(0.6);
+        assert_eq!(
+            shown_cats(&ui),
+            vec![
+                None,
+                Some(Category::Cat),
+                Some(Category::Dog),
+                Some(Category::Other),
+                Some(Category::Duck),
+                Some(Category::Custom),
+            ]
+        );
+        press(&mut ui, CategoryFilter(Some(Category::Custom)));
+        assert_eq!(ui.settings.selected, "marmalade");
+        assert!(ui.canvas.hits.iter().any(|(_, a)| matches!(a, Pick(idx) if ui.all[*idx].id == "custom-picture")));
+    }
+    #[test]
+    fn coat_color_customization_ui() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+
+        // 1. 橘猫有 3 个可见部位（主毛色、花纹、耳内），未改过时「恢复默认」不可点
+        let coat_tabs = |ui: &Studio| -> Vec<usize> {
+            ui.canvas
+                .hits
+                .iter()
+                .filter_map(|(_, a)| match a {
+                    CoatTab(k) => Some(*k),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(coat_tabs(&ui), vec![0, 1, 2]);
+        assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == CoatReset));
+        let preview_default = ui.frame(0.6).2.data().to_vec();
+
+        // 2. 点击快捷毛色立即改变预览，仅保存改过的颜色，且静止时仍只更新左侧预览局部
+        press(&mut ui, CoatColor(0, 0x8f99a6));
+        assert_eq!(ui.settings.coat_hex("marmalade", "fur"), Some(0x8f99a6));
+        assert_eq!(ui.settings.coats["marmalade"].len(), 1);
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == CoatReset));
+        let preview_blue = ui.frame(0.6).2.data().to_vec();
+        assert_ne!(preview_default, preview_blue, "改毛色应立即更新预览");
+        let idle_patch = ui.frame_patches(0.7);
+        assert!(idle_patch.main.1 > 0 && idle_patch.main.2.width() < 300 && idle_patch.extra.is_none());
+
+        // 3. 切到「花纹」并用共享取色弹窗直接输入/粘贴十六进制颜色、无效输入保留原色
+        press(&mut ui, CoatTab(1));
+        press(&mut ui, CoatPalette(1));
+        assert!(ui.editing() && ui.caret().is_some());
+        assert!(ui.paste("#3F444F").is_some());
+        assert_eq!(ui.settings.coat_hex("marmalade", "fur2"), Some(0x3f444f));
+        press(&mut ui, CopyColor);
+        assert_eq!(ui.take_copy().as_deref(), Some("#3F444F"));
+        ui.key(Key::SelectAll);
+        assert_eq!(ui.paste("bad-hex"), None);
+        assert!(ui.color_edit.as_ref().unwrap().invalid);
+        assert_eq!(ui.settings.coat_hex("marmalade", "fur2"), Some(0x3f444f));
+        ui.key(Key::Escape);
+        ui.frame(0.6);
+        assert_eq!(ui.popup, None);
+
+        // 4. 每个角色分别记住自己的毛色，切角色重置部位选中项到主毛色；随机换装不改毛色
+        let shiba_idx = ui.all.iter().position(|c| c.id == "shiba").unwrap();
+        let marmalade_idx = ui.all.iter().position(|c| c.id == "marmalade").unwrap();
+        ui.wheel(5);
+        ui.frame(0.6);
+        press(&mut ui, Pick(shiba_idx));
+        assert_eq!(ui.coat_slot, 0);
+        assert_eq!(coat_tabs(&ui), vec![0, 1, 2, 3]);
+        assert!(!ui.settings.has_coat_override("shiba"));
+        press(&mut ui, CoatColor(0, 0x16171c));
+        assert_eq!(ui.settings.coat_hex("shiba", "fur"), Some(0x16171c));
+        assert_eq!(ui.settings.coat_hex("marmalade", "fur"), Some(0x8f99a6));
+
+        press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, Random);
+        assert_eq!(ui.settings.coat_hex("shiba", "fur"), Some(0x16171c), "随机换装不能改毛色");
+
+        // 5. 恢复默认只恢复当前角色，回到默认后与原始预览逐像素一致
+        press(&mut ui, Page(PAGE_CHARACTERS));
+        ui.wheel(-10);
+        ui.frame(0.6);
+        press(&mut ui, Pick(marmalade_idx));
+        press(&mut ui, CoatReset);
+        assert!(!ui.settings.has_coat_override("marmalade"));
+        assert_eq!(ui.settings.coat_hex("shiba", "fur"), Some(0x16171c), "恢复橘猫不应影响柴犬");
+        assert_eq!(preview_default, ui.frame(0.6).2.data(), "恢复默认后预览应与原图一致");
+
+        // 6. 鸭分类角色支持改毛色；图片角色不支持且无毛色操作按钮
+        let mut duck = ui.all[0].clone();
+        duck.id = "call-duck".into();
+        duck.name = "柯尔鸭".into();
+        duck.category = cat_core::Category::Duck;
+        let duck_idx = ui.all.len();
+        ui.all.push(duck);
+        let pic_idx = ui.all.len();
+        ui.all.push(sample_picture_character());
+        ui.dirty = true;
+        ui.frame(0.6);
+        press(&mut ui, CategoryFilter(Some(cat_core::Category::Duck)));
+        press(&mut ui, Pick(duck_idx));
+        press(&mut ui, CoatColor(0, 0xf2e2c6));
+        assert_eq!(ui.settings.coat_hex("call-duck", "fur"), Some(0xf2e2c6));
+
+        press(&mut ui, CategoryFilter(Some(cat_core::Category::Custom)));
+        press(&mut ui, Pick(pic_idx));
+        assert!(!ui
+            .canvas
+            .hits
+            .iter()
+            .any(|(_, a)| matches!(a, CoatTab(_) | CoatColor(..) | CoatPalette(_) | CoatReset)));
+    }
+    #[test]
+    fn actions_page_controls_and_preview() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        use cat_core::IdleMove;
+
+        // 动作页包含全部 6 个动作、总开关、扒拉光标与闲置玩具；设置页不重复保留这三项
+        press(&mut ui, Page(PAGE_ACTIONS));
+        for spec in IdleMove::SPECS {
+            assert!(ui.canvas.hits.iter().any(|(_, a)| *a == SelectIdleMove(spec.kind)));
+            assert!(ui.canvas.hits.iter().any(|(_, a)| *a == ToggleIdleMove(spec.kind)));
+            assert!(ui.canvas.hits.iter().any(|(_, a)| *a == TryIdleMove(spec.kind)));
+        }
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(IdleMoves)));
+        assert!(ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Bat)));
+
+        // 静止时：卡片缩略图全部缓存，下一帧仅更新左侧预览小块，不额外重绘动作卡片
+        assert_eq!(ui.canvas.move_thumbs.len(), IdleMove::SPECS.len());
+        let still = ui.frame_patches(1.2);
+        assert!(still.main.1 > 0 && still.main.2.width() < 300 && still.main.2.height() < 300);
+        assert!(still.extra.is_none(), "动作页静止时应只更新左侧预览");
+
+        // 鼠标悬停到卡片时开始播放：只更新左侧预览和该卡片局部画面区，不再返回整窗 960
+        let (card_rect, target_move) = ui.move_cards[0];
+        ui.input(card_rect.x + 20, card_rect.y + 20, false);
+        assert_eq!(ui.hovered_move, Some(target_move));
+        // 状态切换首帧重画整窗（边框高亮等），后续动画帧只更新局部
+        assert_eq!(ui.frame_patches(1.4).main.2.width(), 960);
+        let p1 = ui.frame_patches(1.6);
+        assert!(p1.main.2.width() < 300 && p1.main.2.height() < 300, "播放时不应返回整窗");
+        let (cx, cy, c1) = p1.extra.expect("播放时应返回正在播放的卡片画面区");
+        assert!(cx >= 344 && cy >= actions::TOP && c1.width() <= actions::CARD_W as u32 && c1.height() <= actions::STAGE_H as u32);
+        let snap1 = c1.data().to_vec();
+        let p2 = ui.frame_patches(2.1);
+        assert!(p2.main.2.width() < 300);
+        let (_, _, c2) = p2.extra.expect("连续播放应持续返回卡片局部补丁");
+        assert_ne!(snap1, c2.data(), "悬停时动作卡片应连续播放");
+        ui.leave();
+        assert_eq!(ui.hovered_move, None);
+        ui.frame(2.2);
+        let after_leave = ui.frame_patches(2.4);
+        assert!(after_leave.main.1 > 0 && after_leave.main.2.width() < 300 && after_leave.extra.is_none(), "移出后应恢复静止，仅更新左侧预览");
+
+        // 点击卡片选中循环播放（只更新局部），超过一遍时长仍继续循环，再次点击取消选中
+        press(&mut ui, SelectIdleMove(IdleMove::Hop));
+        assert_eq!(ui.move_play, Some(MovePlay::Loop(IdleMove::Hop)));
+        let loop1 = ui.frame_patches(2.5);
+        assert!(loop1.main.2.width() < 300 && loop1.extra.is_some());
+        let loop2 = ui.frame_patches(2.5 + IdleMove::Hop.duration() + 1.0);
+        assert!(loop2.main.2.width() < 300 && loop2.extra.is_some(), "点选卡片应保持循环且仅更新局部");
+        assert_eq!(ui.move_play, Some(MovePlay::Loop(IdleMove::Hop)));
+        press(&mut ui, SelectIdleMove(IdleMove::Hop));
+        assert_eq!(ui.move_play, None);
+        let after_unselect = ui.frame_patches(6.0);
+        assert!(after_unselect.main.1 > 0 && after_unselect.main.2.width() < 300 && after_unselect.extra.is_none());
+
+        // 点击「试一下」发回 TryIdleMove 事件给桌面宠物，不改写开关设置，且卡片只播放一遍后自动回到静止
+        let before_settings = ui.settings.clone();
+        let emitted = press(&mut ui, TryIdleMove(IdleMove::Pounce));
+        assert!(matches!(emitted, Some((TryIdleMove(IdleMove::Pounce), ..))));
+        assert_eq!(ui.settings, before_settings);
+        assert_eq!(ui.move_play, Some(MovePlay::Once(IdleMove::Pounce)));
+        // 即使光标停留在「试一下」所在的卡片上，也不应重新进入无限悬停循环
+        let pounce_rect = ui.move_cards.iter().find(|(_, m)| *m == IdleMove::Pounce).unwrap().0;
+        ui.input(pounce_rect.x + 120, pounce_rect.y + 145, false);
+        assert_eq!(ui.hovered_move, None);
+        let mid = ui.frame_patches(0.6 + 0.5);
+        assert!(mid.main.2.width() < 300 && mid.extra.is_some(), "试一下播放中途只更新局部");
+        // 播完一遍后自动切回静止（首帧整窗恢复静态边框/状态，下一帧仅更新左侧预览）
+        let end = ui.frame_patches(0.6 + IdleMove::Pounce.duration() + 0.05);
+        assert_eq!(end.main.2.width(), 960);
+        assert_eq!(ui.move_play, None, "试一下播完一遍后应自动回到静止");
+        let settled = ui.frame_patches(0.6 + IdleMove::Pounce.duration() + 0.2);
+        assert!(settled.main.2.width() < 300 && settled.extra.is_none(), "回到静止后不应再更新动作卡片");
+        let ch = ui.all[1].clone();
+        let mut scene = crate::scene::Scene::new(&ch, 1, &ui.settings);
+        scene.cat.try_idle_move(IdleMove::Pounce);
+        assert_eq!(scene.cat.state.idle_move, Some(IdleMove::Pounce));
+
+        // 单个开关与全部关掉
+        for spec in IdleMove::SPECS {
+            press(&mut ui, ToggleIdleMove(spec.kind));
+            assert!(!ui.settings.idle_move_enabled(spec.id));
+        }
+        scene.apply(&ui.settings, false);
+        assert!(!scene.cat.has_idle_moves(), "全部动作关闭时应等同关闭闲置小动作");
+        press(&mut ui, ToggleIdleMove(IdleMove::Loaf));
+        assert!(ui.settings.idle_move_enabled("loaf"));
+        press(&mut ui, Toggle(Bat));
+        press(&mut ui, Toggle(IdleMoves));
+        assert!(!ui.settings.bat_cursor && !ui.settings.idle_moves);
+
+        // 滚到底部选择闲置玩具
+        ui.wheel(10);
         ui.frame(0.6);
         for (i, toy) in Plaything::ALL.into_iter().enumerate() {
             press(&mut ui, ToyPick(i));
             assert_eq!((ui.settings.toy, ui.popup), (toy, None));
         }
-        ui.wheel(2);
+
+        // 设置页确认不重复保留闲置小动作、闲时扒拉光标和闲置玩具
+        press(&mut ui, Page(PAGE_SETTINGS));
+        for step in 0..=pages::overflow() {
+            ui.scroll = step;
+            ui.dirty = true;
+            ui.frame(0.6);
+            assert!(!ui
+                .canvas
+                .hits
+                .iter()
+                .any(|(_, a)| matches!(a, Toggle(Bat | IdleMoves) | ToyPick(_))));
+        }
+    }
+    /// 脚印与设置项单击生效，更新状态决定按钮能否点击。
+    #[test]
+    fn settings_page() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(PAGE_SETTINGS));
+        use crate::update::Status;
+        ui.wheel(3);
         ui.frame(0.6);
         for mode in
             [cat_settings::Track::Mud, cat_settings::Track::Wet, cat_settings::Track::Snow, cat_settings::Track::Off]
@@ -1285,10 +1776,11 @@ mod tests {
             ui.frame(0.6);
             assert_eq!(ui.canvas.hits.iter().any(|(_, a)| *a == action), enabled);
         }
-        // 运行中收到新内容包，不重启即可选中新角色并穿上新服装；移除后仍不崩溃。
+        // 运行中收到新内容包，不重启即可按新分类筛选、选中新角色并穿上新服装；移除后仍不崩溃。
         let mut new_cat = ui.all[0].clone();
         new_cat.id = "pack-cat".into();
         new_cat.name = "云朵猫".into();
+        new_cat.category = cat_core::Category::Duck;
         let mut new_hat = Wardrobe::builtin().in_slot(Slot::Head).next().unwrap().clone();
         new_hat.id = "pack-hat".into();
         new_hat.name = "星光帽".into();
@@ -1304,24 +1796,27 @@ mod tests {
             wardrobe: extra_wardrobe,
         };
         ui.set_catalog(&catalog);
-        press(&mut ui, Page(0));
-        ui.wheel(10);
-        ui.frame(0.6);
+        press(&mut ui, Page(PAGE_CHARACTERS));
+        // 新角色携带的分类应立刻出现在筛选栏里，筛选后可直接选中。
+        assert!(pages::visible_categories(&ui.all).contains(&Some(cat_core::Category::Duck)));
+        press(&mut ui, CategoryFilter(Some(cat_core::Category::Duck)));
         press(&mut ui, Pick(extra_idx));
         assert_eq!(ui.settings.selected, "pack-cat");
-        press(&mut ui, Page(1));
+        press(&mut ui, Page(PAGE_WARDROBE));
         press(&mut ui, Wear(Slot::Head, Some(extra_hat_idx)));
         assert_eq!(current(&ui).get(Slot::Head).unwrap().item, "pack-hat");
-        // 内容包去掉扩展项后刷新页面不崩溃，且保留原存档选择。
+        // 内容包去掉扩展项后刷新页面不崩溃，且保留原存档选择；空分类自动回退到全部。
         let builtin_catalog = cat_update::content::Catalog {
             version: v_builtin,
             characters: cat_core::builtins(),
             wardrobe: Wardrobe::builtin().clone(),
         };
         ui.set_catalog(&builtin_catalog);
-        ui.frame(0.6);
+        press(&mut ui, Page(PAGE_CHARACTERS));
+        assert_eq!(pages::active_category(&ui.settings, &ui.all), None);
         assert_eq!(ui.settings.selected, "pack-cat");
-        press(&mut ui, Page(2));
+        press(&mut ui, CategoryFilter(None));
+        press(&mut ui, Page(PAGE_SETTINGS));
         ui.wheel(100);
         ui.frame(0.6);
         let auto = ui.settings.auto_update;
@@ -1329,16 +1824,11 @@ mod tests {
         assert_ne!(auto, ui.settings.auto_update);
         ui.wheel(-5);
         ui.frame(0.6);
-        press(&mut ui, Toggle(Bat));
-        press(&mut ui, Toggle(IdleMoves));
         press(&mut ui, Step(SleepWait, 1));
         press(&mut ui, Step(FallWait, 1));
         press(&mut ui, Limit(0));
         let s = &ui.settings;
-        assert_eq!(
-            (s.bat_cursor, s.idle_moves, s.sleep_wait, s.fall_wait, s.chase_limit),
-            (false, false, 3., 2., 1200.)
-        );
+        assert_eq!((s.sleep_wait, s.fall_wait, s.chase_limit), (3., 2., 1200.));
         let mut tray = ui.settings.clone();
         tray.sleep_wait = 5.;
         ui.sync(tray);
@@ -1372,11 +1862,11 @@ mod tests {
         // 图片角色下两行描边设置全部置灰不可点
         let pic_idx = ui.all.len();
         ui.all.push(sample_picture_character());
-        press(&mut ui, Page(0));
+        press(&mut ui, Page(PAGE_CHARACTERS));
         ui.wheel(10);
         ui.frame(0.6);
         press(&mut ui, Pick(pic_idx));
-        press(&mut ui, Page(2));
+        press(&mut ui, Page(PAGE_SETTINGS));
         assert!(!ui
             .canvas
             .hits
@@ -1447,7 +1937,7 @@ mod tests {
     fn numeric_input_controls() {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
-        press(&mut ui, Page(2));
+        press(&mut ui, Page(PAGE_SETTINGS));
         assert!(!ui.settings.keyboard_interact);
         let type_str = |ui: &mut Studio, s: &str| {
             for ch in s.chars() {
@@ -1538,7 +2028,7 @@ mod tests {
         // 新增的脚印保留时间滑动条自动具备同样数值输入能力
         ui.wheel(-100);
         ui.frame(0.6);
-        ui.wheel(5);
+        ui.wheel(3);
         ui.frame(0.6);
         assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == EditNumber(TrackTime)));
         press(&mut ui, TrackPick(cat_settings::Track::Snow));
@@ -1596,7 +2086,7 @@ mod tests {
         assert_eq!(wardrobe::worn(&ui.wardrobe, &current(&ui), Slot::Head).unwrap().1[0], 0x1a2b3c);
 
         // 描边颜色：共用同一套颜色输入逻辑
-        press(&mut ui, Page(2));
+        press(&mut ui, Page(PAGE_SETTINGS));
         press(&mut ui, OutlinePalette);
         assert!(ui.paste("369").is_some());
         assert_eq!(ui.settings.outline_color.as_deref(), Some("336699"));
@@ -1663,6 +2153,28 @@ mod tests {
                 frame.save_png(dir.join(format!("{label}-{z}.png"))).unwrap();
             };
             shot(&mut ui, "01-characters");
+            press(&mut ui, CoatColor(0, 0x8f99a6));
+            press(&mut ui, CoatTab(1));
+            press(&mut ui, CoatColor(1, 0x3f444f));
+            shot(&mut ui, "01d-characters-coat-edited");
+            press(&mut ui, CoatPalette(1));
+            shot(&mut ui, "01e-characters-coat-picker");
+            press(&mut ui, Cancel);
+            press(&mut ui, CoatReset);
+            let hamster_idx = ui.all.iter().position(|c| c.id == "hamster").unwrap();
+            let marmalade_idx = ui.all.iter().position(|c| c.id == "marmalade").unwrap();
+            ui.wheel(5);
+            ui.frame(0.6);
+            press(&mut ui, Pick(hamster_idx));
+            press(&mut ui, CoatColor(0, 0xf2e2c6));
+            shot(&mut ui, "01g-characters-coat-5slots");
+            press(&mut ui, CoatReset);
+            ui.wheel(-10);
+            ui.frame(0.6);
+            press(&mut ui, Pick(marmalade_idx));
+            press(&mut ui, CategoryFilter(Some(cat_core::Category::Dog)));
+            shot(&mut ui, "01c-characters-dogs");
+            press(&mut ui, CategoryFilter(None));
             ui.wheel(5);
             shot(&mut ui, "01b-characters-bottom");
             ui.wheel(-10);
@@ -1718,7 +2230,21 @@ mod tests {
             press(&mut ui, Delete(3));
             shot(&mut ui, "09-delete");
             press(&mut ui, ConfirmDelete(3));
-            press(&mut ui, Page(2));
+            press(&mut ui, Page(PAGE_ACTIONS));
+            shot(&mut ui, "22-actions");
+            press(&mut ui, ToggleIdleMove(cat_core::IdleMove::Spin));
+            press(&mut ui, SelectIdleMove(cat_core::IdleMove::Hop));
+            ui.expose();
+            let (_, _, frame) = ui.frame(1.55);
+            assert_eq!((frame.width(), frame.height()), (960 * z as u32 / 100, 640 * z as u32 / 100));
+            frame.save_png(dir.join(format!("23-actions-selected-{z}.png"))).unwrap();
+            press(&mut ui, SelectIdleMove(cat_core::IdleMove::Hop));
+            press(&mut ui, ToggleIdleMove(cat_core::IdleMove::Spin));
+            ui.wheel(10);
+            ui.frame(0.6);
+            press(&mut ui, ToyPick(3));
+            shot(&mut ui, "24-actions-toys");
+            press(&mut ui, Page(PAGE_SETTINGS));
             shot(&mut ui, "10-settings");
             press(&mut ui, EditNumber(Opacity));
             shot(&mut ui, "17-numeric-input");
@@ -1729,10 +2255,6 @@ mod tests {
             shot(&mut ui, "19-color-hex-invalid");
             press(&mut ui, Cancel);
             ui.wheel(3);
-            ui.frame(0.6);
-            press(&mut ui, ToyPick(3));
-            shot(&mut ui, "13-toys");
-            ui.wheel(2);
             ui.frame(0.6);
             press(&mut ui, TrackPick(cat_settings::Track::Snow));
             shot(&mut ui, "16-tracks");
@@ -1777,7 +2299,7 @@ mod tests {
             };
             click(&mut ui, 890, 448);
             assert!(ui.settings.show_dot);
-            ui.wheel(17);
+            ui.wheel(13);
             shot(&mut ui, "11-sound");
             click(&mut ui, 890, 402);
             assert!(!ui.settings.sounds);
@@ -1797,10 +2319,50 @@ mod tests {
             ui.settings.selected = "custom-picture".into();
             ui.dirty = true;
             ui.frame(0.6);
-            press(&mut ui, Page(1));
+            shot(&mut ui, "01f-characters-picture-coat");
+            press(&mut ui, Page(PAGE_WARDROBE));
             shot(&mut ui, "12-picture");
-            press(&mut ui, Page(2));
+            press(&mut ui, Page(PAGE_SETTINGS));
             shot(&mut ui, "16-picture-settings");
+        }
+    }
+    /// 确认动作卡片的固定取景框对六个动作与最大体型/高帽角色都完整保留身体和地面影子，不被底边或顶边切断。
+    #[test]
+    fn move_card_crop_fits_every_move_and_largest_characters() {
+        let _alone = alone();
+        let Some(ui) = studio(100, "marmalade") else { return };
+        let gpu = ui.gpu();
+        let mut dressed = Outfit::default();
+        for (slot, id) in [(Slot::Head, "top-hat"), (Slot::Back, "cape"), (Slot::Feet, "rain-boots")] {
+            dressed.set(slot, Some(Worn::new(id)));
+        }
+        let [cl, cu, cw, ch] = paint::MOVE_CROP;
+        let (x_min, x_max) = (cl as u32, (cl + cw) as u32);
+        let (y_min, y_max) = (cu as u32, (cu + ch) as u32);
+        for ch_def in ui
+            .all
+            .iter()
+            .filter(|c| matches!(c.id.as_str(), "marmalade" | "bunny" | "bear" | "golden" | "samoyed" | "husky" | "corgi"))
+        {
+            for o in [Outfit::default(), dressed.clone()] {
+                for spec in cat_core::IdleMove::SPECS {
+                    for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                        let t = if frac == 1.0 { spec.preview_at } else { spec.duration * frac };
+                        let st = cat_core::State::still_idle_move(spec.kind, t, -0.85);
+                        let (img, _) = gpu.dressed(ch_def, &o, Wardrobe::builtin(), &st, 1.0).unwrap();
+                        for (x, y, p) in img.enumerate_pixels() {
+                            if p[3] > 4 {
+                                assert!(
+                                    x >= x_min && x < x_max && y >= y_min && y < y_max,
+                                    "{} {:?}@{t:.2} 像素 ({x},{y}) 超出取景框 x:{x_min}..{x_max} y:{y_min}..{y_max}",
+                                    ch_def.id,
+                                    spec.kind
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

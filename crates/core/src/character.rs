@@ -14,11 +14,60 @@ mod files {
 /// 现在的角色文件版本。
 const SCHEMA_VERSION: u64 = 1;
 
+/// 角色分类：用于设置窗口筛选；角色文件省略时，四足归为 [`Category::Other`]，图片归为 [`Category::Custom`]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Category {
+    Cat,
+    Dog,
+    Other,
+    Duck,
+    Custom,
+}
+
+impl Category {
+    /// 设置窗口筛选栏的显示顺序。
+    pub const ALL: [Self; 5] = [Self::Cat, Self::Dog, Self::Other, Self::Duck, Self::Custom];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Cat => "cat",
+            Self::Dog => "dog",
+            Self::Other => "other",
+            Self::Duck => "duck",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cat => "猫",
+            Self::Dog => "狗",
+            Self::Other => "兔和其他",
+            Self::Duck => "鸭",
+            Self::Custom => "自定义",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        CATEGORIES.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+    }
+}
+
+const CATEGORIES: [(&str, Category); 5] = [
+    ("cat", Category::Cat),
+    ("dog", Category::Dog),
+    ("other", Category::Other),
+    ("duck", Category::Duck),
+    ("custom", Category::Custom),
+];
+
 /// 一个角色：名字、站法和外观。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Character {
     pub id: String,
     pub name: String,
+    /// 角色分类，用于设置窗口筛选。
+    pub category: Category,
     /// 说话时气泡里的字。
     pub word: String,
     /// 爱心、星星等特效的颜色。
@@ -46,6 +95,14 @@ pub enum Look {
 }
 
 impl Character {
+    /// 列出这个角色改了看得出变化的颜色部位。图片角色不支持改毛色，返回空列表。
+    pub fn color_slots(&self) -> Vec<ColorSlot> {
+        match &self.look {
+            Look::Quadruped(s) => s.color_slots(),
+            Look::Picture(_) => Vec::new(),
+        }
+    }
+
     /// 读取一个角色。`file` 只用于错误信息；`image` 按文件名取图片，图片角色才会用到。
     pub fn parse(
         file: &str,
@@ -63,17 +120,24 @@ impl Character {
         let mut image = Some(image);
         reader::read(file, &map, |o| {
             let read = o.choice("kind", &KINDS);
+            let look = read(o, &mut |name: &str| match image.take() {
+                Some(f) => f(name),
+                None => Err("只能用一张图片".into()),
+            });
+            let default_category = match &look {
+                Look::Picture(_) => Category::Custom,
+                Look::Quadruped(_) => Category::Other,
+            };
+            let category = o.maybe_choice("category", &CATEGORIES).unwrap_or(default_category);
             Character {
                 id: o.text("id"),
                 name: o.text("name"),
+                category,
                 word: o.text("word"),
                 accent: o.color("accent"),
                 anchor: o
                     .group("anchor", |o| Anchor { reach: o.num("reach", 0.0, 100.0), scale: o.num("scale", 0.2, 3.0) }),
-                look: read(o, &mut |name: &str| match image.take() {
-                    Some(f) => f(name),
-                    None => Err("只能用一张图片".into()),
-                }),
+                look,
                 outfit: o.maybe_group("outfit", Outfit::read).unwrap_or_default(),
             }
         })
@@ -99,6 +163,7 @@ impl Character {
             "schema_version": SCHEMA_VERSION,
             "id": self.id,
             "name": self.name,
+            "category": self.category.key(),
             "word": self.word,
             "accent": hex(self.accent),
             "anchor": { "reach": number(self.anchor.reach), "scale": number(self.anchor.scale) },

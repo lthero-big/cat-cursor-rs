@@ -144,10 +144,41 @@ fn spring(a: &mut Pose, v: &mut Pose, goal: &Pose, rate: f32, front_speed: f32, 
     }
 }
 
+/// 角色自带的原始毛色，恢复默认或增量覆盖时以它为基准。
+#[derive(Clone, Debug)]
+struct BaseCoat {
+    fur: Rgb,
+    fur2: Rgb,
+    socks: Option<Rgb>,
+    muzzle: Option<Rgb>,
+    inner: Option<Rgb>,
+    nose: Option<Rgb>,
+}
+
+impl BaseCoat {
+    fn from_spec(spec: &QuadrupedSpec) -> Self {
+        Self {
+            fur: spec.coat.fur,
+            fur2: spec.coat.fur2,
+            socks: spec.coat.socks,
+            muzzle: spec.muzzle.as_ref().and_then(|m| m.color),
+            inner: spec.ears.inner,
+            nose: spec.nose.as_ref().map(|n| n.color),
+        }
+    }
+}
+
+fn rgb_close(a: Rgb, b: Rgb) -> bool {
+    (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4 && (a[2] - b[2]).abs() < 1e-4
+}
+
 /// 把动作变成姿势，并在动作之间平滑过渡。
 #[derive(Clone, Debug)]
 pub struct Quadruped {
     pub spec: QuadrupedSpec,
+    base_coat: BaseCoat,
+    coat_customized: bool,
+    nose_customized: bool,
     base_outline: Rgb,
     base_outline_width: f32,
     pub pose: Pose,
@@ -168,10 +199,14 @@ fn tail_upright_target(p: &Pose) -> f32 {
 
 impl Quadruped {
     pub fn new(spec: QuadrupedSpec) -> Self {
+        let base_coat = BaseCoat::from_spec(&spec);
         let base_outline = spec.outline;
         let base_outline_width = spec.outline_width;
         Quadruped {
             spec,
+            base_coat,
+            coat_customized: false,
+            nose_customized: false,
             base_outline,
             base_outline_width,
             raised: None,
@@ -183,12 +218,81 @@ impl Quadruped {
             footwear: None,
         }
     }
+    /// 就地更新毛色覆盖，不重建身体、不重置姿势和弹簧状态；未知或不适用于本角色的键安全忽略。
+    pub fn set_coat<'a>(&mut self, overrides: impl IntoIterator<Item = (&'a str, Rgb)>) {
+        self.spec.coat.fur = self.base_coat.fur;
+        self.spec.coat.fur2 = self.base_coat.fur2;
+        self.spec.coat.socks = self.base_coat.socks;
+        if let Some(m) = &mut self.spec.muzzle {
+            m.color = self.base_coat.muzzle;
+        }
+        self.spec.ears.inner = self.base_coat.inner;
+        if let (Some(n), Some(base)) = (&mut self.spec.nose, self.base_coat.nose) {
+            n.color = base;
+        }
+        self.coat_customized = false;
+        self.nose_customized = false;
+
+        for (key, color) in overrides {
+            match key {
+                "fur" => {
+                    if !rgb_close(color, self.base_coat.fur) {
+                        self.spec.coat.fur = color;
+                        self.coat_customized = true;
+                    }
+                }
+                "fur2" if self.spec.coat.pattern != super::Pattern::Solid => {
+                    if !rgb_close(color, self.base_coat.fur2) {
+                        self.spec.coat.fur2 = color;
+                        self.coat_customized = true;
+                    }
+                }
+                "socks" => {
+                    if let Some(base) = self.base_coat.socks {
+                        if !rgb_close(color, base) {
+                            self.spec.coat.socks = Some(color);
+                            self.coat_customized = true;
+                        }
+                    }
+                }
+                "muzzle" => {
+                    if let (Some(m), Some(base)) = (&mut self.spec.muzzle, self.base_coat.muzzle) {
+                        if !rgb_close(color, base) {
+                            m.color = Some(color);
+                            self.coat_customized = true;
+                        }
+                    }
+                }
+                "inner" => {
+                    if let Some(base) = self.base_coat.inner {
+                        if !rgb_close(color, base) {
+                            self.spec.ears.inner = Some(color);
+                            self.coat_customized = true;
+                        }
+                    }
+                }
+                "nose" => {
+                    if let (Some(n), Some(base)) = (&mut self.spec.nose, self.base_coat.nose) {
+                        if !rgb_close(color, base) {
+                            n.color = color;
+                            self.coat_customized = true;
+                            self.nose_customized = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     pub fn set_outline(&mut self, width_scale: f32, color: Option<Rgb>) {
         self.spec.outline_width = self.base_outline_width * width_scale.clamp(0.0, 2.0);
         self.spec.outline = color.unwrap_or(self.base_outline);
     }
     /// 保留当前姿势和弹簧速度，只替换外形参数，避免内容包更新时跳回目标姿势。
     pub(crate) fn update_spec(&mut self, spec: QuadrupedSpec, width_scale: f32, color: Option<Rgb>) {
+        self.base_coat = BaseCoat::from_spec(&spec);
+        self.coat_customized = false;
+        self.nose_customized = false;
         self.base_outline = spec.outline;
         self.base_outline_width = spec.outline_width;
         self.spec = spec;
@@ -218,7 +322,15 @@ impl Quadruped {
         }
     }
     pub(crate) fn draw(&self, s: &State) -> RigFrame {
-        rig::build(&self.pose, self.tail_upright, &self.spec, &self.worn, s, eyes(s))
+        rig::build(
+            &self.pose,
+            self.tail_upright,
+            &self.spec,
+            &self.worn,
+            s,
+            eyes(s),
+            rig::CoatFlags { customized: self.coat_customized, nose_customized: self.nose_customized },
+        )
     }
 
     /// 换动作时给一下压扁或拉长，看起来才有力。

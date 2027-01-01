@@ -81,6 +81,12 @@ impl Puppet {
             }
         }
     }
+    /// 就地更新毛色覆盖，不重建身体；图片角色不支持，什么也不做。
+    pub fn set_coat<'a>(&mut self, overrides: impl IntoIterator<Item = (&'a str, Rgb)>) {
+        if let Puppet::Quadruped(q) = self {
+            q.set_coat(overrides);
+        }
+    }
     /// 跳过过渡，直接摆成 `state` 的样子，用来出静态图。
     pub fn snap(&mut self, state: &State) {
         match self {

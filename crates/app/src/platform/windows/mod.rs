@@ -564,6 +564,12 @@ fn follow_mouse(
                 check = true;
                 continue;
             }
+            if let TryIdleMove(m) = action {
+                if store.settings().enabled {
+                    scene.cat.try_idle_move(m);
+                }
+                continue;
+            }
             dress |= matches!(action, Wear(..) | Color(..) | Load(_) | Clear | Random);
             store.update(|s| crate::studio::edit(s, chars, wardrobe, action, value, random))?;
             if action == Toggle(crate::studio::Field::AutoUpdate) {
