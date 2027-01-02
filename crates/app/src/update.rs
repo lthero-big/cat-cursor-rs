@@ -122,23 +122,6 @@ pub enum Status {
 }
 
 impl Status {
-    /// 设置页更新按钮的文字，以及能不能点。
-    pub fn menu(&self) -> (String, bool) {
-        match self {
-            Self::Off => ("检查更新（此版本不支持）".into(), false),
-            Self::Checking => ("正在检查更新…".into(), false),
-            Self::Downloading(v) => (format!("正在下载 {v}…"), false),
-            Self::Ready(v) => (format!("新版本 {v} 已就绪，点此重启"), true),
-            Self::Manual(v) => (format!("新版本 {v} 需手动下载…"), true),
-            Self::UpToDate => ("已是最新 · 再次检查".into(), true),
-            Self::NoRelease => ("还没有发布正式版 · 再次检查".into(), true),
-            Self::Failed(_) => ("检查更新失败 · 重试".into(), true),
-            Self::Skipped(v) => (format!("已跳过 {v} · 检查更新"), true),
-            Self::Updated(v) => (format!("已更新到 {v} · 检查更新"), true),
-            _ => ("检查更新".into(), true),
-        }
-    }
-
     /// 值得弹出的提示。自动检查没有结果或失败时保持安静。
     fn notice(&self, manual: bool) -> Option<String> {
         Some(match self {
@@ -366,6 +349,7 @@ impl Updates {
     }
 
     /// `http` 在后台线程里调用。
+    #[cfg(test)]
     pub fn start(
         updater: Updater,
         http: impl FnOnce() -> Box<dyn Http> + Send + 'static,
@@ -432,6 +416,7 @@ impl Updates {
         &self.content
     }
 
+    #[cfg(test)]
     pub fn content_version(&self) -> Version {
         self.content_version
     }
@@ -999,7 +984,7 @@ mod tests {
         let mut updates = setup.start(true, SOON);
         let notices = wait(&mut updates, "Ready", |s| *s == Status::Ready(version));
         assert_eq!(notices, ["新版本 0.2.0 已就绪，点此重启"]);
-        assert_eq!(updates.status().menu(), ("新版本 0.2.0 已就绪，点此重启".into(), true));
+        assert_eq!(updates.status().row_label().0, "新版本 0.2.0 已就绪");
         assert_eq!(fs::read(setup.exe()).unwrap(), b"old", "不重启就不替换");
 
         // 重启后不联网也知道已经下载好
@@ -1077,7 +1062,7 @@ mod tests {
         };
         answer(&mut updates, "还没有发布正式版");
         assert_eq!(updates.status(), &Status::NoRelease);
-        assert_eq!(updates.status().menu(), ("还没有发布正式版 · 再次检查".into(), true));
+        assert_eq!(updates.status().row_label().0, "还没有发布正式版");
         assert_eq!(updates.status().short_reason(), None);
         setup.publish("0.1.0", "same");
         answer(&mut updates, &format!("已是最新版本 {VERSION}"));
@@ -1093,12 +1078,12 @@ mod tests {
         updates.check();
         let notices = wait(&mut updates, "Failed", |s| matches!(s, Status::Failed(_)));
         assert!(notices.iter().any(|n| n.starts_with("检查更新失败：")), "{notices:?}");
-        assert_eq!(updates.status().menu(), ("检查更新失败 · 重试".into(), true));
+        assert!(updates.status().row_label().0.starts_with("失败："));
         assert!(updates.status().short_reason().is_some_and(|r| !r.is_empty()));
 
         for err in [Error::Offline, Error::Timeout, Error::BadSignature, Error::Http(503)] {
             let status = Status::Failed(err.to_string());
-            assert_eq!(status.menu(), ("检查更新失败 · 重试".into(), true));
+            assert_eq!(status.row_label().0, format!("失败：{err}"));
             assert_eq!(status.short_reason().as_deref(), Some(err.to_string().as_str()));
         }
         let long = Status::Failed("a".repeat(50));
@@ -1134,7 +1119,7 @@ mod tests {
         }
         assert!(updates.poll().unwrap().contains("手动下载"));
         assert_eq!(updates.poll(), None);
-        assert!(updates.status().menu().1, "菜单里仍然能点");
+        assert_eq!(updates.status().row_label().0, "新版本 0.2.0 需手动下载");
     }
 
     fn pack_entry(name: &str, data: &[u8]) -> Vec<u8> {

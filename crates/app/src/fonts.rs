@@ -96,7 +96,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cat-cursor-fonts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../effects/assets/fonts");
-        std::fs::copy(from.join("DejaVuSans-Bold.ttf"), dir.join(FILES[0])).unwrap();
+        std::fs::copy(from.join("DejaVuSans-Bold-subset.ttf"), dir.join(FILES[0])).unwrap();
         std::fs::copy(from.join("NotoSansCJKsc-Bold-subset.otf"), dir.join(FILES[1])).unwrap();
 
         let mut fonts = Fonts::new(Some(dir.clone()));

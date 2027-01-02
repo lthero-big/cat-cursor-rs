@@ -11,9 +11,15 @@ cat-core = { path = "../core" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "1"
 
-# 桌面端保持原有原生后端，不编入 OpenGL；网页端按编译目标启用 WebGL / WebGPU。
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
+# 桌面端按目标系统只编入所需原生后端（不编入 OpenGL）；网页端启用 WebGL / WebGPU。
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "dx12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal"] }
+
+[target.'cfg(all(not(windows), not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "webgl", "webgpu"] }

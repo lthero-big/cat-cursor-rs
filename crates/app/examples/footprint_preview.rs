@@ -105,12 +105,29 @@ fn main() {
         println!("{name} {acts:?} prints {}", trail.len());
     }
 }
+fn save_pixmap_png(p: &tiny_skia::Pixmap, path: impl AsRef<std::path::Path>) {
+    let mut straight = vec![0u8; p.data().len()];
+    for (src, dst) in p.data().chunks_exact(4).zip(straight.chunks_exact_mut(4)) {
+        let a = src[3];
+        if a == 255 {
+            dst.copy_from_slice(src);
+        } else if a > 0 {
+            let af = f32::from(a) / 255.0;
+            dst[0] = (f32::from(src[0]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[1] = (f32::from(src[1]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[2] = (f32::from(src[2]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[3] = a;
+        }
+    }
+    image::RgbaImage::from_raw(p.width(), p.height(), straight).unwrap().save(path).unwrap();
+}
+
 fn export(id: &str, shape: &str, rear: bool) {
     let lib = FootprintLibrary::builtin();
     let (shape_id, paw) = lib.paw_for(shape, rear);
     for style in ["snow", "wet", "mud"] {
         let surface = lib.surface(style).unwrap().clone();
-        Stamp {
+        let actual = Stamp {
             seconds: 1,
             shape_id: shape_id.clone(),
             paw: paw.clone(),
@@ -121,10 +138,9 @@ fn export(id: &str, shape: &str, rear: bool) {
             strength: 1.,
             speck: false,
         }
-        .bitmap(0)
-        .save_png(format!("{id}-{style}-{rear}-actual.png"))
-        .unwrap();
-        Stamp {
+        .bitmap(0);
+        save_pixmap_png(&actual, format!("{id}-{style}-{rear}-actual.png"));
+        let large = Stamp {
             seconds: 1,
             shape_id: shape_id.clone(),
             paw: paw.clone(),
@@ -135,9 +151,8 @@ fn export(id: &str, shape: &str, rear: bool) {
             strength: 1.,
             speck: true,
         }
-        .bitmap(0)
-        .save_png(format!("{id}-{style}-{rear}.png"))
-        .unwrap();
+        .bitmap(0);
+        save_pixmap_png(&large, format!("{id}-{style}-{rear}.png"));
     }
 }
 

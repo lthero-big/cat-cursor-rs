@@ -2,7 +2,7 @@
 
 ## 加一只四足动物
 
-1. 复制 `crates/core/characters/` 里最像的一个文件，改名为 `14-tiger.json` 这样的形式。开头的数字决定排列顺序。
+1. 复制 `crates/core/characters/` 里最像的一个文件，改名为 `24-tiger.json` 这样的形式。开头的数字决定排列顺序。
 2. 修改 `id`（不能与别的角色重复）、`name`、`word`，再调整外观。
 3. 画出来看效果，不用改任何 Rust 代码：
 
@@ -22,7 +22,7 @@
 | 字段 | 含义 |
 |---|---|
 | `schema_version` | 固定为 `1` |
-| `kind` | `quadruped`（四足骨骼）或 `picture`（单张图片） |
+| `kind` | `quadruped`（四足骨骼）、`biped`（双足骨骼）或 `picture`（单张图片） |
 | `category` | 可省。角色分类：`cat` 猫、`dog` 狗、`other` 兔和其他、`duck` 鸭、`custom` 自定义。省略时四足归为 `other`，图片归为 `custom` |
 | `footprint` | 四足角色可选，省略时为 `cat`。可填 `cat` 猫、`dog` 狗、`fox` 狐狸、`rabbit` 兔、`bear` 熊、`hamster` 仓鼠、`web` 蹼、`dot` 圆。穿鞋时优先用鞋底，图片角色固定用圆印。 |
 | `word` | 说话时气泡里的字 |
