@@ -1367,6 +1367,10 @@ class LandingApp {
     setText('nav-actions', t.navActions);
     setText('nav-playground', t.navPlayground);
     setText('nav-details', t.navDetails);
+    setText('header-download-text', t.headerDownload);
+    document.getElementById('header-download-link')?.setAttribute('aria-label', t.headerDownloadLabel);
+    setText('header-github-text', t.headerGithub);
+    document.getElementById('header-github-link')?.setAttribute('aria-label', t.headerGithubLabel);
 
     setText('cursor-toggle-text', this.cursorEnabled && !this.webglFailed ? t.cursorOn : t.cursorOff);
     this.cursorToggle.setAttribute('aria-label', t.cursorLabel);

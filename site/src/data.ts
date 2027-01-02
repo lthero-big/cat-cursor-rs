@@ -822,6 +822,10 @@ export interface CopyBundle {
   navActions: string;
   navPlayground: string;
   navDetails: string;
+  headerDownload: string;
+  headerDownloadLabel: string;
+  headerGithub: string;
+  headerGithubLabel: string;
   cursorOn: string;
   cursorOff: string;
   cursorLabel: string;
@@ -911,6 +915,10 @@ export const COPY: Record<Lang, CopyBundle> = {
     navActions: '动作',
     navPlayground: '体验区',
     navDetails: '详情',
+    headerDownload: '下载',
+    headerDownloadLabel: '前往 GitHub Releases 下载 DeskPaw',
+    headerGithub: 'GitHub',
+    headerGithubLabel: '查看 DeskPaw GitHub 仓库',
     cursorOn: '宠物光标：开',
     cursorOff: '宠物光标：关',
     cursorLabel: '切换整页宠物光标开关',
@@ -1084,6 +1092,10 @@ export const COPY: Record<Lang, CopyBundle> = {
     navActions: 'Moves',
     navPlayground: 'Try Live',
     navDetails: 'Details',
+    headerDownload: 'Download',
+    headerDownloadLabel: 'Download DeskPaw from GitHub Releases',
+    headerGithub: 'GitHub',
+    headerGithubLabel: 'View DeskPaw on GitHub',
     cursorOn: 'Pet Cursor: ON',
     cursorOff: 'Pet Cursor: OFF',
     cursorLabel: 'Toggle full-page pet cursor',

@@ -348,6 +348,39 @@ body.pet-cursor-active.pointer-visible #pointer-dot {
   gap: 8px;
 }
 
+.nav-action-icon {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+  flex-shrink: 0;
+}
+
+.download-cta-pill {
+  background: #0D1520;
+  color: #FFFFFF;
+  border: 2px solid #0D1520;
+  box-shadow: 0 3px 0 #0D1520, 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+  padding: 0 16px;
+}
+
+.download-cta-pill .nav-action-icon {
+  color: #FFE047;
+}
+
+.download-cta-pill:hover {
+  background: #1B2940;
+  box-shadow: 0 4px 0 #0D1520, 0 0 0 1.5px rgba(255, 255, 255, 0.96);
+}
+
+.download-cta-pill:active {
+  box-shadow: 0 1px 0 #0D1520, 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+}
+
+.github-pill {
+  background: var(--chrome-bg);
+  color: var(--chrome-fg);
+}
+
 .status-dot {
   width: 9px;
   height: 9px;
@@ -1825,6 +1858,38 @@ body.reduced-motion .showcase-sticky {
   }
 }
 
+/* Compact desktop / laptop (981px..1200px) so all nav items + Download + GitHub stay on one clean line */
+@media (max-width: 1200px) and (min-width: 981px) {
+  .top-bar {
+    padding: 0 14px;
+    gap: 6px;
+  }
+
+  .brand-pill,
+  .utility-pill {
+    padding: 0 11px;
+    font-size: 13px;
+    gap: 6px;
+  }
+
+  .download-cta-pill {
+    padding: 0 12px;
+  }
+
+  .nav-chip {
+    padding: 0 9px;
+    font-size: 12.5px;
+  }
+
+  .top-controls {
+    gap: 6px;
+  }
+
+  .lang-pill {
+    min-width: 46px;
+  }
+}
+
 /* Tablet breakpoint (<= 980px) */
 @media (max-width: 980px) {
   .chapter-nav {
@@ -1856,27 +1921,36 @@ body.reduced-motion .showcase-sticky {
 @media (max-width: 560px) {
   .top-bar {
     top: 10px;
-    padding: 0 10px;
-    gap: 6px;
+    padding: 0 8px;
+    gap: 5px;
+  }
+
+  .top-controls {
+    gap: 5px;
   }
 
   .brand-pill,
   .utility-pill {
     min-height: 36px;
-    padding: 0 11px;
-    font-size: 12.5px;
+    padding: 0 10px;
+    font-size: 12px;
     gap: 5px;
   }
 
   .brand-pill #brand-text {
-    max-width: 96px;
+    max-width: 92px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .lang-pill {
-    min-width: 44px;
-    padding: 0 9px;
+    min-width: 38px;
+    padding: 0 8px;
+  }
+
+  .nav-action-icon {
+    width: 14px;
+    height: 14px;
   }
 
   .hero-section {
@@ -1968,6 +2042,37 @@ body.reduced-motion .showcase-sticky {
 
   .hex-input-wrap {
     margin-left: 0;
+  }
+}
+
+/* Narrow phones (<= 480px, e.g. 360px): keep Download & GitHub labels prominent on one clean row */
+@media (max-width: 480px) {
+  .brand-pill {
+    padding: 0;
+    width: 36px;
+    justify-content: center;
+  }
+
+  .brand-pill #brand-text {
+    display: none;
+  }
+
+  .cursor-pill {
+    padding: 0;
+    width: 36px;
+    justify-content: center;
+  }
+
+  #cursor-toggle-text {
+    display: none;
+  }
+
+  .download-cta-pill {
+    padding: 0 10px;
+  }
+
+  .github-pill {
+    padding: 0 9px;
   }
 }
 
