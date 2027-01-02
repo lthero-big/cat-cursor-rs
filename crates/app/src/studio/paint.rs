@@ -544,8 +544,7 @@ impl Canvas {
             self.move_buf = Pixmap::new(w, h);
         }
         let buf = self.move_buf.as_mut()?;
-        let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
-        buf.draw_pixmap(-x0, -y0, self.base.as_ref(), &copy, Transform::identity(), None);
+        copy_background(buf, &self.base, x0, y0);
         let ts = Transform::from_row(self.scale, 0., 0., self.scale, -x0 as f32, -y0 as f32);
         let path = rounded([r.x as f32, r.y as f32, r.w as f32, r.h as f32], top_r as f32, 0.);
         buf.fill_path(&path, &paint(TILE), FillRule::Winding, ts, None);
@@ -618,11 +617,11 @@ impl Canvas {
                 self.zoom_stage = Pixmap::new(w, h);
             }
             if let Some(buf) = self.zoom_stage.as_mut() {
-                buf.draw_pixmap(-x, -y, self.base.as_ref(), &copy, Transform::identity(), None);
+                copy_background(buf, &self.base, x, y);
                 preview.draw_live_into(buf, x, y, self.scale, &self.gpu, wardrobe, &self.bold);
             }
         } else {
-            self.stage.draw_pixmap(-x, -y, self.base.as_ref(), &copy, Transform::identity(), None);
+            copy_background(&mut self.stage, &self.base, x, y);
             preview.draw_live_into(&mut self.stage, x, y, self.scale, &self.gpu, wardrobe, &self.bold);
         }
 
@@ -657,6 +656,21 @@ impl Canvas {
         }
         let extra = card_pos.and_then(|(cx, cy)| self.move_buf.as_ref().map(|buf| (cx, cy, buf)));
         Patches { main: (x, y, &self.stage), extra }
+    }
+}
+/// 预览背景只做整数平移，不需要插值或混色。边缘裁剪仍交给原来的绘制路径。
+fn copy_background(dst: &mut Pixmap, base: &Pixmap, x: i32, y: i32) {
+    if x < 0 || y < 0 || x as u32 + dst.width() > base.width() || y as u32 + dst.height() > base.height() {
+        let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+        dst.draw_pixmap(-x, -y, base.as_ref(), &copy, Transform::identity(), None);
+        return;
+    }
+    let stride = base.width() as usize * 4;
+    let start = x as usize * 4;
+    let len = dst.width() as usize * 4;
+    let rows = base.data().chunks_exact(stride).skip(y as usize);
+    for (out, row) in dst.data_mut().chunks_exact_mut(len).zip(rows) {
+        out.copy_from_slice(&row[start..start + len]);
     }
 }
 fn coat_sig(coat: &[(&str, [f32; 3])]) -> Vec<(String, u32)> {
@@ -718,4 +732,22 @@ pub(crate) fn save_pixmap_png(p: &Pixmap, path: impl AsRef<std::path::Path>) {
         }
     }
     image::RgbaImage::from_raw(p.width(), p.height(), straight).unwrap().save(path).unwrap();
+}
+
+#[test]
+fn preview_background_matches_source_blend() {
+    let mut base = Pixmap::new(960, 640).unwrap();
+    for (i, pixel) in base.data_mut().chunks_exact_mut(4).enumerate() {
+        let v = (i % 251) as u8;
+        pixel.copy_from_slice(&[v, v / 2, 0, v]);
+    }
+    let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+    for (x, y, w, h) in [(24, 142, 288, 298), (64, 128, 833, 405), (501, 525, 173, 115), (500, 526, 173, 115)] {
+        let mut actual = Pixmap::new(w, h).unwrap();
+        actual.fill(tiny_skia::Color::WHITE);
+        let mut expected = actual.clone();
+        expected.draw_pixmap(-x, -y, base.as_ref(), &copy, Transform::identity(), None);
+        copy_background(&mut actual, &base, x, y);
+        assert!(actual.data() == expected.data(), "({x},{y}) {w}x{h}");
+    }
 }

@@ -3460,6 +3460,22 @@ mod tests {
     }
 
     #[test]
+    fn steady_preview_only_updates_the_stage() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        for (zoomed, start, budget) in [(false, 0., 288 * 298), (true, 1., 833 * 405)] {
+            ui.preview.set_zoomed(zoomed);
+            ui.frame_patches(start);
+            for i in 1..=4 {
+                let patches = ui.frame_patches(start + i as f32 / 30.);
+                let stage = patches.main.2;
+                assert!(stage.width() * stage.height() <= budget);
+                assert!(patches.extra.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn interactive_preview_bounds_keep_pet_and_cloak_inside_stage_at_all_zooms() {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
