@@ -1258,6 +1258,30 @@ fn launch_with_fault(fault: &str, own: &[[u8; 4]]) -> Child {
 }
 
 fn survives_faults(own: &[[u8; 4]]) {
+    {
+        let mut child = launch_with_fault("props", own);
+        for (row, reason) in [(3, "暂时无法喂食"), (4, "已收起毛线球")] {
+            choose_menu(overlay().unwrap(), false, row);
+            wait_log(&mut child, reason, 1);
+            assert_follows(&mut child);
+        }
+        quit(child, own, "工作区不可用");
+    }
+    {
+        let path = test_dir().join("DeskPaw");
+        let mut store = cat_settings::Store::open(&path).unwrap();
+        store.update(|s| s.track = cat_settings::Track::Snow).unwrap();
+        drop(store);
+        let mut child = launch_with_fault("prop-windows", own);
+        assert_follows(&mut child);
+        wait_log(&mut child, "暂时无法显示脚印", 1);
+        choose_menu(overlay().unwrap(), false, 3);
+        wait_log(&mut child, "暂时无法显示食物", 1);
+        assert_follows(&mut child);
+        quit(child, own, "附属窗口不可用");
+        let mut store = cat_settings::Store::open(&path).unwrap();
+        store.update(|s| s.track = cat_settings::Track::Off).unwrap();
+    }
     // 设置窗口打不开：小猫和圆点不受影响，有日志，可以再次打开
     for (fault, reason) in [("studio-error", "测试：启动失败"), ("studio-panic", "测试：启动时 panic")] {
         let mut child = launch_with_fault(fault, own);

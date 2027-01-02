@@ -323,7 +323,7 @@ pub fn edit(s: &mut Settings, cat: CatalogView<'_>, a: Action, value: f64, seed:
         Step(Speed, d) => s.follow_speed = (s.follow_speed + d as f64).clamp(1., 120.),
         Step(SleepWait, d) => s.sleep_wait = (s.sleep_wait + d as f64 / 2.).clamp(0., 5.),
         Step(FallWait, d) => s.fall_wait = (s.fall_wait + d as f64 / 2.).clamp(0., 5.),
-        Limit(i) => s.chase_limit = LIMITS[i],
+        Limit(i) if i < LIMITS.len() => s.chase_limit = LIMITS[i],
         ToyPick(i) => {
             s.toy = match i {
                 0 => Plaything::None,
@@ -1557,6 +1557,64 @@ mod tests {
     use super::*;
     use cat_settings::Store;
     #[test]
+    fn all_settings_values_and_stale_indices_are_safe() {
+        let all = cat_core::builtins();
+        let cat = CatalogView::builtin(&all);
+        let mut s = Settings::default();
+        for index in 0..all.len() {
+            edit(&mut s, cat, Pick(index), 0., 1);
+            for action in [
+                Toggle(Hide),
+                Toggle(Dot),
+                Toggle(Nap),
+                Toggle(Keys),
+                Toggle(Bat),
+                Toggle(IdleMoves),
+                Toggle(Startup),
+                Toggle(AutoUpdate),
+                Toggle(AutoContent),
+                Toggle(Audio),
+                Toggle(ClickSound),
+            ] {
+                edit(&mut s, cat, action, 0., 1);
+                edit(&mut s, cat, action, 0., 1);
+            }
+            for i in 0..cat.toys.items().len() + 2 {
+                edit(&mut s, cat, ToyPick(i), 0., 1);
+            }
+            for i in 0..=cat.footprints.surfaces().len() {
+                edit(&mut s, cat, TrackPick(i), 0., 1);
+                for field in [Size, Opacity, OutlineWidth, Speed, Volume, SleepWait, FallWait, TrackTime] {
+                    for value in [0., 0.5, 1.] {
+                        edit(&mut s, cat, Slide(field), value, 1);
+                        edit(&mut s, cat, SetNumber(field), value * 200., 1);
+                    }
+                }
+            }
+            for i in 0..LIMITS.len() {
+                edit(&mut s, cat, Limit(i), 0., 1);
+                assert_eq!(s.chase_limit, LIMITS[i]);
+            }
+            let before = s.clone();
+            let bad = usize::MAX;
+            for action in [
+                Limit(bad),
+                Pick(bad),
+                ToggleIdleMove(bad),
+                ToyPick(bad),
+                TrackPick(bad),
+                Load(bad),
+                LoadSet(bad),
+                ConfirmDelete(bad),
+                CoatColor(bad, 0),
+            ] {
+                edit(&mut s, cat, action, 0., 1);
+            }
+            assert_eq!(s, before);
+        }
+    }
+
+    #[test]
     fn persist_every_control() {
         let all = cat_core::builtins();
         let moves = cat_core::MoveLibrary::builtin();
@@ -1580,6 +1638,7 @@ mod tests {
             Toggle(Bat),
             Toggle(IdleMoves),
             Toggle(Startup),
+            Toggle(AutoContent),
             Toggle(AutoUpdate),
             Step(SleepWait, 1),
             Step(FallWait, -1),
