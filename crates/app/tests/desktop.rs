@@ -1258,6 +1258,30 @@ fn launch_with_fault(fault: &str, own: &[[u8; 4]]) -> Child {
 }
 
 fn survives_faults(own: &[[u8; 4]]) {
+    {
+        let mut child = launch_with_fault("props", own);
+        for (row, reason) in [(3, "暂时无法喂食"), (4, "已收起毛线球")] {
+            choose_menu(overlay().unwrap(), false, row);
+            wait_log(&mut child, reason, 1);
+            assert_follows(&mut child);
+        }
+        quit(child, own, "工作区不可用");
+    }
+    {
+        let path = test_dir().join("DeskPaw");
+        let mut store = cat_settings::Store::open(&path).unwrap();
+        store.update(|s| s.track = cat_settings::Track::Snow).unwrap();
+        drop(store);
+        let mut child = launch_with_fault("prop-windows", own);
+        assert_follows(&mut child);
+        wait_log(&mut child, "暂时无法显示脚印", 1);
+        choose_menu(overlay().unwrap(), false, 3);
+        wait_log(&mut child, "暂时无法显示食物", 1);
+        assert_follows(&mut child);
+        quit(child, own, "附属窗口不可用");
+        let mut store = cat_settings::Store::open(&path).unwrap();
+        store.update(|s| s.track = cat_settings::Track::Off).unwrap();
+    }
     // 设置窗口打不开：小猫和圆点不受影响，有日志，可以再次打开
     for (fault, reason) in [("studio-error", "测试：启动失败"), ("studio-panic", "测试：启动时 panic")] {
         let mut child = launch_with_fault(fault, own);
@@ -2194,6 +2218,47 @@ fn track_windows() -> Vec<HWND> {
     out
 }
 
+// 脚印先作为隐藏的置顶窗口创建，首次 below() 才同时显示并排到宠物下方。
+// 先取已显示的候选，再一次枚举桌面顺序，避免逐个追踪正在移动或销毁的窗口。
+fn top_visible_track() -> HWND {
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // EnumWindows 同步调用，列表在返回前始终有效。
+        unsafe { &mut *(data.0 as *mut Vec<HWND>) }.push(hwnd);
+        true.into()
+    }
+    let tracks = visible_tracks(track_windows(), |w| unsafe { IsWindowVisible(w) }.as_bool());
+    let pet = overlay().unwrap();
+    let mut order = Vec::<HWND>::new();
+    unsafe { EnumWindows(Some(collect), LPARAM(&raw mut order as isize)) }.unwrap();
+    check_track_order(&order, pet, &tracks)
+}
+
+fn visible_tracks(mut tracks: Vec<HWND>, visible: impl Fn(HWND) -> bool) -> Vec<HWND> {
+    tracks.retain(|w| visible(*w));
+    tracks
+}
+
+fn check_track_order(order: &[HWND], pet: HWND, tracks: &[HWND]) -> HWND {
+    let pet_index = order.iter().position(|w| *w == pet).expect("visible pet");
+    let index = order.iter().position(|w| tracks.contains(w)).expect("visible footprints");
+    assert!(pet_index < index, "脚印排在宠物上方：pet={pet_index}, track={index}");
+    order[index]
+}
+
+#[test]
+fn hidden_stamp_above_pet_is_not_yet_a_visible_footprint() {
+    let [hidden, pet, expired, shown] = [1usize, 2, 3, 4].map(|id| HWND(id as _));
+    let tracks = visible_tracks(vec![hidden, expired, shown], |w| w != hidden);
+    assert_eq!(check_track_order(&[hidden, pet, shown], pet, &tracks), shown);
+}
+
+#[test]
+#[should_panic(expected = "脚印排在宠物上方")]
+fn visible_stamp_above_pet_still_fails() {
+    let [shown, pet, lower] = [1usize, 2, 3].map(|id| HWND(id as _));
+    check_track_order(&[shown, pet, lower], pet, &[lower, shown]);
+}
+
 fn footprint_cost(own: &[[u8; 4]]) {
     use cat_settings::{Store, Track};
     for (label, style, seconds) in [("off", Track::Off, 0), ("default", Track::Wet, 4), ("long", Track::Wet, 30)] {
@@ -2230,7 +2295,7 @@ fn footprint_cost(own: &[[u8; 4]]) {
         }
         assert_eq!(peak == 0, style == Track::Off, "{label}: {peak}");
         if style != Track::Off {
-            let w = *track_windows().first().expect("visible footprints");
+            let w = top_visible_track();
             let flags = unsafe { GetWindowLongW(w, GWL_EXSTYLE) } as u32;
             for bit in [WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_EX_LAYERED] {
                 assert_ne!(flags & bit.0, 0);
@@ -2238,15 +2303,6 @@ fn footprint_cost(own: &[[u8; 4]]) {
             let r = rect(w);
             let p = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
             assert_ne!(unsafe { WindowFromPoint(p) }, w);
-            let pet = overlay().unwrap();
-            let mut top = w;
-            for _ in 0..4096 {
-                if top == pet {
-                    break;
-                }
-                top = unsafe { GetWindow(top, GW_HWNDPREV) }.unwrap();
-            }
-            assert_eq!(top, pet);
         }
         quit(child, own, label);
         assert!(track_windows().is_empty());

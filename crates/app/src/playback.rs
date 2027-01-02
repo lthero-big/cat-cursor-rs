@@ -50,26 +50,32 @@ impl Step {
 
 #[derive(Default)]
 pub struct Playback {
-    last: Option<(usize, f64)>,
+    index: usize,
+    start: f64,
+    last: Option<f64>,
+    has_interval: bool,
 }
 
 impl Playback {
     /// 从开始起过了 `time` 秒。全部结束后返回 `None`。
     pub fn step(&mut self, time: f64, scene: &mut Scene) -> Option<Step> {
-        let (mut index, mut t) = (0, time);
-        while t >= SEGMENTS.get(index)?.1 {
-            t -= SEGMENTS[index].1;
-            index += 1;
+        // 日志需要同一段的两个帧起点。卡顿跨过分界时，下一段从首帧开始，
+        // 不把上一段的超时扣到下一段，也不补造采样点。
+        if self.has_interval && time - self.start >= SEGMENTS.get(self.index)?.1 {
+            self.index += 1;
+            self.start = time;
+            self.last = None;
         }
-        let entered = self.last.is_none_or(|l| l.0 != index);
-        let before = if entered { -1. } else { self.last.unwrap().1 };
-        self.last = Some((index, t));
+        let label = SEGMENTS.get(self.index)?.0;
+        let t = (time - self.start).min(SEGMENTS[self.index].1);
+        let entered = self.last.is_none();
+        self.has_interval = !entered;
+        let before = self.last.replace(t).unwrap_or(-1.);
         // 每隔 `every` 秒发生一次，返回这一帧是否轮到以及是第几次。
         let beat = |every: f64| {
             let n = (t / every).floor();
             (n > (before / every).floor()).then_some(n as u32)
         };
-        let label = SEGMENTS[index].0;
         let mut step = Step { label, ..Default::default() };
         if entered {
             scene.wear(&if label == "穿满服装" { full_outfit() } else { scene.character.outfit.clone() });
@@ -125,6 +131,26 @@ mod tests {
     use super::*;
     use crate::options::{Display, Options};
     use cat_core::math::p2;
+
+    #[test]
+    fn stalls_cannot_skip_a_log_interval() {
+        let all = cat_core::builtins();
+        let mut scene = Scene::new(&all[0], 1, &Default::default());
+        let mut play = Playback::default();
+        let mut counts = std::collections::BTreeMap::new();
+        // 点击末尾卡住，接着又在翻滚首帧卡住。日志需要同一段至少两帧。
+        let mut time = 0.;
+        for _ in 0..1000 {
+            let Some(step) = play.step(time, &mut scene) else { break };
+            let n = counts.entry(step.label).or_insert(0);
+            *n += 1;
+            time +=
+                if (step.label == "点击" && *n == 40) || (step.label == "翻滚" && *n == 1) { 2. } else { 1. / 18. };
+        }
+        for (label, _) in SEGMENTS {
+            assert!(counts.get(label).copied().unwrap_or(0) >= 2, "{label}: {counts:?}");
+        }
+    }
 
     /// 按 60 帧放完，每一段都真的出现了要测的画面。
     #[test]

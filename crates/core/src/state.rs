@@ -22,7 +22,7 @@ pub struct State {
     pub ball: Option<V2>,
     /// 当前动作已进行的秒数。按住鼠标时，拍击会停在落爪的一刻。
     pub t: f32,
-    /// 总时钟，用于呼吸这类不随动作重来的细节。
+    /// 周期时钟，用于呼吸这类不随动作重来的细节。
     pub time: f32,
     /// 地面上的朝向（弧度）：0 向右，-π/2 朝向屏幕前的人。
     pub heading: f32,
@@ -249,6 +249,18 @@ impl State {
 
     pub fn step(&mut self, dt: f32, rng: &mut Rng) {
         self.spin_offset -= self.spin_return(dt);
+        // f32 累加数天后，一帧的增量会被舍掉。按常用角频率的整周期回绕，
+        // 同步平移绝对截止时间，并保留至少一分钟，避免重新触发入场和睡眠过渡。
+        const PERIOD: f32 = 1000. * std::f32::consts::TAU;
+        if self.time >= PERIOD + 60. {
+            let shift = ((self.time - 60.) / PERIOD).floor() * PERIOD;
+            self.time -= shift;
+            self.blink_at -= shift;
+            self.twitch_at -= shift;
+        }
+        if self.t >= PERIOD + 60. {
+            self.t -= ((self.t - 60.) / PERIOD).floor() * PERIOD;
+        }
         self.time += dt;
         if self.held && self.act.is_tap() && self.t > 0.16 {
             self.t = 0.16;
@@ -351,4 +363,20 @@ impl State {
             },
         }
     }
+}
+
+#[test]
+fn long_session_keeps_breathing_and_blink_deadlines() {
+    let mut state = State::default();
+    let mut rng = Rng::new(1);
+    state.time = 524288.;
+    state.t = state.time;
+    state.blink_at = state.time + 1.;
+    state.twitch_at = state.time + 2.;
+    state.step(1. / 60., &mut rng);
+    let before = (state.time, state.t);
+    state.step(1. / 60., &mut rng);
+    assert!(state.time > before.0 && state.t > before.1);
+    assert!((state.blink_at - state.time - 1.).abs() < 0.04);
+    assert!((state.twitch_at - state.time - 2.).abs() < 0.04);
 }

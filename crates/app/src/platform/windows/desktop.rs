@@ -80,6 +80,9 @@ pub fn restore(scene: &mut Scene, store: &mut Store, cursor: POINT) -> Result<()
 
 pub fn feed(scene: &mut Scene, cursor: POINT) -> Result<()> {
     let at = if scene.cat.home().is_some() { point(scene.feet()) } else { cursor };
+    if super::fault::on("props") {
+        return Err("测试：工作区不可用".into());
+    }
     let area = screen(scene, at)?;
     scene.offer(scene.logical(at.x, at.y), area);
     Ok(())
@@ -125,6 +128,9 @@ impl Fish {
             self.picture = Some(Picture::new(size)?);
         }
         if self.window.is_none() {
+            if super::fault::on("prop-windows") {
+                return Err("测试：食物窗口不可用".into());
+            }
             self.window = Some(Overlay::food()?);
         }
         let window = self.window.as_ref().unwrap();

@@ -53,7 +53,7 @@ mod tests {
     use super::*;
     #[test]
     fn ids_do_not_overlap() {
-        let ids = [0, STUDIO, ENABLE, FOLLOW, FEED, BALL, RANDOM, UPDATE, EXIT];
+        let ids = [0, STUDIO, ENABLE, FOLLOW, FEED, BALL, RANDOM, UPDATE, EXIT, CONTENT];
         assert!(ids.windows(2).all(|w| w[0] < w[1]));
     }
     #[test]
