@@ -1,10 +1,8 @@
 /**
- * Bounded FX helpers:
- * 1. `PlaygroundFx`: small `<canvas id="pg-fx-canvas">` scoped ONLY to `#pg-arena`
- *    (never full-viewport 2880×1620!). Clears once and stops completely when no
- *    dried fish or yarn ball is present.
- * 2. `FootprintPool`: pooled lightweight DOM/SVG paw prints (max 18 small nodes,
- *    zero full-screen canvas redraws, zero work when empty).
+ * Lightweight 2D overlay canvas (`#fx-canvas`, z-index 55 right beneath `#pet-canvas`)
+ * drawing authentic footprints (matching `crates/app/src/prints.rs`), dried fish & hearts
+ * (`crates/effects/src/food.rs`), and yarn ball (`crates/effects/src/yarn.rs`).
+ * Zero extra WebGL contexts; skips work completely when no FX are active.
  */
 
 export type TrackStyle = 'snow' | 'wet' | 'mud';
@@ -15,10 +13,23 @@ export interface FootprintEvent {
   angle: number;
   shape: string;
   scale: number;
-  source: 'stage' | 'cursor';
+  source: 'stage' | 'cursor' | 'playground';
+}
+
+interface ActivePrint extends FootprintEvent {
+  style: TrackStyle;
+  age: number;
+  life: number;
+  strength: number;
+  speck: boolean;
 }
 
 export interface PlaygroundFxState {
+  visible: boolean;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
   ball: {
     present: boolean;
     x: number;
@@ -28,11 +39,107 @@ export interface PlaygroundFxState {
   };
   food: {
     present: boolean;
-    x: number;
-    y: number;
-    age: number;
-    eatingT: number | null;
+    x?: number;
+    y?: number;
+    age?: number;
+    eating_t?: number | null;
   };
+}
+
+const MAX_PRINTS = 160;
+
+const TRACK_COLORS: Record<TrackStyle, { rim: string; fill: string; shine: string; life: number }> = {
+  snow: {
+    rim: 'rgba(77, 125, 170, 0.84)',
+    fill: 'rgba(169, 209, 238, 0.94)',
+    shine: 'rgba(249, 254, 255, 1)',
+    life: 7.5,
+  },
+  wet: {
+    rim: 'rgba(30, 60, 78, 0.54)',
+    fill: 'rgba(79, 134, 158, 0.44)',
+    shine: 'rgba(217, 250, 255, 0.82)',
+    life: 4.5,
+  },
+  mud: {
+    rim: 'rgba(73, 41, 26, 0.88)',
+    fill: 'rgba(140, 87, 51, 0.95)',
+    shine: 'rgba(196, 135, 81, 0.68)',
+    life: 9.0,
+  },
+};
+
+function shapeSizeFactor(shape: string): number {
+  switch (shape) {
+    case 'bear':
+      return 1.27;
+    case 'hamster':
+      return 0.62;
+    case 'bunny_front':
+      return 0.78;
+    case 'bunny_rear':
+    case 'sole0':
+    case 'sole1':
+    case 'sole2':
+      return 1.15;
+    default:
+      return 1.0;
+  }
+}
+
+function traceFootprintPath(ctx: CanvasRenderingContext2D, shape: string, mudSpeck: boolean): void {
+  const oval = (x: number, y: number, w: number, h: number) => {
+    ctx.moveTo(x + w, y);
+    ctx.ellipse(x, y, w, h, 0, 0, Math.PI * 2);
+  };
+  ctx.beginPath();
+  if (shape === 'dot') {
+    oval(0, 0, 4, 4);
+  } else if (shape === 'web') {
+    ctx.moveTo(-6, -5);
+    ctx.lineTo(-2, -3);
+    ctx.lineTo(0, -8);
+    ctx.lineTo(2, -3);
+    ctx.lineTo(6, -5);
+    ctx.lineTo(2, 5);
+    ctx.lineTo(-2, 5);
+    ctx.closePath();
+  } else if (shape.startsWith('sole')) {
+    const kind = Number(shape.slice(4)) || 0;
+    oval(0, -3, 5, 4);
+    oval(0, 4, kind === 1 ? 4.7 : 3.8, 2.4);
+    if (kind === 0) oval(0, 1, 3, 1.7);
+    if (kind === 2) oval(0, -7, 3, 1);
+  } else if (shape === 'bear') {
+    oval(0, 2, 6, 4);
+    for (let i = -2; i <= 2; i++) {
+      oval(i * 2.9, -5 + Math.abs(i), 1.3, 1.6);
+    }
+  } else if (shape === 'bunny_front' || shape === 'bunny_rear') {
+    const long = shape === 'bunny_rear';
+    oval(0, 2, 3.4, long ? 6 : 3);
+    for (let i = -1; i <= 1; i++) {
+      oval(i * 2.6, long ? -5.6 : -3, 1.2, 1.8);
+    }
+  } else {
+    const width = shape === 'fox' ? 0.77 : shape === 'dog' ? 1.08 : 1.0;
+    const toe = shape === 'fox' ? 2.4 : shape === 'dog' ? 2.1 : 1.65;
+    oval(0, 2, 3.6 * width, 2.9);
+    for (const side of [-width, width]) {
+      oval(side * 2, 3.5, 2, 1.8);
+      oval(side * 1.95, -4.5, 1.55 * width, toe);
+      oval(side * 5, -1.6, 1.5 * width, toe * 0.94);
+      if (shape === 'dog' || shape === 'fox') {
+        const r = shape === 'fox' ? 0.82 : 0.72;
+        oval(side * 1.95, -4.5 - toe - 0.16, r, r);
+        oval(side * 5, -1.6 - toe * 0.94 - 0.16, r, r);
+      }
+    }
+  }
+  if (mudSpeck) {
+    oval(-7, 4, 1, 1);
+    oval(5, 6, 0.74, 0.74);
+  }
 }
 
 function drawHeart(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, alpha: number): void {
@@ -44,7 +151,7 @@ function drawHeart(ctx: CanvasRenderingContext2D, x: number, y: number, r: numbe
   ctx.bezierCurveTo(-r * 1.25, r * 0.12, -r * 1.15, -r * 0.95, 0, -r * 0.32);
   ctx.bezierCurveTo(r * 1.15, -r * 0.95, r * 1.25, r * 0.12, 0, r * 0.78);
   ctx.closePath();
-  ctx.lineWidth = 3.0;
+  ctx.lineWidth = 3.2;
   ctx.strokeStyle = '#FFFFFF';
   ctx.stroke();
   ctx.fillStyle = '#EB4268';
@@ -52,13 +159,7 @@ function drawHeart(ctx: CanvasRenderingContext2D, x: number, y: number, r: numbe
   ctx.restore();
 }
 
-function drawDriedFish(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  age: number,
-  eatingT: number | null,
-): void {
+function drawDriedFish(ctx: CanvasRenderingContext2D, x: number, y: number, age: number, eatingT: number | null): void {
   const t = eatingT ?? 0;
   const show =
     eatingT !== null
@@ -67,17 +168,19 @@ function drawDriedFish(
 
   if (show > 0.01) {
     const bounce = Math.sin(show * Math.PI);
-    const scale = (show + 0.14 * bounce) * 1.12;
+    const scale = (show + 0.14 * bounce) * 1.15;
     const liftY = 8 + 9 * bounce;
     ctx.save();
     ctx.translate(x, y - liftY);
     ctx.scale(scale, scale);
 
+    // Subtle ground shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
     ctx.beginPath();
     ctx.ellipse(0, liftY * 0.7, 15, 4.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
+    // Fish silhouette with crisp white sticker halo
     const traceFish = () => {
       ctx.beginPath();
       ctx.moveTo(14, 0);
@@ -91,12 +194,13 @@ function drawDriedFish(
     };
     traceFish();
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 5.2;
+    ctx.lineWidth = 5.5;
     ctx.strokeStyle = '#FFFFFF';
     ctx.stroke();
     ctx.fillStyle = '#DA9134';
     ctx.fill();
 
+    // Stripe & eye details
     ctx.strokeStyle = '#9C5E18';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
@@ -110,34 +214,30 @@ function drawDriedFish(
     ctx.beginPath();
     ctx.arc(8.5, -1.2, 1.5, 0, Math.PI * 2);
     ctx.fill();
+
     ctx.restore();
   }
 
   if (eatingT !== null) {
     for (const [hx, start] of [
-      [-14, 0.45],
-      [12, 0.68],
+      [-14, 0.65],
+      [12, 0.85],
     ] as const) {
-      const u = (t - start) / (1.5 - start);
+      const u = (t - start) / (1.6 - start);
       if (u > 0 && u < 1) {
         const a = Math.min(u * 5, 1 - u * u);
-        drawHeart(ctx, x + hx, y - 50 - 36 * u, 9, a);
+        drawHeart(ctx, x + hx, y - 54 - 38 * u, 9, a);
       }
     }
   }
 }
 
-function drawYarnBall(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  spin: number,
-  grabbed: boolean,
-): void {
+function drawYarnBall(ctx: CanvasRenderingContext2D, x: number, y: number, spin: number, grabbed: boolean): void {
   const r = 17;
   ctx.save();
   ctx.translate(x, y);
 
+  // Ground shadow
   ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
   ctx.beginPath();
   ctx.ellipse(3, grabbed ? 22 : 16, 17, 5.5, 0, 0, Math.PI * 2);
@@ -146,6 +246,7 @@ function drawYarnBall(
   const lift = grabbed ? -4 : 0;
   ctx.translate(0, lift);
 
+  // Curled trailing yarn thread (matching crates/effects/src/yarn.rs)
   const traceTail = () => {
     ctx.beginPath();
     ctx.moveTo(6, 14);
@@ -158,11 +259,13 @@ function drawYarnBall(
   ctx.lineWidth = 5;
   ctx.stroke();
 
+  // White sticker halo
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
   ctx.arc(0, 0, r + 2.2, 0, Math.PI * 2);
   ctx.fill();
 
+  // Colored yarn tail + main sphere
   traceTail();
   ctx.strokeStyle = '#E5B437';
   ctx.lineWidth = 2.2;
@@ -173,6 +276,7 @@ function drawYarnBall(
   ctx.arc(0, 0, r, 0, Math.PI * 2);
   ctx.fill();
 
+  // Clipped rotating wound strands
   ctx.save();
   ctx.beginPath();
   ctx.arc(0, 0, r - 0.5, 0, Math.PI * 2);
@@ -197,12 +301,16 @@ function drawYarnBall(
     ctx.restore();
   }
   ctx.restore();
+
   ctx.restore();
 }
 
-export class PlaygroundFx {
+export class FxOverlay {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
+  private prints: ActivePrint[] = [];
+  private style: TrackStyle = 'snow';
+  private count = 0;
   private dirty = false;
   private dpr = 1;
   private width = 1;
@@ -210,185 +318,150 @@ export class PlaygroundFx {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const ctx = canvas.getContext('2d', { alpha: true, willReadFrequently: true });
-    if (!ctx) throw new Error('2D canvas unavailable');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('2D canvas unavailable');
+    }
     this.ctx = ctx;
-  }
-
-  resize(cssW: number, cssH: number, _dpr: number): void {
-    this.dpr = 1;
-    this.width = Math.max(1, Math.round(cssW));
-    this.height = Math.max(1, Math.round(cssH));
-    if (this.canvas.width !== this.width || this.canvas.height !== this.height) {
-      this.canvas.width = this.width;
-      this.canvas.height = this.height;
-    }
-  }
-
-  clear(): void {
-    if (!this.dirty) return;
-    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    this.canvas.style.display = 'none';
-    this.dirty = false;
-  }
-
-  draw(state: PlaygroundFxState): void {
-    const active = state.food.present || state.ball.present;
-    if (!active) {
-      this.clear();
-      return;
-    }
-    if (!this.dirty) {
-      this.canvas.style.display = 'block';
-    }
-    this.dirty = true;
-    const ctx = this.ctx;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.clearRect(0, 0, this.width, this.height);
-
-    if (state.food.present) {
-      drawDriedFish(ctx, state.food.x, state.food.y, state.food.age, state.food.eatingT);
-    }
-    if (state.ball.present) {
-      drawYarnBall(ctx, state.ball.x, state.ball.y, state.ball.spin, state.ball.grabbed);
-    }
-  }
-}
-
-// ── Lightweight pooled DOM footprints (zero full-viewport canvas!) ─────────────
-
-const MAX_PRINTS = 18;
-
-const PAW_SVGS: Record<string, string> = {
-  cat: '<svg viewBox="-10 -10 20 20"><ellipse cx="0" cy="2.5" rx="4.0" ry="3.2"/><ellipse cx="-4.6" cy="-1.6" rx="1.7" ry="2.1"/><ellipse cx="-1.8" cy="-4.6" rx="1.7" ry="2.2"/><ellipse cx="1.8" cy="-4.6" rx="1.7" ry="2.2"/><ellipse cx="4.6" cy="-1.6" rx="1.7" ry="2.1"/></svg>',
-  dog: '<svg viewBox="-10 -10 20 20"><ellipse cx="0" cy="2.8" rx="4.3" ry="3.4"/><ellipse cx="-5.0" cy="-1.4" rx="1.8" ry="2.5"/><ellipse cx="-2.0" cy="-4.9" rx="1.8" ry="2.6"/><ellipse cx="2.0" cy="-4.9" rx="1.8" ry="2.6"/><ellipse cx="5.0" cy="-1.4" rx="1.8" ry="2.5"/></svg>',
-  fox: '<svg viewBox="-10 -10 20 20"><ellipse cx="0" cy="2.8" rx="3.3" ry="3.1"/><ellipse cx="-3.9" cy="-1.5" rx="1.4" ry="2.5"/><ellipse cx="-1.6" cy="-5.2" rx="1.4" ry="2.7"/><ellipse cx="1.6" cy="-5.2" rx="1.4" ry="2.7"/><ellipse cx="3.9" cy="-1.5" rx="1.4" ry="2.5"/></svg>',
-  bunny_front: '<svg viewBox="-10 -10 20 20"><ellipse cx="0" cy="2.5" rx="3.2" ry="4.4"/><ellipse cx="-2.6" cy="-3.6" rx="1.3" ry="2.1"/><ellipse cx="0" cy="-4.8" rx="1.3" ry="2.2"/><ellipse cx="2.6" cy="-3.6" rx="1.3" ry="2.1"/></svg>',
-  web: '<svg viewBox="-10 -10 20 20"><path d="M-6.5,-5.2 L-2.2,-3.0 L0,-8.2 L2.2,-3.0 L6.5,-5.2 L2.4,5.4 L-2.4,5.4 Z"/></svg>',
-};
-
-interface PrintSlot {
-  el: HTMLDivElement;
-  active: boolean;
-  source: 'stage' | 'cursor';
-  x: number;
-  y: number;
-  age: number;
-  life: number;
-  shape: string;
-}
-
-const PRINT_LIFE: Record<TrackStyle, number> = {
-  snow: 5.5,
-  wet: 3.8,
-  mud: 6.5,
-};
-
-export class FootprintPool {
-  private readonly host: HTMLElement;
-  private readonly slots: PrintSlot[] = [];
-  private cursorIdx = 0;
-  private style: TrackStyle = 'snow';
-  private activeCount = 0;
-
-  constructor(host: HTMLElement) {
-    this.host = host;
-    this.host.dataset.trackStyle = this.style;
-    for (let i = 0; i < MAX_PRINTS; i++) {
-      const el = document.createElement('div');
-      el.className = 'paw-print';
-      el.style.display = 'none';
-      this.host.appendChild(el);
-      this.slots.push({
-        el,
-        active: false,
-        source: 'stage',
-        x: 0,
-        y: 0,
-        age: 0,
-        life: 5,
-        shape: '',
-      });
-    }
   }
 
   setTrackStyle(style: TrackStyle): void {
     this.style = style;
-    this.host.dataset.trackStyle = style;
   }
 
   getTrackStyle(): TrackStyle {
     return this.style;
   }
 
-  get count(): number {
-    return this.activeCount;
-  }
-
   clearStagePrints(): void {
-    for (const s of this.slots) {
-      if (s.active && s.source === 'stage') {
-        s.active = false;
-        s.el.style.display = 'none';
-        this.activeCount = Math.max(0, this.activeCount - 1);
-      }
+    this.prints = this.prints.filter((p) => p.source !== 'stage');
+  }
+
+  resize(cssW: number, cssH: number, dpr: number): void {
+    this.dpr = Math.min(2.0, Math.max(1, dpr));
+    this.width = Math.max(1, cssW);
+    this.height = Math.max(1, cssH);
+    const pw = Math.round(this.width * this.dpr);
+    const ph = Math.round(this.height * this.dpr);
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.canvas.width = pw;
+      this.canvas.height = ph;
     }
   }
 
-  stamp(ev: FootprintEvent): void {
-    const minDist = 20 * ev.scale;
-    const minDist2 = minDist * minDist;
-    for (const s of this.slots) {
-      if (s.active && s.source === ev.source && s.age < s.life * 0.5) {
-        const dx = s.x - ev.x;
-        const dy = s.y - ev.y;
-        if (dx * dx + dy * dy < minDist2) return;
-      }
-    }
-
-    const slot = this.slots[this.cursorIdx];
-    this.cursorIdx = (this.cursorIdx + 1) % MAX_PRINTS;
-    if (!slot.active) this.activeCount += 1;
-
-    slot.active = true;
-    slot.source = ev.source;
-    slot.x = ev.x;
-    slot.y = ev.y;
-    slot.age = 0;
-    slot.life = PRINT_LIFE[this.style];
-
-    const shapeKey = PAW_SVGS[ev.shape] ? ev.shape : 'cat';
-    if (slot.shape !== shapeKey) {
-      slot.shape = shapeKey;
-      slot.el.innerHTML = PAW_SVGS[shapeKey];
-    }
-
-    const deg = (ev.angle * 180) / Math.PI;
-    slot.el.style.display = 'block';
-    slot.el.style.opacity = '0.92';
-    slot.el.style.transform = `translate3d(${ev.x.toFixed(1)}px, ${ev.y.toFixed(1)}px, 0) rotate(${deg.toFixed(1)}deg) scale(${ev.scale.toFixed(2)})`;
-  }
-
-  step(dt: number): boolean {
-    if (this.activeCount === 0) return false;
-    let remaining = 0;
-    for (const s of this.slots) {
-      if (!s.active) continue;
-      s.age += dt;
-      if (s.age >= s.life) {
-        s.active = false;
-        s.el.style.display = 'none';
-      } else {
-        remaining += 1;
-        const t = s.age / s.life;
-        if (t > 0.55) {
-          const a = Math.max(0, 1 - (t - 0.55) / 0.45) * 0.92;
-          s.el.style.opacity = a.toFixed(2);
+  pushPrints(events: FootprintEvent[]): void {
+    const spec = TRACK_COLORS[this.style];
+    for (const ev of events) {
+      // Avoid stacking prints directly on top of a recent mark
+      const minDist = 11 * ev.scale * shapeSizeFactor(ev.shape);
+      const minDist2 = minDist * minDist;
+      let covered = false;
+      for (let i = this.prints.length - 1; i >= 0; i--) {
+        const prev = this.prints[i];
+        if (prev.source === ev.source && prev.age < prev.life * 0.65) {
+          const dx = prev.x - ev.x;
+          const dy = prev.y - ev.y;
+          if (dx * dx + dy * dy < minDist2) {
+            covered = true;
+            break;
+          }
         }
       }
+      if (covered) continue;
+      this.count += 1;
+      if (this.prints.length >= MAX_PRINTS) {
+        this.prints.shift();
+      }
+      this.prints.push({
+        ...ev,
+        style: this.style,
+        age: 0,
+        life: spec.life,
+        strength: this.style === 'mud' ? Math.max(0.48, 1 - (this.count % 40) * 0.012) : 1,
+        speck: this.count % 3 === 1,
+      });
     }
-    this.activeCount = remaining;
-    return remaining > 0;
+  }
+
+  get activePrintCount(): number {
+    return this.prints.length;
+  }
+
+  stepAndDraw(dt: number, pg: PlaygroundFxState | null): void {
+    for (let i = this.prints.length - 1; i >= 0; i--) {
+      this.prints[i].age += dt;
+      if (this.prints[i].age >= this.prints[i].life) {
+        this.prints.splice(i, 1);
+      }
+    }
+
+    const hasPgFx = Boolean(pg && pg.visible && (pg.ball.present || pg.food.present));
+    if (this.prints.length === 0 && !hasPgFx) {
+      if (this.dirty) {
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        this.dirty = false;
+      }
+      return;
+    }
+
+    this.dirty = true;
+    const ctx = this.ctx;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, this.width, this.height);
+
+    // 1. Draw active footprints
+    for (const p of this.prints) {
+      const t = p.age / p.life;
+      const opacity = Math.min(1, p.age / 0.1) * Math.min(1, (1 - t) * 2.2) * p.strength;
+      if (opacity <= 0.02) continue;
+      const colors = TRACK_COLORS[p.style];
+      const dry = p.style === 'wet' ? Math.floor(8 * t) : 0;
+      const baseScale = p.scale * shapeSizeFactor(p.shape) * (1 - dry * 0.045);
+
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+      ctx.globalAlpha = opacity;
+
+      const drawLayer = (factor: number, dy: number, color: string) => {
+        ctx.save();
+        ctx.translate(0, dy * baseScale);
+        ctx.scale(baseScale * factor, baseScale * factor);
+        traceFootprintPath(ctx, p.shape, p.style === 'mud' && p.speck);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.restore();
+      };
+
+      drawLayer(1.13, 0, colors.rim);
+      drawLayer(1.0, 0.55, colors.shine);
+      drawLayer(0.94, -0.28, colors.fill);
+      if (p.style === 'wet') {
+        drawLayer(0.79, 0, colors.rim);
+      }
+      ctx.restore();
+    }
+
+    // 2. Draw playground food & yarn ball clipped to the playground arena
+    if (pg && pg.visible && (pg.food.present || pg.ball.present)) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(pg.left, pg.top, pg.width, pg.height);
+      ctx.clip();
+      if (pg.food.present && typeof pg.food.x === 'number' && typeof pg.food.y === 'number') {
+        drawDriedFish(
+          ctx,
+          pg.left + pg.food.x,
+          pg.top + pg.food.y,
+          pg.food.age ?? 0,
+          pg.food.eating_t ?? null,
+        );
+      }
+      if (pg.ball.present) {
+        drawYarnBall(ctx, pg.left + pg.ball.x, pg.top + pg.ball.y, pg.ball.spin, pg.ball.grabbed);
+      }
+      ctx.restore();
+    }
   }
 }

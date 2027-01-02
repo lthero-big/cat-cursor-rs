@@ -27,7 +27,21 @@ jobs:
           cache: npm
           cache-dependency-path: site/package-lock.json
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers ffmpeg
+      - name: Install wasm32 target and wasm-bindgen CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          ver=$(awk '/^name = "wasm-bindgen"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' site/wasm/Cargo.lock)
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${ver}/wasm-bindgen-${ver}-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /tmp
+          mv "/tmp/wasm-bindgen-${ver}-x86_64-unknown-linux-musl/wasm-bindgen" "$HOME/.local/bin/wasm-bindgen"
+          chmod +x "$HOME/.local/bin/wasm-bindgen"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: site/wasm
       - run: npm --prefix site ci
       - run: npm --prefix site run build
       - run: npm --prefix site run typecheck

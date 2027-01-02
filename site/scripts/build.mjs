@@ -1,38 +1,38 @@
 #!/usr/bin/env node
 /**
- * Builds the DeskPaw zero-WebGL pre-rendered sprite landing page into `site/dist/`
+ * Builds the DeskPaw landing page into `site/dist/` (for GitHub Pages later)
  * and optionally writes a zero-dependency double-click single-file HTML preview
- * (`--single-file <output.html>`) with fonts, sprite sheets, and thumbs embedded lazily.
+ * (`--single-file <output.html>`) with WASM, fonts, and fallback PNGs embedded.
  */
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import * as esbuild from 'esbuild';
 
-const execFileAsync = promisify(execFile);
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SITE_DIR = path.resolve(__dirname, '..');
-const REPO_ROOT = path.resolve(SITE_DIR, '..');
+const WASM_DIR = path.join(SITE_DIR, 'wasm');
 const PKG_DIR = path.join(SITE_DIR, 'src', 'pkg');
-const SPRITES_PKG_DIR = path.join(PKG_DIR, 'sprites');
-const THUMBS_PKG_DIR = path.join(PKG_DIR, 'thumbs');
-const OG_CARD_PKG = path.join(PKG_DIR, 'og-card.png');
 const DIST_DIR = path.join(SITE_DIR, 'dist');
 const PUBLIC_DIR = path.join(SITE_DIR, 'public');
-const DEMO_MANIFEST = path.join(SITE_DIR, 'demo-manifest.json');
 
 const args = process.argv.slice(2);
-const skipSprites = args.includes('--skip-sprites');
+const skipWasm = args.includes('--skip-wasm');
+const skipThumbs = args.includes('--skip-thumbs');
 const serveMode = args.includes('--serve');
 const singleFileIdx = args.indexOf('--single-file');
 const singleFileOut = singleFileIdx >= 0 ? path.resolve(process.cwd(), args[singleFileIdx + 1]) : null;
+const THUMBS_PKG_DIR = path.join(PKG_DIR, 'thumbs');
+const DEMO_MANIFEST = path.join(SITE_DIR, 'demo-manifest.json');
+const OG_CARD_PKG = path.join(PKG_DIR, 'og-card.png');
+
+function loadDemoManifest() {
+  return JSON.parse(fs.readFileSync(DEMO_MANIFEST, 'utf8'));
+}
 
 function findTool(name, versionFlag = '--version') {
   const candidates = [
@@ -51,6 +51,54 @@ function findTool(name, versionFlag = '--version') {
   return null;
 }
 
+function buildWasm() {
+  console.log('[1/3] Building deskpaw-web (wasm32-unknown-unknown --release)...');
+  const repoRoot = path.resolve(SITE_DIR, '..');
+  const remapFlags = [];
+  if (process.env.HOME) {
+    remapFlags.push(`--remap-path-prefix=${process.env.HOME}=~`);
+  }
+  // Put more-specific repoRoot LAST because rustc applies the last matching remap prefix.
+  remapFlags.push(`--remap-path-prefix=${repoRoot}=deskpaw`);
+  const rustflags = [process.env.RUSTFLAGS || '', ...remapFlags].filter(Boolean).join(' ');
+  execFileSync(
+    'cargo',
+    ['build', '--manifest-path', path.join(WASM_DIR, 'Cargo.toml'), '--target', 'wasm32-unknown-unknown', '--release', '--locked'],
+    { stdio: 'inherit', env: { ...process.env, RUSTFLAGS: rustflags } },
+  );
+
+  const wasmBindgen = findTool('wasm-bindgen');
+  if (!wasmBindgen) {
+    throw new Error('wasm-bindgen CLI not found in PATH or ~/.local/bin');
+  }
+  fs.mkdirSync(PKG_DIR, { recursive: true });
+  const rawWasm = path.join(WASM_DIR, 'target', 'wasm32-unknown-unknown', 'release', 'deskpaw_web.wasm');
+  execFileSync(wasmBindgen, ['--target', 'web', '--out-dir', PKG_DIR, rawWasm], {
+    stdio: 'inherit',
+  });
+
+  const wasmOut = path.join(PKG_DIR, 'deskpaw_web_bg.wasm');
+  const wasmOpt = findTool('wasm-opt');
+  if (wasmOpt) {
+    console.log('      Optimizing WASM with wasm-opt -Oz...');
+    execFileSync(
+      wasmOpt,
+      [
+        '-Oz',
+        '--strip-debug',
+        '--enable-bulk-memory',
+        '--enable-nontrapping-float-to-int',
+        '--enable-sign-ext',
+        '--enable-mutable-globals',
+        '-o',
+        wasmOut,
+        wasmOut,
+      ],
+      { stdio: 'inherit' },
+    );
+  }
+}
+
 function copyDir(src, dst) {
   if (!fs.existsSync(src)) return;
   fs.mkdirSync(dst, { recursive: true });
@@ -65,50 +113,16 @@ function copyDir(src, dst) {
   }
 }
 
-async function encodeWebpParallel(ffmpeg, jobs) {
-  const concurrency = Math.max(2, Math.min(8, os.cpus().length || 4));
-  let idx = 0;
-  async function worker() {
-    while (idx < jobs.length) {
-      const job = jobs[idx++];
-      await execFileAsync(ffmpeg, [
-        '-y',
-        '-loglevel',
-        'error',
-        '-i',
-        job.png,
-        '-c:v',
-        'libwebp',
-        '-lossless',
-        '1',
-        '-compression_level',
-        '6',
-        job.webp,
-      ]);
-      if (fs.existsSync(job.webp) && fs.statSync(job.webp).size < fs.statSync(job.png).size) {
-        fs.unlinkSync(job.png);
-        job.onWebp();
-      } else if (fs.existsSync(job.webp)) {
-        fs.unlinkSync(job.webp);
-      }
-    }
+function buildThumbs() {
+  const manifestPath = path.join(THUMBS_PKG_DIR, 'manifest.json');
+  if (skipThumbs && fs.existsSync(manifestPath)) {
+    console.log('[2/4] Skipping thumbnail atlas generation (--skip-thumbs).');
+    return;
   }
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
-}
-
-async function buildSprites() {
-  const manifestPath = path.join(SPRITES_PKG_DIR, 'manifest.json');
-  if (skipSprites && fs.existsSync(manifestPath)) {
-    console.log('[1/3] Skipping sprite-sheet generation (--skip-sprites).');
-    return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  }
-
-  console.log('[1/3] Generating pre-rendered sprite sheets & thumbs via desktop cat-render (web_sprites)...');
-  fs.rmSync(SPRITES_PKG_DIR, { recursive: true, force: true });
+  console.log('[2/4] Generating build-time thumbnail atlas via cat-render (web_thumbs)...');
   fs.rmSync(THUMBS_PKG_DIR, { recursive: true, force: true });
-  fs.mkdirSync(SPRITES_PKG_DIR, { recursive: true });
   fs.mkdirSync(THUMBS_PKG_DIR, { recursive: true });
-
+  const repoRoot = path.resolve(SITE_DIR, '..');
   execFileSync(
     'cargo',
     [
@@ -118,86 +132,87 @@ async function buildSprites() {
       '-p',
       'cat-render',
       '--bin',
-      'web_sprites',
+      'web_thumbs',
       '--',
-      SPRITES_PKG_DIR,
+      THUMBS_PKG_DIR,
+      '96',
       '--manifest',
       DEMO_MANIFEST,
-      '--thumbs',
-      THUMBS_PKG_DIR,
       '--og-card',
       OG_CARD_PKG,
     ],
-    { stdio: 'inherit', cwd: REPO_ROOT },
+    { stdio: 'inherit', cwd: repoRoot },
   );
 
-  const spriteManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const thumbManifestPath = path.join(THUMBS_PKG_DIR, 'manifest.json');
-  const thumbManifest = JSON.parse(fs.readFileSync(thumbManifestPath, 'utf8'));
-
+  const pngPath = path.join(THUMBS_PKG_DIR, 'atlas.png');
+  const webpPath = path.join(THUMBS_PKG_DIR, 'atlas.webp');
+  let finalFile = 'atlas.png';
   const ffmpeg = findTool('ffmpeg', '-version');
   if (ffmpeg) {
-    const jobs = [];
-    for (const [id, meta] of Object.entries(spriteManifest.sheets)) {
-      const png = path.join(SPRITES_PKG_DIR, meta.file);
-      const webpName = meta.file.replace(/\.png$/, '.webp');
-      const webp = path.join(SPRITES_PKG_DIR, webpName);
-      jobs.push({
-        png,
-        webp,
-        onWebp: () => {
-          spriteManifest.sheets[id].file = webpName;
-        },
-      });
+    try {
+      execFileSync(
+        ffmpeg,
+        ['-y', '-loglevel', 'error', '-i', pngPath, '-c:v', 'libwebp', '-quality', '82', '-compression_level', '6', webpPath],
+        { stdio: 'inherit' },
+      );
+      if (fs.existsSync(webpPath) && fs.statSync(webpPath).size < fs.statSync(pngPath).size) {
+        finalFile = 'atlas.webp';
+        fs.unlinkSync(pngPath);
+      }
+    } catch {
+      // Keep PNG fallback if libwebp encoder is unavailable.
     }
-    const thumbPng = path.join(THUMBS_PKG_DIR, thumbManifest.file);
-    const thumbWebpName = thumbManifest.file.replace(/\.png$/, '.webp');
-    const thumbWebp = path.join(THUMBS_PKG_DIR, thumbWebpName);
-    jobs.push({
-      png: thumbPng,
-      webp: thumbWebp,
-      onWebp: () => {
-        thumbManifest.file = thumbWebpName;
-      },
-    });
-    await encodeWebpParallel(ffmpeg, jobs);
-    fs.writeFileSync(manifestPath, JSON.stringify(spriteManifest), 'utf8');
-    fs.writeFileSync(thumbManifestPath, JSON.stringify(thumbManifest), 'utf8');
   }
 
-  return spriteManifest;
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.file = finalFile;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
+  const imgBytes = fs.statSync(path.join(THUMBS_PKG_DIR, finalFile)).size;
+  const manBytes = fs.statSync(manifestPath).size;
+  console.log(
+    `      Thumbnail atlas ready: ${Object.keys(manifest.entries).length} entries, ${finalFile} ${(imgBytes / 1024).toFixed(1)} KB + manifest ${(manBytes / 1024).toFixed(1)} KB`,
+  );
 }
 
-function writeCatalogCounts(manifest) {
-  const counts = manifest.counts;
+async function generateCatalogCounts() {
+  const pkgJs = path.join(PKG_DIR, 'deskpaw_web.js');
+  const pkgWasm = path.join(PKG_DIR, 'deskpaw_web_bg.wasm');
+  const mod = await import(`${pathToFileURL(pkgJs).href}?t=${Date.now()}`);
+  mod.initSync({ module: fs.readFileSync(pkgWasm) });
+  const raw = JSON.parse(mod.catalog_json());
+  const counts = {
+    characters: Number(raw.character_count),
+    outfits: Number(raw.outfit_count),
+    sets: Number(raw.set_count ?? 0),
+    idleMoves: Number(raw.idle_move_count),
+    acts: Number(raw.act_count),
+  };
   const outTs = [
-    '// Auto-generated by site/scripts/build.mjs from cat-core & site/demo-manifest.json. Do not edit.',
+    '// Auto-generated by site/scripts/build.mjs from cat-core (catalog_json). Do not edit.',
     `export const GENERATED_COUNTS = ${JSON.stringify(counts)} as const;`,
     '',
   ].join('\n');
   fs.writeFileSync(path.join(PKG_DIR, 'catalog-counts.ts'), outTs, 'utf8');
   console.log(
-    `      Catalog counts: demo ${counts.demoCharacters} pets / ${counts.demoLooks} looks / ${counts.demoCoats} coats ` +
-      `(full app: ${counts.characters} characters, ${counts.outfits} outfits, ${counts.sets} sets, ${counts.idleMoves} idle moves, ${counts.acts} acts)`,
+    `      Catalog counts from cat-core: ${counts.characters} characters, ${counts.outfits} outfits, ${counts.sets} sets, ${counts.idleMoves} idle moves, ${counts.acts} acts`,
   );
   return counts;
 }
 
 function renderIndexHtml(counts) {
-  const html = fs.readFileSync(path.join(SITE_DIR, 'index.html'), 'utf8');
+  let html = fs.readFileSync(path.join(SITE_DIR, 'index.html'), 'utf8');
   return html
     .replaceAll('__DESKPAW_CHARACTER_COUNT__', String(counts.characters))
     .replaceAll('__DESKPAW_OUTFIT_COUNT__', String(counts.outfits))
     .replaceAll('__DESKPAW_SET_COUNT__', String(counts.sets))
     .replaceAll('__DESKPAW_IDLE_MOVE_COUNT__', String(counts.idleMoves))
-    .replaceAll('__DESKPAW_ACT_COUNT__', String(counts.acts))
-    .replaceAll('__DESKPAW_DEMO_CHARACTER_COUNT__', String(counts.demoCharacters));
+    .replaceAll('__DESKPAW_ACT_COUNT__', String(counts.acts));
 }
 
-async function buildDist(counts, spriteManifest) {
-  console.log('[2/3] Bundling zero-WebGL sprite site into site/dist/...');
+async function buildDist(counts) {
+  console.log('[3/4] Bundling site + render worker into site/dist/...');
   fs.rmSync(DIST_DIR, { recursive: true, force: true });
-  fs.mkdirSync(DIST_DIR, { recursive: true });
+  fs.mkdirSync(path.join(DIST_DIR, 'pkg'), { recursive: true });
 
   await esbuild.build({
     entryPoints: [path.join(SITE_DIR, 'src', 'main.ts')],
@@ -209,6 +224,16 @@ async function buildDist(counts, spriteManifest) {
   });
 
   await esbuild.build({
+    entryPoints: [path.join(SITE_DIR, 'src', 'render-worker.ts')],
+    bundle: true,
+    format: 'iife',
+    target: 'es2020',
+    minify: true,
+    define: { 'import.meta.url': '"http://deskpaw.local/"' },
+    outfile: path.join(DIST_DIR, 'render-worker.js'),
+  });
+
+  await esbuild.build({
     entryPoints: [path.join(SITE_DIR, 'src', 'style.css')],
     bundle: false,
     minify: true,
@@ -216,30 +241,58 @@ async function buildDist(counts, spriteManifest) {
   });
 
   fs.writeFileSync(path.join(DIST_DIR, 'index.html'), renderIndexHtml(counts), 'utf8');
-  // Copy ONLY fonts (no unused fallback PNGs!)
+  fs.copyFileSync(path.join(PKG_DIR, 'deskpaw_web_bg.wasm'), path.join(DIST_DIR, 'pkg', 'deskpaw_web_bg.wasm'));
   copyDir(path.join(PUBLIC_DIR, 'fonts'), path.join(DIST_DIR, 'fonts'));
-  copyDir(SPRITES_PKG_DIR, path.join(DIST_DIR, 'sprites'));
+  // Copy ONLY fallback PNGs belonging to curated demo characters (no unused animals!)
+  const curatedIds = new Set(loadDemoManifest().characters || []);
+  const srcFallbacks = path.join(PUBLIC_DIR, 'fallbacks');
+  const dstFallbacks = path.join(DIST_DIR, 'fallbacks');
+  if (fs.existsSync(srcFallbacks)) {
+    fs.mkdirSync(dstFallbacks, { recursive: true });
+    for (const file of fs.readdirSync(srcFallbacks)) {
+      if (!file.endsWith('.png')) continue;
+      const id = file.replace(/\.png$/, '');
+      if (curatedIds.has(id)) {
+        fs.copyFileSync(path.join(srcFallbacks, file), path.join(dstFallbacks, file));
+      }
+    }
+  }
   copyDir(THUMBS_PKG_DIR, path.join(DIST_DIR, 'thumbs'));
   if (fs.existsSync(OG_CARD_PKG)) {
     fs.copyFileSync(OG_CARD_PKG, path.join(DIST_DIR, 'og-card.png'));
   }
 
-  reportSizes(spriteManifest);
+  reportSizes();
 }
 
 async function buildSingleFile(outPath, counts) {
-  console.log(`[3/3] Packing double-click single-file preview -> ${outPath}`);
+  console.log(`[4/4] Packing double-click single-file preview -> ${outPath}`);
 
+  // Build classic IIFE bundle (works directly on file:// without module CORS restrictions!).
   const jsRes = await esbuild.build({
     entryPoints: [path.join(SITE_DIR, 'src', 'main.ts')],
     bundle: true,
     format: 'iife',
     target: 'es2020',
     minify: true,
+    define: { 'import.meta.url': '"http://deskpaw.local/"' },
     write: false,
   });
   const jsCode = jsRes.outputFiles[0].text;
 
+  // Build classic IIFE render worker so file:// preview can launch an OffscreenCanvas Blob Worker.
+  const workerRes = await esbuild.build({
+    entryPoints: [path.join(SITE_DIR, 'src', 'render-worker.ts')],
+    bundle: true,
+    format: 'iife',
+    target: 'es2020',
+    minify: true,
+    define: { 'import.meta.url': '"http://deskpaw.local/"' },
+    write: false,
+  });
+  const workerCodeSafe = workerRes.outputFiles[0].text.replaceAll('</script>', '<\\/script>');
+
+  // Inline all self-hosted WOFF2 fonts as data URIs into minified CSS.
   const cssRes = await esbuild.build({
     entryPoints: [path.join(SITE_DIR, 'src', 'style.css')],
     bundle: false,
@@ -251,31 +304,53 @@ async function buildSingleFile(outPath, counts) {
   for (const file of fs.readdirSync(fontsDir)) {
     if (!file.endsWith('.woff2')) continue;
     const b64 = fs.readFileSync(path.join(fontsDir, file)).toString('base64');
-    cssCode = cssCode.replaceAll(`./fonts/${file}`, `data:font/woff2;base64,${b64}`);
+    const dataUri = `data:font/woff2;base64,${b64}`;
+    cssCode = cssCode.replaceAll(`./fonts/${file}`, dataUri);
   }
 
-  const spriteManText = fs.readFileSync(path.join(SPRITES_PKG_DIR, 'manifest.json'), 'utf8').trim();
-  const spriteMan = JSON.parse(spriteManText);
-  const spriteScripts = [
-    `<script type="application/json" id="deskpaw-sprites-manifest">${spriteManText}</script>`,
-  ];
-  for (const [id, meta] of Object.entries(spriteMan.sheets)) {
-    const b64 = fs.readFileSync(path.join(SPRITES_PKG_DIR, meta.file)).toString('base64');
-    spriteScripts.push(`<script type="text/plain" data-sprite="${id}">${b64}</script>`);
+  // Inline ONLY curated character fallback PNGs as data URIs so offline/no-WebGL works on file:// too.
+  const curatedIds = new Set(loadDemoManifest().characters || []);
+  const fallbacksDir = path.join(PUBLIC_DIR, 'fallbacks');
+  const fallbackMap = {};
+  if (fs.existsSync(fallbacksDir)) {
+    for (const file of fs.readdirSync(fallbacksDir)) {
+      if (!file.endsWith('.png')) continue;
+      const id = file.replace(/\.png$/, '');
+      if (!curatedIds.has(id)) continue;
+      fallbackMap[id] = `data:image/png;base64,${fs.readFileSync(path.join(fallbacksDir, file)).toString('base64')}`;
+    }
   }
 
-  const thumbManText = fs.readFileSync(path.join(THUMBS_PKG_DIR, 'manifest.json'), 'utf8').trim();
-  const thumbMan = JSON.parse(thumbManText);
-  const thumbMime = thumbMan.file.endsWith('.webp') ? 'image/webp' : 'image/png';
-  const thumbUri = `data:${thumbMime};base64,${fs.readFileSync(path.join(THUMBS_PKG_DIR, thumbMan.file)).toString('base64')}`;
+  // Inline build-time thumbnail atlas as lazy text/plain scripts (not decoded until user approaches Playground).
+  const thumbsManifestPath = path.join(THUMBS_PKG_DIR, 'manifest.json');
+  let thumbsScripts = [];
+  let thumbsAddedBytes = 0;
+  if (fs.existsSync(thumbsManifestPath)) {
+    const manifestText = fs.readFileSync(thumbsManifestPath, 'utf8').trim();
+    const manifest = JSON.parse(manifestText);
+    const atlasPath = path.join(THUMBS_PKG_DIR, manifest.file);
+    const atlasMime = manifest.file.endsWith('.webp') ? 'image/webp' : 'image/png';
+    const atlasUri = `data:${atlasMime};base64,${fs.readFileSync(atlasPath).toString('base64')}`;
+    const s1 = `<script type="application/json" id="deskpaw-thumbs-manifest">${manifestText}</script>`;
+    const s2 = `<script type="text/plain" id="deskpaw-thumbs-uri">${atlasUri}</script>`;
+    thumbsScripts = [s1, s2];
+    thumbsAddedBytes = Buffer.byteLength(s1 + '\n' + s2, 'utf8');
+  }
+
+  const wasmB64 = fs.readFileSync(path.join(PKG_DIR, 'deskpaw_web_bg.wasm')).toString('base64');
 
   let html = renderIndexHtml(counts);
   html = html.replace('<link rel="stylesheet" href="./style.css" />', () => `<style>${cssCode}</style>`);
+  for (const [id, uri] of Object.entries(fallbackMap)) {
+    html = html.replaceAll(`./fallbacks/${id}.png`, uri);
+  }
+
   const safeJsCode = jsCode.replaceAll('</script>', '<\\/script>');
   const inlineScripts = [
-    ...spriteScripts,
-    `<script type="application/json" id="deskpaw-thumbs-manifest">${thumbManText}</script>`,
-    `<script type="text/plain" id="deskpaw-thumbs-uri">${thumbUri}</script>`,
+    `<script>window.__DESKPAW_FALLBACKS__=${JSON.stringify(fallbackMap)};</script>`,
+    `<script type="text/plain" id="deskpaw-wasm-b64">${wasmB64}</script>`,
+    `<script type="text/plain" id="deskpaw-worker-js">${workerCodeSafe}</script>`,
+    ...thumbsScripts,
     `<script>${safeJsCode}</script>`,
   ].join('\n');
   html = html.replace('<script type="module" src="./main.js"></script>', () => inlineScripts);
@@ -283,10 +358,12 @@ async function buildSingleFile(outPath, counts) {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, html, 'utf8');
   const bytes = fs.statSync(outPath).size;
-  console.log(`      Single-file HTML ready: ${(bytes / (1024 * 1024)).toFixed(2)} MB (${outPath})`);
+  console.log(
+    `      Single-file HTML ready: ${(bytes / (1024 * 1024)).toFixed(2)} MB (thumbnail atlas adds ${(thumbsAddedBytes / 1024).toFixed(1)} KB) (${outPath})`,
+  );
 }
 
-function reportSizes(spriteManifest) {
+function reportSizes() {
   const walk = (dir) => {
     const out = [];
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -296,48 +373,19 @@ function reportSizes(spriteManifest) {
     }
     return out;
   };
-
   let totalRaw = 0;
   let totalGzip = 0;
-  let spritesRaw = 0;
-  let fontsRaw = 0;
-  let coreRaw = 0;
-  let firstPaintRaw = 0;
-  let firstPaintGzip = 0;
-
-  const heroSheetFile = `sprites/${spriteManifest.sheets.marmalade__default.file}`;
-  const firstPaintSet = new Set([
-    'index.html',
-    'style.css',
-    'main.js',
-    'sprites/manifest.json',
-    heroSheetFile,
-  ]);
-
+  console.log('      Asset sizes in site/dist/:');
   for (const file of walk(DIST_DIR).sort()) {
-    const rel = path.relative(DIST_DIR, file).split(path.sep).join('/');
+    const rel = path.relative(DIST_DIR, file);
     if (rel.endsWith('.txt') || rel.endsWith('.md')) continue;
     const buf = fs.readFileSync(file);
     const gz = zlib.gzipSync(buf, { level: 9 }).length;
     totalRaw += buf.length;
     totalGzip += gz;
-    if (rel.startsWith('sprites/')) spritesRaw += buf.length;
-    else if (rel.startsWith('fonts/')) fontsRaw += buf.length;
-    else coreRaw += buf.length;
-
-    if (firstPaintSet.has(rel) || rel.startsWith('fonts/')) {
-      firstPaintRaw += buf.length;
-      firstPaintGzip += gz;
-    }
+    console.log(`        ${rel.padEnd(36)} raw ${(buf.length / 1024).toFixed(1).padStart(7)} KB | gzip ${(gz / 1024).toFixed(1).padStart(7)} KB`);
   }
-
-  const heroSheetBytes = fs.statSync(path.join(DIST_DIR, heroSheetFile)).size;
-  console.log('      Asset summary in site/dist/:');
-  console.log(`        Hero first-paint (HTML+CSS+JS+fonts+marmalade): raw ${(firstPaintRaw / 1024).toFixed(1)} KB | gzip ${(firstPaintGzip / 1024).toFixed(1)} KB (hero sprite ${(heroSheetBytes / 1024).toFixed(1)} KB)`);
-  console.log(`        Core (HTML+CSS+JS+thumbs):                      raw ${(coreRaw / 1024).toFixed(1)} KB`);
-  console.log(`        Fonts (WOFF2):                                  raw ${(fontsRaw / 1024).toFixed(1)} KB`);
-  console.log(`        All ${Object.keys(spriteManifest.sheets).length} sprite sheets:                         raw ${(spritesRaw / 1024).toFixed(1)} KB`);
-  console.log(`      TOTAL site/dist (excl. licenses): raw ${(totalRaw / 1024).toFixed(1)} KB | gzip ${(totalGzip / 1024).toFixed(1)} KB`);
+  console.log(`      TOTAL (excl. licenses): raw ${(totalRaw / 1024).toFixed(1)} KB | gzip ${(totalGzip / 1024).toFixed(1)} KB`);
 }
 
 function serveDist() {
@@ -345,6 +393,7 @@ function serveDist() {
     '.html': 'text/html; charset=utf-8',
     '.js': 'application/javascript; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
+    '.wasm': 'application/wasm',
     '.woff2': 'font/woff2',
     '.png': 'image/png',
     '.webp': 'image/webp',
@@ -368,9 +417,12 @@ function serveDist() {
 }
 
 async function main() {
-  const spriteManifest = await buildSprites();
-  const counts = writeCatalogCounts(spriteManifest);
-  await buildDist(counts, spriteManifest);
+  if (!skipWasm) {
+    buildWasm();
+  }
+  buildThumbs();
+  const counts = await generateCatalogCounts();
+  await buildDist(counts);
   if (singleFileOut) {
     await buildSingleFile(singleFileOut, counts);
   }
