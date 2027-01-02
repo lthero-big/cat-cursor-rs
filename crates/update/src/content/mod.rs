@@ -16,7 +16,112 @@ pub struct Store {
     builtin: Version,
 }
 
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone)]
+pub struct Item {
+    pub kind: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+}
+pub const SIDE: u32 = 56;
+pub const ICON_LEN: usize = 128 + (SIDE * SIDE) as usize;
+impl Item {
+    pub fn pixels(&self) -> Result<Vec<u8>> {
+        if self.icon.len() != ICON_LEN {
+            return Err(Error::Corrupt);
+        }
+        let mut digits = self.icon.bytes().map(|b| (b as char).to_digit(16).map(|v| v as u8).ok_or(Error::Corrupt));
+        let mut palette = [[0; 4]; 16];
+        for byte in palette.iter_mut().flatten() {
+            *byte = digits.next().unwrap()? * 16 + digits.next().unwrap()?;
+        }
+        let mut pixels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+        for index in digits {
+            pixels.extend(palette[index? as usize]);
+        }
+        Ok(pixels)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub version: Version,
+    pub size: u64,
+    pub summary: String,
+    pub total: usize,
+    pub images: Vec<Vec<u8>>,
+    pub first_kind: String,
+}
+impl Catalog {
+    // 打包和跨版本比较共用同一套标识。声音按组统计，脚印的两种资源各有自己的命名空间。
+    fn ids(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        self.characters.iter().map(|c| ("animal", c.id.clone()))
+            .chain(self.wardrobe.items().iter().map(|g| ("outfit", g.id.clone())))
+            .chain(self.moves.items().iter().map(|m| ("move", m.id().into())))
+            .chain(self.sets.items().iter().map(|s| ("set", s.id.clone())))
+            .chain(self.sounds.groups().iter().map(|s| ("sound", s.id.clone())))
+            .chain(self.toys.items().iter().map(|t| ("toy", t.id().into())))
+            .chain(self.footprints.shapes().iter().map(|s| ("track", format!("shape:{}", s.id))))
+            .chain(self.footprints.surfaces().iter().map(|s| ("track", format!("surface:{}", s.id))))
+    }
+
+    pub fn inventory(&self) -> Vec<Item> {
+        let base: std::collections::HashSet<_> = Self::builtin().ids().collect();
+        self.ids().filter(|key| !base.contains(key))
+            .map(|(kind, id)| Item { kind: kind.into(), id, icon: String::new() }).collect()
+    }
+}
+
+impl Offer {
+    fn new(m: &Manifest, current: Option<&Catalog>) -> Result<Self> {
+        let mut owned: std::collections::HashSet<_> = match current {
+            Some(c) => c.ids().collect(),
+            None => Catalog::builtin().ids().collect(),
+        };
+        let mut images = vec![];
+        let mut parts = vec![];
+        let mut total = 0;
+        let mut first_kind = String::new();
+        for (kind, label) in [
+            ("animal", "个动物"),
+            ("outfit", "件衣服"),
+            ("move", "个小动作"),
+            ("set", "套搭配"),
+            ("sound", "个声音"),
+            ("toy", "个玩具"),
+            ("track", "种脚印"),
+        ] {
+            let mut n = 0;
+            for item in m.inventory.iter().filter(|i| i.kind == kind) {
+                if !owned.insert((kind, item.id.clone())) {
+                    continue;
+                }
+                if first_kind.is_empty() {
+                    first_kind = kind.into();
+                }
+                n += 1;
+                if !item.icon.is_empty() && images.len() < 4 {
+                    images.push(item.pixels()?);
+                }
+            }
+            if n > 0 {
+                parts.push(format!("{n} {label}"));
+                total += n;
+            }
+        }
+        let summary = if total == 0 {
+            "内容修订".into()
+        } else if parts.len() > 2 {
+            format!("新增{}等 {total} 项", parts[0])
+        } else {
+            format!("新增 {}", parts.join("、"))
+        };
+        Ok(Self { version: m.version, size: m.size, summary, total, images, first_kind })
+    }
+}
+
 pub enum Status {
+    Available(Offer),
     /// 尚未发布过内容包（清单 404），不属于失败。
     NoRelease,
     Current,
@@ -91,17 +196,47 @@ impl Store {
     }
 
     pub fn refresh(&self, http: &dyn Http) -> Result<Status> {
+        self.refresh_with(http, |_| true, |_, _| true)
+    }
+
+    pub fn notified(&self, v: Version) -> bool {
+        let mut saved = String::new();
+        File::open(self.updater.path("notified")).and_then(|f| f.take(33).read_to_string(&mut saved)).is_ok()
+            && saved == v.to_string()
+    }
+    pub fn mark_notified(&self, v: Version) -> Result<()> {
+        let _lock = self.updater.lock()?;
+        write_atomic(&self.updater.path("notified"), v.to_string().as_bytes())?;
+        Ok(())
+    }
+    /// 验签和本地比较完成后才调用 approve。返回 false 只给出清单预览。
+    /// progress 返回 false 时停止接收，提交前还会再检查一次。
+    pub fn refresh_with(
+        &self,
+        http: &dyn Http,
+        approve: impl FnOnce(&Offer) -> bool,
+        mut progress: impl FnMut(u64, u64) -> bool,
+    ) -> Result<Status> {
         let u = &self.updater;
         let (signed, m) = match u.fetch_manifest(http, NAME) {
             Err(Error::Http(404)) => return Ok(Status::NoRelease),
             other => other?,
         };
         let minimum = Self::minimum(&m)?;
-        if self.load().is_some_and(|c| c.version >= m.version) {
+        let current = self.load();
+        if current.as_ref().is_some_and(|c| c.version >= m.version) {
             return Ok(Status::Current);
         }
         if minimum > u.config.current {
             return Ok(Status::RequiresSoftware(minimum));
+        }
+        let offer = Offer::new(&m, current.as_ref())?;
+        drop(current);
+        if !approve(&offer) {
+            return Ok(Status::Available(offer));
+        }
+        if !progress(0, m.size) {
+            return Err(Error::Interrupted);
         }
         self.check_writable()?;
 
@@ -114,6 +249,9 @@ impl Store {
                 return Err(Error::Corrupt);
             }
             record.extend(chunk);
+            if !progress((record.len() - start) as u64, m.size) {
+                return Err(Error::Interrupted);
+            }
             Ok(())
         })?;
         let body = &record[start..];
@@ -132,6 +270,9 @@ impl Store {
             Some((i, _)) => 1 - i,
             None => 0,
         };
+        if !progress(m.size, m.size) {
+            return Err(Error::Interrupted);
+        }
         write_atomic(&u.path(SLOTS[target]), &record)?;
         Ok(Status::Installed(catalog))
     }

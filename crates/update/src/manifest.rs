@@ -55,6 +55,8 @@ pub(crate) struct Manifest {
     pub file: String,
     pub size: u64,
     pub sha256: String,
+    #[serde(default)]
+    pub inventory: Vec<crate::content::Item>,
     pub minimum: Option<Version>,
 }
 

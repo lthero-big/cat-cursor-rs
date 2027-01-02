@@ -1,5 +1,6 @@
 use super::*;
 use paint::*;
+pub const LABELS: [&str; 6] = ["显示 / 隐藏宠物", "打开设置", "切换跟随 / 桌宠", "喂食", "丢毛线球", "随机换装"];
 const GROUPS: &[(&str, &[(Field, &str)])] = &[
     (
         "显示",
@@ -26,25 +27,53 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
         ],
     ),
     ("声音", &[(Audio, "音效"), (Volume, "音量"), (ClickSound, "点击声")]),
+    (
+        "快捷键",
+        &[
+            (Shortcut(0), LABELS[0]),
+            (Shortcut(1), LABELS[1]),
+            (Shortcut(2), LABELS[2]),
+            (Shortcut(3), LABELS[3]),
+            (Shortcut(4), LABELS[4]),
+            (Shortcut(5), LABELS[5]),
+        ],
+    ),
     ("启动", &[(Autostart, "开机自动启动"), (Startup, "启动时打开设置")]),
-    ("更新", &[(AutoUpdate, "自动更新"), (Version, "版本与状态")]),
+    (
+        "更新",
+        &[(AutoUpdate, "自动更新"), (AutoContent, "自动下载新内容"), (ContentRow, "内容更新"), (Version, "软件更新")],
+    ),
 ];
-fn row_span(f: Field) -> i32 {
-    if matches!(f, Tracks | Version) { 2 } else { 1 }
+fn track_rows(footprints: &cat_core::FootprintLibrary) -> i32 {
+    (1 + footprints.surfaces().len()).div_ceil(6).max(1) as i32
 }
-pub fn overflow() -> i32 {
+fn row_span(f: Field, footprints: &cat_core::FootprintLibrary) -> i32 {
+    match f {
+        Tracks => 2 * track_rows(footprints),
+        ContentRow | Version => 2,
+        _ => 1,
+    }
+}
+pub fn overflow(footprints: &cat_core::FootprintLibrary) -> i32 {
     let total: i32 = GROUPS
         .iter()
-        .map(|(_, rows)| 1 + rows.iter().map(|(f, _)| row_span(*f)).sum::<i32>())
+        .map(|(_, rows)| 1 + rows.iter().map(|(f, _)| row_span(*f, footprints)).sum::<i32>())
         .sum();
     (total - 10).max(0)
 }
-pub fn field_enabled(f: Field, c: &Character, s: &Settings, info: &crate::update::UpdateInfo) -> bool {
+pub fn field_enabled(
+    f: Field,
+    c: &Character,
+    s: &Settings,
+    info: &crate::update::UpdateInfo,
+    footprints: &cat_core::FootprintLibrary,
+) -> bool {
     let dressable = !matches!(c.look, Look::Picture(_));
     match f {
         AutoUpdate => info.enabled(),
+        AutoContent => info.enabled() && s.auto_update,
         Dot => s.hide_pointer,
-        TrackTime => s.track_seconds().is_some(),
+        TrackTime => s.track != cat_settings::Track::Off && footprints.has_surface(s.track.as_str()),
         Volume | ClickSound => s.sounds,
         OutlineWidth => dressable,
         OutlineColor => dressable && s.outline_width > 0.,
@@ -52,7 +81,7 @@ pub fn field_enabled(f: Field, c: &Character, s: &Settings, info: &crate::update
     }
 }
 /// 返回设置项在列表中的逻辑行号，用于 Tab 跳转时自动滚动到可见范围。
-pub fn field_row(target: Field) -> Option<i32> {
+pub fn field_row(target: Field, footprints: &cat_core::FootprintLibrary) -> Option<i32> {
     let mut row = 0;
     for &(_, fields) in GROUPS {
         row += 1;
@@ -60,17 +89,22 @@ pub fn field_row(target: Field) -> Option<i32> {
             if f == target {
                 return Some(row);
             }
-            row += row_span(f);
+            row += row_span(f, footprints);
         }
     }
     None
 }
 /// 按界面显示顺序返回所有当前可用的数值输入项（滑动条与步进器）。
-pub fn numeric_fields(c: &Character, s: &Settings, info: &crate::update::UpdateInfo) -> Vec<Field> {
+pub fn numeric_fields(
+    c: &Character,
+    s: &Settings,
+    info: &crate::update::UpdateInfo,
+    footprints: &cat_core::FootprintLibrary,
+) -> Vec<Field> {
     GROUPS
         .iter()
         .flat_map(|(_, fields)| fields.iter().map(|(f, _)| *f))
-        .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, info))
+        .filter(|&f| input::numeric_spec(f).is_some() && field_enabled(f, c, s, info, footprints))
         .collect()
 }
 pub const CHAR_TOP: i32 = 286;
@@ -103,9 +137,8 @@ fn coat_panel(p: &mut Canvas, c: &Character, s: &Settings, coat_slot: usize) {
 
     let active_k = coat_slot.min(slots.len() - 1);
     let active_slot = slots[active_k];
-    let slot_color = |slot: &cat_core::ColorSlot| {
-        s.coat_hex(&c.id, slot.key).unwrap_or_else(|| wardrobe::hex(slot.default))
-    };
+    let slot_color =
+        |slot: &cat_core::ColorSlot| s.coat_hex(&c.id, slot.key).unwrap_or_else(|| wardrobe::hex(slot.default));
     let active_color = slot_color(&active_slot);
     let has_custom = s.has_coat_override(&c.id);
 
@@ -190,6 +223,7 @@ impl Studio {
         p.hits.clear();
         self.move_stage = None;
         self.move_cards.clear();
+        self.wardrobe_cards.clear();
         p.rect(0, 0, 960, 640, 0, PAPER);
         let dressable = !matches!(c.look, Look::Picture(_));
         let char_filter = active_category(s, &self.all);
@@ -225,7 +259,19 @@ impl Studio {
             wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
         } else if self.page == PAGE_WARDROBE && dressable {
             // 滚动的内容先画，再用标题栏盖住
-            let max = wardrobe::paint(p, c, &self.wardrobe, s, o, self.slot, self.head_group, &mut self.scroll);
+            let max = wardrobe::paint(
+                p,
+                c,
+                &self.wardrobe,
+                &self.sets,
+                s,
+                o,
+                self.slot,
+                self.head_group,
+                self.hovered_wardrobe,
+                &mut self.wardrobe_cards,
+                &mut self.scroll,
+            );
             p.cover(320, wardrobe::TOP);
             wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
         } else if self.page == PAGE_ACTIONS {
@@ -235,12 +281,14 @@ impl Studio {
                 p,
                 c,
                 &self.wardrobe,
+                &self.moves,
+                &self.toys,
                 s,
                 o,
                 &coat,
                 outline,
-                self.hovered_move,
-                self.move_play.map(MovePlay::kind),
+                self.hovered_move.as_deref(),
+                self.move_play.as_ref().map(MovePlay::id),
                 &mut self.scroll,
             );
             self.move_stage = stage;
@@ -314,7 +362,7 @@ impl Studio {
         }
         p.text(-921, 34, "×", 24, INK, false);
         p.hit(896, 8, 52, 52, Close);
-        preview(p, c, s.follow_cursor);
+        self.preview.paint_panel(p, s.follow_cursor);
         p.text(344, 113, ["选择角色", "我的衣柜", "动作", "设置"][self.page], 23, INK, true);
         match self.page {
             PAGE_CHARACTERS => {
@@ -349,8 +397,8 @@ impl Studio {
                 p.button(580, 388, 120, "选择角色", Page(PAGE_CHARACTERS), true);
             }
             PAGE_ACTIONS => {
-                let total = cat_core::IdleMove::SPECS.len();
-                let enabled = cat_core::IdleMove::SPECS.iter().filter(|spec| s.idle_move_enabled(spec.id)).count();
+                let total = self.moves.items().len();
+                let enabled = self.moves.items().iter().filter(|mv| s.idle_move_enabled(mv.id())).count();
                 let summary = if !s.idle_moves {
                     "闲置小动作已关闭".to_owned()
                 } else if enabled == 0 {
@@ -360,7 +408,17 @@ impl Studio {
                 };
                 p.text_fit(408, 115, 520, &summary, 14, MUTED, false);
             }
-            _ => preferences(p, c, s, self.scroll, &self.update, &self.autostart, self.numeric_edit.as_mut()),
+            _ => preferences(
+                p,
+                c,
+                s,
+                &self.footprints,
+                self.scroll,
+                &self.update,
+                &self.autostart,
+                &self.shortcuts,
+                self.numeric_edit.as_mut(),
+            ),
         }
         match self.popup {
             Some(a) => wardrobe::popup(
@@ -376,6 +434,7 @@ impl Studio {
             ),
             None => (),
         }
+        self.preview.paint_zoom_overlay(p);
     }
 }
 pub fn logo(p: &mut Canvas, x: i32, y: i32) {
@@ -384,56 +443,16 @@ pub fn logo(p: &mut Canvas, x: i32, y: i32) {
         p.dot(x + a, y + b, r, WHITE)
     }
 }
-fn preview(p: &mut Canvas, c: &Character, follow: bool) {
-    p.rect(24, 92, 288, 524, 22, 0xffe9d7);
-    for (x, y) in [(65, 195), (245, 242), (216, 173)] {
-        for (a, b, r) in [(0, 0, 11), (13, -5, 13), (26, 1, 9)] {
-            p.dot(x + a, y + b, r, 0xfff8ed)
-        }
-        p.rect(x - 5, y, 36, 10, 5, 0xfff8ed)
-    }
-    for (x, y, r) in [(78, 260, 8), (244, 307, 6), (117, 167, 5), (201, 216, 7), (54, 324, 4)] {
-        let [x, y, r] = [x, y, r].map(|v| v as f32);
-        let star = |i: usize| {
-            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-            let r = if i % 2 == 0 { r } else { r * 0.3 };
-            (x + r * c, y + r * s)
-        };
-        p.fill((0..8).map(star), 0xe99452)
-    }
-    for (top, middle, flat, color) in [(359, 130, 750, 0xfad5b7), (378, 188, 950, 0xfff3df)] {
-        let hill = (24..=312).map(|x| (x as f32, top as f32 + ((x - middle) * (x - middle)) as f32 / flat as f32));
-        p.fill(hill.chain([(312., 470.), (24., 470.)]), color)
-    }
-    p.rect(24, 415, 288, 201, 22, 0xfff3df);
-    let ground = (0..64).map(|i| (i as f32 * std::f32::consts::TAU / 64.).sin_cos());
-    // 图片角色自带影子
-    if !matches!(c.look, Look::Picture(_)) {
-        p.fill(ground.map(|(s, c)| (168. + 80. * c, 399. + 10. * s)), 0xeed1ac);
-    }
-    for (x, y) in [(57, 410), (262, 421), (278, 396), (88, 436)] {
-        for (a, b) in [(0, 4), (0, -4), (-4, 0), (4, 0)] {
-            p.dot(x + a, y + b, 3, WHITE)
-        }
-        p.dot(x, y, 2, 0xedac48)
-    }
-    p.rect(44, 112, 86, 28, 14, 0xfffaf3);
-    p.dot(59, 126, 4, 0x488b70);
-    p.text(70, 126, "实时预览", 12, MUTED, true);
-    p.text(-168, 485, name(c), 24, INK, true);
-    p.rect(108, 549, 120, 36, 18, 0xffe3c8);
-    let brown = 0x994c2c;
-    let pointer = [(126, 559), (129, 575), (133, 570), (137, 576), (140, 574), (136, 568), (142, 566), (126, 559)];
-    p.line(&pointer, brown);
-    p.text(-180, 567, if follow { "跟随光标" } else { "桌面宠物" }, 14, brown, true)
-}
+#[allow(clippy::too_many_arguments)]
 fn preferences(
     p: &mut Canvas,
     c: &Character,
     s: &Settings,
+    footprints: &cat_core::FootprintLibrary,
     scroll: i32,
     info: &crate::update::UpdateInfo,
     autostart: &crate::autostart::AutostartState,
+    shortcuts: &Shortcuts,
     mut active: Option<&mut input::NumericEdit>,
 ) {
     p.rect(683, 93, 253, 42, 12, EDGE);
@@ -446,19 +465,45 @@ fn preferences(
         p.text(-x - 60, 114, label, 15, if on { RED } else { MUTED }, true);
         p.hit(x, 97, 121, 34, Follow(j == 0))
     }
-    wardrobe::bar(p, 150, 460, scroll * 46, overflow() * 46);
+    wardrobe::bar(p, 150, 460, scroll * 46, overflow(footprints) * 46);
     let mut row = -scroll;
     for &(group, fields) in GROUPS {
         if (0..10).contains(&row) {
-            p.text(348, 172 + 46 * row, group, 16, INK, true)
+            let y = 172 + 46 * row;
+            p.text(348, y, group, 16, INK, true);
+            if group == "更新" {
+                let active = info.button().1 && !matches!(info.content, crate::update::ContentStatus::Downloading(_));
+                let label = "检查更新";
+                p.text(
+                    916 - p.measure(label, 14, true).ceil() as i32,
+                    y,
+                    label,
+                    14,
+                    if active { RED } else { MUTED },
+                    true,
+                );
+                if active {
+                    p.hit(816, y - 18, 100, 36, CheckUpdate);
+                }
+            } else if group == "快捷键" {
+                p.text(
+                    438,
+                    172 + 46 * row,
+                    "点击按键录制，Esc 取消 · Ctrl / Alt / Win + 按键，或 F1–F12",
+                    14,
+                    MUTED,
+                    false,
+                );
+            }
         }
         row += 1;
         for &(f, label) in fields {
             let y = 172 + row * 46;
-            let tall = row_span(f) == 2;
-            // 两行高的卡片只在完整可见时接受点击。
-            row += row_span(f);
-            if tall && y > 563 {
+            let span = row_span(f, footprints);
+            let tall = span >= 2;
+            // 多行高的卡片只在完整可见时接受点击。
+            row += span;
+            if tall && y + (span - 2) * 46 > 563 {
                 continue;
             }
             if !(150..610).contains(&y) {
@@ -467,18 +512,56 @@ fn preferences(
             let enabled = if f == Autostart {
                 autostart.supported
             } else {
-                field_enabled(f, c, s, info)
+                field_enabled(f, c, s, info, footprints)
             };
             let col = if enabled { INK } else { 0xb6aca5 };
-            let card_h = if tall { 90 } else { 44 };
+            let card_h = span * 46 - 2;
             let label_y = if tall { y + 23 } else { y };
             p.rect(344, y - 22, 592, card_h, 10, WHITE);
-            if f != Version {
+            if !matches!(f, Version | ContentRow) {
                 p.text(365, label_y, label, 15, col, false);
             }
             match f {
+                Shortcut(i) => {
+                    let recording = shortcuts.recording == Some(i);
+                    let error = shortcuts.error.as_ref().filter(|(j, _)| *j == i);
+                    let label = if recording {
+                        "请按组合键 · Esc 取消".into()
+                    } else if let Some((_, msg)) = error {
+                        msg.clone()
+                    } else {
+                        let mut name = s.hotkeys[i].map(crate::platform::key_name).unwrap_or_else(|| "未设置".into());
+                        if shortcuts.busy[i] {
+                            name.push_str(" · 被占用");
+                        }
+                        name
+                    };
+                    p.rect(502, y - 17, 266, 34, 10, if recording { RED } else { 0xfbf5ef });
+                    p.text_fit(
+                        514,
+                        y,
+                        242,
+                        &label,
+                        14,
+                        if recording {
+                            WHITE
+                        } else if error.is_some() || shortcuts.busy[i] {
+                            RED
+                        } else {
+                            INK
+                        },
+                        true,
+                    );
+                    p.hit(502, y - 17, 266, 34, Record(i));
+                    if s.hotkeys[i].is_some() {
+                        p.button(780, y - 17, 56, "清除", Bind(i, None), false);
+                    }
+                    if let Some(default) = cat_settings::DEFAULT_KEYS[i] {
+                        p.button(844, y - 17, 82, "恢复默认", Bind(i, Some(default)), false);
+                    }
+                }
                 Size | Opacity | OutlineWidth | Volume | TrackTime => {
-                    input::slider_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
+                    input::slider_row(p, y, input::numeric_spec(f).unwrap(), s, footprints, enabled, active.as_deref_mut());
                 }
                 OutlineColor => {
                     const OUTLINE_COLORS: [u32; 8] =
@@ -524,7 +607,7 @@ fn preferences(
                     }
                 }
                 Speed | SleepWait | FallWait => {
-                    input::stepper_row(p, y, input::numeric_spec(f).unwrap(), s, enabled, active.as_deref_mut());
+                    input::stepper_row(p, y, input::numeric_spec(f).unwrap(), s, footprints, enabled, active.as_deref_mut());
                 }
                 Chase => {
                     p.rect(755, y - 17, 161, 34, 10, EDGE);
@@ -539,26 +622,34 @@ fn preferences(
                     }
                 }
                 Tracks => {
-                    use cat_settings::Track::*;
-                    for (i, (mode, name)) in
-                        [(Off, "关闭"), (Snow, "雪地"), (Wet, "湿"), (Mud, "泥")].into_iter().enumerate()
-                    {
-                        let x = 454 + 78 * i as i32;
-                        let on = s.track == mode;
-                        p.panel(x, y - 16, 72, 78, on);
-                        if mode == Off {
-                            p.none(x + 36, y + 11, 14)
+                    let total = 1 + footprints.surfaces().len();
+                    for i in 0..total {
+                        let col = (i % 6) as i32;
+                        let trow = (i / 6) as i32;
+                        let x = 454 + 78 * col;
+                        let cy = y - 16 + trow * 86;
+                        let (name, on) = if i == 0 {
+                            ("关闭", s.track == cat_settings::Track::Off)
                         } else {
-                            p.track(mode, x + 36, y + 11)
+                            let surf = &footprints.surfaces()[i - 1];
+                            (surf.name.as_str(), s.track.as_str() == surf.id)
+                        };
+                        p.panel(x, cy, 72, 78, on);
+                        if i == 0 {
+                            p.none(x + 36, cy + 27, 14);
+                        } else {
+                            p.track(&footprints.surfaces()[i - 1], footprints, x + 36, cy + 27);
                         }
-                        p.text(-x - 36, y + 45, name, 13, if on { RED } else { INK }, on);
+                        let wide = p.measure(name, 13, on);
+                        let font_size = if wide > 64. { ((13. * 64. / wide).floor() as i32).max(10) } else { 13 };
+                        p.text(-x - 36, cy + 61, name, font_size, if on { RED } else { INK }, on);
                         if on {
-                            p.check(x + 63, y - 7)
+                            p.check(x + 63, cy + 9);
                         }
-                        p.hit(x, y - 16, 72, 78, TrackPick(mode));
+                        p.hit(x, cy, 72, 78, TrackPick(i));
                     }
                 }
-                Version => {
+                Version | ContentRow => {
                     use crate::update::Tone;
                     let tone_color = |tone: Tone| match tone {
                         Tone::Muted => MUTED,
@@ -566,30 +657,54 @@ fn preferences(
                         Tone::Ok => input::OK_GREEN,
                         Tone::Error => input::ERROR,
                     };
-                    let (sw_text, sw_tone) = info.software.row_label();
-                    let (ct_text, ct_tone) = info.content.row_label();
-                    let content_ver = info.content_version.to_string();
-                    p.text(365, y + 2, "软件", 15, INK, false);
-                    p.text(456, y + 2, crate::update::VERSION, 14, MUTED, false);
-                    p.text_fit(510, y + 2, 234, &sw_text, 13, tone_color(sw_tone), false);
-                    p.rect(365, y + 23, 378, 1, 0, EDGE);
-                    p.text(365, y + 44, "衣服与动物", 15, INK, false);
-                    p.text(456, y + 44, &content_ver, 14, MUTED, false);
-                    p.text_fit(510, y + 44, 234, &ct_text, 13, tone_color(ct_tone), false);
-                    let (btn_text, active, is_install) = info.button();
-                    if active {
-                        let action = if is_install { InstallUpdate } else { CheckUpdate };
-                        p.button(758, y + 6, 160, &btn_text, action, true);
+                    use crate::update::{ContentStatus as C, Status};
+                    let ct = f == ContentRow;
+                    let (text, tone) = if ct { info.content.row_label() } else { info.software.row_label() };
+                    let version = if ct { info.content_version.to_string() } else { crate::update::VERSION.into() };
+                    p.text(365, y + 2, label, 15, INK, true);
+                    p.text(455, y + 2, &version, 13, MUTED, false);
+                    p.text_fit(365, y + 43, 420, &text, 14, tone_color(tone), false);
+                    if ct {
+                        if let Some(button) = info.content.action() {
+                            p.button(804, y + 6, 112, button, ContentAction, true);
+                        }
+                        if let C::Downloading(pct) = info.content {
+                            p.rect(365, y + 58, 400, 4, 2, EDGE);
+                            if pct > 0 {
+                                p.rect(365, y + 58, 4 * pct as i32, 4, 2, RED);
+                            }
+                        }
                     } else {
-                        p.rect(758, y + 6, 160, 34, 11, TILE);
-                        p.text(-838, y + 23, &btn_text, 13, MUTED, false);
+                        let hint = if s.auto_update { "自动下载，下次启动时生效" } else { "手动检查后可重启更新" };
+                        p.text(540, y + 2, hint, 13, MUTED, false);
+                        if matches!(info.software, Status::Ready(_)) {
+                            p.button(804, y + 6, 112, "重启更新", InstallUpdate, false);
+                        }
+                        if matches!(info.software, Status::Manual(_)) {
+                            p.button(804, y + 6, 112, "手动下载", CheckUpdate, false);
+                        }
                     }
                 }
                 _ => {
                     if f == Keys {
                         p.text(565, y, "只看大致区域，不记录按了什么键。", 14, MUTED, false);
                     } else if f == AutoUpdate {
-                        p.text(565, y, "同时检查软件与衣服和动物", 14, MUTED, false);
+                        p.text(565, y, "自动检查软件和新内容", 14, MUTED, false);
+                    } else if f == AutoContent {
+                        p.text(
+                            565,
+                            y,
+                            if !s.auto_update {
+                                "已关闭自动检查"
+                            } else if s.auto_content {
+                                "自动下载并生效，完成后提醒"
+                            } else {
+                                "先提醒，点击更新后再下载"
+                            },
+                            14,
+                            MUTED,
+                            false,
+                        );
                     } else if f == Autostart {
                         if let Some(err) = &autostart.error {
                             p.text_fit(565, y, 292, err, 13, input::ERROR, false);
@@ -603,6 +718,7 @@ fn preferences(
                     }
                     let on = match f {
                         AutoUpdate => s.auto_update,
+                        AutoContent => s.auto_content,
                         Nap => s.naps,
                         Hide => s.hide_pointer,
                         Dot => s.show_dot,

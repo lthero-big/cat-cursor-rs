@@ -31,7 +31,7 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 fn fonts() -> FontSet {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/DejaVuSans-Bold.ttf");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/DejaVuSans-Bold-subset.ttf");
     FontSet::new().with_font(FontData::from_file(path, 0).unwrap())
 }
 
@@ -124,5 +124,5 @@ fn playing_does_not_allocate_pictures() {
     }
 }
 const MAX_COUNT: u32 = 570;
-/// 毛线球花纹要用一张单通道遮罩，约 110 KB；整张图片是 438 KB。
-const MAX_SIZE: usize = 120_000;
+/// 1.44 倍缩放时，玩具遮罩约 110 KB。预热后只能申请小块绘制数据。
+const MAX_SIZE: usize = 16_384;

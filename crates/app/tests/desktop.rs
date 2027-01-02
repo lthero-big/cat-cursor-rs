@@ -762,6 +762,90 @@ fn choose_menu(owner: HWND, pet: bool, row: i32) {
     pump(Duration::from_millis(250));
 }
 
+fn custom_hotkeys(own: &[[u8; 4]]) {
+    use cat_settings::{Hotkey, Store};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("DeskPaw");
+    measure_windows_startup(Path::new(EXE), root.path(), "keys-default", "midnight", false, false, own);
+    let mut store = Store::open(&dir).unwrap();
+    store.update(|s| {
+        s.auto_update = false;
+        s.open_settings_on_start = false;
+        for (i, k) in s.hotkeys.iter_mut().enumerate().skip(1) {
+            *k = Some(Hotkey { mods: 7, vk: b'0' + i as u8 });
+        }
+    }).unwrap();
+    store.flush().unwrap();
+    drop(store);
+    measure_windows_startup(Path::new(EXE), root.path(), "keys-six", "midnight", false, false, own);
+    let combo = |n: u16| {
+        let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VIRTUAL_KEY(48 + n)];
+        let down = keys.iter().map(|k| key(*k, false));
+        let up = keys.iter().rev().map(|k| key(*k, true));
+        send(&down.chain(up).collect::<Vec<_>>());
+    };
+    let mut child = launch_in(root.path(), "layered", own);
+    combo(1);
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    let first = studio_shown(&mut child, "keys-open");
+    click_studio(704, 34);
+    wait_for("快捷键设置页", 60, || differs(&studio_page("keys-top"), &first) > 10);
+    let top = studio_page("keys-top");
+    let down = WPARAM(((-120 * 21i32) << 16) as u32 as usize);
+    unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
+    wait_for("快捷键分组", 60, || differs(&studio_page("keys-group"), &top) > 2);
+    let group = studio_page("keys-group");
+    click_studio(620, 218);
+    wait_for("录制快捷键", 10, || differs(&studio_page("keys-record"), &group) > 1);
+    combo(2);
+    pump(Duration::from_millis(500));
+    assert_ne!(arrow(), own, "录制时误触发切换跟随");
+    click_studio(620, 218);
+    pump(Duration::from_millis(300));
+    send(&[key(VK_F8, false), key(VK_F8, true)]);
+    wait_for("新键保存", 10, || {
+        std::fs::read(dir.join("settings.json")).ok()
+            .and_then(|b| serde_json::from_slice::<cat_settings::Settings>(&b).ok())
+            .is_some_and(|s| s.hotkeys[0] == Some(Hotkey { mods: 0, vk: 119 }))
+    });
+    unsafe { PostMessageW(studio(), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    wait_for("关闭设置", 10, || studio().is_none());
+    press_hotkey();
+    pump(Duration::from_millis(400));
+    assert!(overlay().is_some(), "旧键仍生效");
+    let toggle = || send(&[key(VK_F8, false), key(VK_F8, true)]);
+    toggle();
+    wait_for("新键隐藏", 5, || overlay().is_none());
+    toggle();
+    wait_for("新键恢复", 5, || overlay().is_some());
+    combo(2);
+    wait_for("切换为桌宠", 5, || arrow() == own);
+    combo(3);
+    let food = || unsafe { FindWindowW(w!("DeskPawFood"), None) }.is_ok_and(|w| unsafe { IsWindowVisible(w) }.as_bool());
+    wait_for("快捷键喂食", 5, food);
+    wait_for("进食结束", 30, || !food());
+    combo(4);
+    wait_for("快捷键扔球", 5, || unsafe { FindWindowW(w!("DeskPawYarn"), None) }
+        .is_ok_and(|w| unsafe { IsWindowVisible(w) }.as_bool()));
+    combo(5);
+    pump(Duration::from_millis(300));
+    combo(2);
+    wait_for("恢复跟随", 5, || arrow() != own);
+    pump(Duration::from_millis(500));
+    quit(child, own, "快捷键退出");
+    assert!(!Store::open(&dir).unwrap().settings().outfits.is_empty());
+    // 模拟其他应用占用已保存的快捷键，验证退出释放、启动降级和其余功能。
+    unsafe { RegisterHotKey(None, 77, HOT_KEY_MODIFIERS(0), 119) }.unwrap();
+    let mut child = launch_in(root.path(), "layered", own);
+    toggle();
+    pump(Duration::from_millis(400));
+    assert!(overlay().is_some());
+    combo(1);
+    wait_log(&mut child, "设置窗口：已显示", 1);
+    quit(child, own, "快捷键占用");
+    unsafe { UnregisterHotKey(None, 77) }.unwrap();
+}
+
 fn quick_menus(own: &[[u8; 4]]) {
     let mut store = cat_settings::Store::open(test_dir().join("DeskPaw")).unwrap();
     store
@@ -1135,10 +1219,10 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
     click_studio(704, 34);
     wait_for("换到设置页", 60, || differs(&studio_page("open-settings"), &page) > 10);
     let top = studio_page("open-settings");
-    let down = WPARAM(((-120 * 25i32) << 16) as u32 as usize);
+    let down = WPARAM(((-120 * 40i32) << 16) as u32 as usize);
     unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
     wait_for("滚到底部", 60, || differs(&studio_page("open-settings"), &top) > 2);
-    click_studio(890, 402);
+    click_studio(890, 264);
     pump(Duration::from_millis(500));
     Shot::take(studio().unwrap(), "open-switched-off");
     close(&mut child);
@@ -1174,6 +1258,30 @@ fn launch_with_fault(fault: &str, own: &[[u8; 4]]) -> Child {
 }
 
 fn survives_faults(own: &[[u8; 4]]) {
+    {
+        let mut child = launch_with_fault("props", own);
+        for (row, reason) in [(3, "暂时无法喂食"), (4, "已收起毛线球")] {
+            choose_menu(overlay().unwrap(), false, row);
+            wait_log(&mut child, reason, 1);
+            assert_follows(&mut child);
+        }
+        quit(child, own, "工作区不可用");
+    }
+    {
+        let path = test_dir().join("DeskPaw");
+        let mut store = cat_settings::Store::open(&path).unwrap();
+        store.update(|s| s.track = cat_settings::Track::Snow).unwrap();
+        drop(store);
+        let mut child = launch_with_fault("prop-windows", own);
+        assert_follows(&mut child);
+        wait_log(&mut child, "暂时无法显示脚印", 1);
+        choose_menu(overlay().unwrap(), false, 3);
+        wait_log(&mut child, "暂时无法显示食物", 1);
+        assert_follows(&mut child);
+        quit(child, own, "附属窗口不可用");
+        let mut store = cat_settings::Store::open(&path).unwrap();
+        store.update(|s| s.track = cat_settings::Track::Off).unwrap();
+    }
     // 设置窗口打不开：小猫和圆点不受影响，有日志，可以再次打开
     for (fault, reason) in [("studio-error", "测试：启动失败"), ("studio-panic", "测试：启动时 panic")] {
         let mut child = launch_with_fault(fault, own);
@@ -1293,7 +1401,7 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
         click_studio(704, 34);
         wait_for("换到设置页", 60, || differs(&studio_page(&format!("{tag}-settings")), &first) > 10);
         let top = studio_page(&format!("{tag}-settings"));
-        let down = WPARAM(((-120 * 25i32) << 16) as u32 as usize);
+        let down = WPARAM(((-120 * 40i32) << 16) as u32 as usize);
         unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
         wait_for("滚到启动一栏", 60, || differs(&studio_page(&format!("{tag}-bottom")), &top) > 2);
     };
@@ -1305,17 +1413,20 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
     assert_eq!(key.read_run(), None, "默认不应有开机启动登记");
     let expected_exe = format!("\"{EXE}\" --background");
 
-    // 滚到底后「开机自动启动」在 y=356，「启动时打开设置」在 y=402。
-    click_studio(890, 356);
+    // 滚到底后「开机自动启动」在 y=218，「启动时打开设置」在 y=264。
+    click_studio(890, 218);
     wait_for("点击开关写入 Run", 10, || key.read_run().as_deref() == Some(expected_exe.as_str()));
     Shot::take(studio().unwrap(), "autostart-enabled");
     let settings_text = std::fs::read_to_string(root.join("DeskPaw").join("settings.json")).unwrap_or_default();
-    assert!(!settings_text.contains("autostart") && !settings_text.contains("autoStart"), "设置文件不应另存开机启动状态");
+    assert!(
+        !settings_text.contains("autostart") && !settings_text.contains("autoStart"),
+        "设置文件不应另存开机启动状态"
+    );
 
-    click_studio(890, 356);
+    click_studio(890, 218);
     wait_for("再次点击删除 Run", 10, || key.read_run().is_none() && key.read_approved().is_none());
 
-    click_studio(890, 356);
+    click_studio(890, 218);
     wait_for("重新开启 Run", 10, || key.read_run().as_deref() == Some(expected_exe.as_str()));
     let registered_cmd = key.read_run().unwrap();
     click_studio(922, 34);
@@ -1347,7 +1458,9 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
 
     let child = run_file_env(&moved_exe, &root, &["--background", "--display", "layered"], &env_key);
     wait_for("移动目录后启动", 30, || overlay().is_some() && arrow() != own);
-    wait_for("已开启时登记自动更新为新路径", 10, || key.read_run().as_deref() == Some(expected_moved.as_str()));
+    wait_for("已开启时登记自动更新为新路径", 10, || {
+        key.read_run().as_deref() == Some(expected_moved.as_str())
+    });
     quit(child, own, "移动目录同步后退出");
 
     let (moved_cmd_exe, moved_cmd_args) = parse_registered_command(&key.read_run().unwrap());
@@ -1367,7 +1480,7 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
     assert_eq!(key.read_approved().as_deref(), Some(disabled_blob.as_slice()), "程序不得自己解除任务管理器禁用");
     assert_eq!(key.read_run().as_deref(), Some(expected_moved.as_str()), "被禁用时不得自动改写路径");
     open_bottom_settings(&mut child, "autostart-tm");
-    click_studio(890, 356);
+    click_studio(890, 218);
     wait_for("设置里重新打开后恢复启动项", 10, || {
         key.read_approved().is_none() && key.read_run().as_deref() == Some(expected_exe.as_str())
     });
@@ -1381,7 +1494,7 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
     wait_for("写入失败测试启动", 30, || overlay().is_some() && arrow() != own);
     open_bottom_settings(&mut child, "autostart-err");
     let before_err = studio_page("autostart-before-err");
-    click_studio(890, 356);
+    click_studio(890, 218);
     wait_log(&mut child, "开机自动启动修改失败：", 1);
     wait_for("界面显示写入失败原因", 10, || {
         let after = studio_page("autostart-after-err");
@@ -1810,20 +1923,39 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     click_studio(704, 34);
     wait_for("切到设置页", 60, || differs(&studio_page("content-settings-top"), &initial) > 10);
     let top = studio_page("content-settings-top");
-    let down = WPARAM(((-120 * 25i32) << 16) as u32 as usize);
+    let down = WPARAM(((-120 * 40i32) << 16) as u32 as usize);
     unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
     wait_for("滚到更新一栏", 60, || differs(&studio_page("content-before-check"), &top) > 2);
     Shot::take(studio().unwrap(), "content-before-check");
 
-    // 点击共用「检查更新」按钮（y=540 卡片右部按钮中心 (838, 563)）
-    click_studio(838, 563);
+    click_studio(888, 310);
+    let notice =
+        || unsafe { FindWindowW(w!("DeskPawNotice"), None) }.ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool());
+    wait_for("显示新内容提醒", 60, || notice().is_some());
+    assert!(!run.root.join("app/deskpaw.content/a.pack").exists());
+    let card = notice().unwrap();
+    Shot::take(card, "content-offer");
+    let r = rect(card);
+    unsafe { SetCursorPos(r.left + 277 * (r.right - r.left) / 384, r.top + 232 * (r.bottom - r.top) / 278) }.unwrap();
+    pump(Duration::from_millis(80));
+    send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
     wait_for("内容包下载并安装", 60, || {
         assert_running(&mut child);
+        let log = log_of(&child);
         run.root.join("app").join("deskpaw.content").join("a.pack").is_file()
-            && log_of(&child).contains("已加载内容包 1.0.0")
+            && log.contains("已加载内容包 1.0.0")
+            && log.contains("14 组声音")
     });
     assert_eq!(child.id(), pid, "安装内容包不应重启进程");
     pump(Duration::from_millis(600));
+    wait_for("显示更新结果", 20, || notice().is_some());
+    let card = notice().unwrap();
+    Shot::take(card, "content-installed");
+    let r = rect(card);
+    unsafe { SetCursorPos(r.left + 107 * (r.right - r.left) / 384, r.top + 232 * (r.bottom - r.top) / 278) }.unwrap();
+    pump(Duration::from_millis(80));
+    send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+    wait_for("关闭内容提醒", 20, || notice().is_none());
     Shot::take(studio().unwrap(), "content-after-check");
 
     // 不重启，切到角色页底部直接选中新角色 `pack-cat`
@@ -1858,6 +1990,76 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     });
     pump(Duration::from_millis(500));
     Shot::take(studio().unwrap(), "content-new-garment");
+
+    // 不重启，切到换装页「套装」标签 (856, 218)，一键穿上内容包新套装 `pack-set`（第 3 行第 1 列中心 (439, 545)）
+    let before_sets = studio_page("content-new-garment");
+    click_studio(856, 218);
+    wait_for("切到套装标签", 60, || differs(&studio_page("content-sets-tab"), &before_sets) > 2);
+    pump(Duration::from_millis(300));
+    click_studio(439, 545);
+    wait_for("不重启一键穿上新套装", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-hat\"") && s.contains("\"cape\""))
+    });
+    pump(Duration::from_millis(400));
+    Shot::take(studio().unwrap(), "content-new-set");
+
+    // 不重启，切到动作页（顶栏第 3 个标签中心 (592, 34)），验证新动作 `pack-look` 立刻出现并可开关与「试一下」
+    let before_actions = studio_page("content-new-set");
+    click_studio(592, 34);
+    wait_for("切到动作页", 60, || differs(&studio_page("content-actions"), &before_actions) > 10);
+    pump(Duration::from_millis(400));
+    Shot::take(studio().unwrap(), "content-new-move");
+    // `pack-look` 归属安静分组第 4 张卡片（第 2 行第 1 列：x=344..532, y=416..586）
+    // 开关命中区中心 (501, 532)
+    click_studio(501, 532);
+    wait_for("不重启关闭新动作写入设置", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-look\""))
+    });
+    // 再次点击开关重新开启
+    click_studio(501, 532);
+    wait_for("不重启重新开启新动作", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| !s.contains("\"pack-look\""))
+    });
+    // 点击「试一下」按钮中心 (485, 564) 立即播放新动作
+    let before_try = studio_page("content-new-move-ready");
+    click_studio(485, 564);
+    wait_for("不重启点击新动作试一下播放", 15, || differs(&studio_page("content-new-move-playing"), &before_try) > 1);
+    pump(Duration::from_millis(350));
+    Shot::take(studio().unwrap(), "content-new-move-playing");
+
+    // 不重启，滚到动作页底部，直接选用内容包新玩具 `pack-bell`（第 2 行第 1 列中心 (400, 578)）
+    let before_toy_scroll = studio_page("content-new-move-playing");
+    let scroll_toys = WPARAM(((-120 * 20i32) << 16) as u32 as usize);
+    unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, scroll_toys, LPARAM(0)) }.unwrap();
+    wait_for("滚到动作页底部闲置玩具", 60, || differs(&studio_page("content-new-toy"), &before_toy_scroll) > 2);
+    pump(Duration::from_millis(300));
+    click_studio(400, 578);
+    wait_for("不重启选中新玩具写入设置", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-bell\""))
+    });
+    pump(Duration::from_millis(300));
+    Shot::take(studio().unwrap(), "content-new-toy");
+
+    // 不重启，切到设置页并滚到「脚印」一行（滚 3 行），直接选用内容包新脚印地面 `pack-sand`（第 5 张卡中心 (802, 517)）
+    let before_tracks = studio_page("content-new-toy");
+    click_studio(704, 34);
+    wait_for("切回设置页检查脚印", 60, || differs(&studio_page("content-settings-tracks-top"), &before_tracks) > 10);
+    let tracks_top = studio_page("content-settings-tracks-top");
+    let scroll_tracks = WPARAM(((-120 * 3i32) << 16) as u32 as usize);
+    unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, scroll_tracks, LPARAM(0)) }.unwrap();
+    wait_for("滚到设置页脚印一行", 60, || differs(&studio_page("content-new-track"), &tracks_top) > 2);
+    pump(Duration::from_millis(300));
+    click_studio(802, 517);
+    wait_for("不重启选中新脚印地面写入设置", 15, || {
+        std::fs::read_to_string(settings_dir.join("settings.json"))
+            .is_ok_and(|s| s.contains("\"pack-sand\""))
+    });
+    pump(Duration::from_millis(300));
+    Shot::take(studio().unwrap(), "content-new-track");
 
     assert_eq!(child.try_wait().unwrap(), None, "全流程中程序不应重启或退出");
     assert_follows(&mut child);
@@ -1929,7 +2131,9 @@ fn maid_set_startup(own: &[[u8; 4]]) {
     let launched = Instant::now();
     let mut child = launch_in(&root, "wgpu", own);
     let start = Instant::now();
-    wait_for("穿女仆装的猫出现在画面上", 30, || overlay().is_some_and(|cat| Shot::take(cat, "maid-first").dark() > 0));
+    wait_for("穿女仆装的猫出现在画面上", 30, || {
+        overlay().is_some_and(|cat| Shot::take(cat, "maid-first").dark() > 0)
+    });
     println!("wgpu(maid)：等了 {:?} 才看到猫，含进程启动和预热共 {:?}", start.elapsed(), launched.elapsed());
     for line in log_of(&child).lines().filter(|l| l.contains("后台设备和管线")) {
         println!("wgpu(maid)：{line}");
@@ -1985,6 +2189,7 @@ fn works_on_a_real_desktop() {
     for display in ["wgpu", "layered"] {
         resizes_smoothly(display, &own);
     }
+    custom_hotkeys(&own);
     quick_menus(&own);
     opens_settings_on_start(&own);
     autostart_on_desktop(&own);
@@ -2013,6 +2218,47 @@ fn track_windows() -> Vec<HWND> {
     out
 }
 
+// 脚印先作为隐藏的置顶窗口创建，首次 below() 才同时显示并排到宠物下方。
+// 先取已显示的候选，再一次枚举桌面顺序，避免逐个追踪正在移动或销毁的窗口。
+fn top_visible_track() -> HWND {
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // EnumWindows 同步调用，列表在返回前始终有效。
+        unsafe { &mut *(data.0 as *mut Vec<HWND>) }.push(hwnd);
+        true.into()
+    }
+    let tracks = visible_tracks(track_windows(), |w| unsafe { IsWindowVisible(w) }.as_bool());
+    let pet = overlay().unwrap();
+    let mut order = Vec::<HWND>::new();
+    unsafe { EnumWindows(Some(collect), LPARAM(&raw mut order as isize)) }.unwrap();
+    check_track_order(&order, pet, &tracks)
+}
+
+fn visible_tracks(mut tracks: Vec<HWND>, visible: impl Fn(HWND) -> bool) -> Vec<HWND> {
+    tracks.retain(|w| visible(*w));
+    tracks
+}
+
+fn check_track_order(order: &[HWND], pet: HWND, tracks: &[HWND]) -> HWND {
+    let pet_index = order.iter().position(|w| *w == pet).expect("visible pet");
+    let index = order.iter().position(|w| tracks.contains(w)).expect("visible footprints");
+    assert!(pet_index < index, "脚印排在宠物上方：pet={pet_index}, track={index}");
+    order[index]
+}
+
+#[test]
+fn hidden_stamp_above_pet_is_not_yet_a_visible_footprint() {
+    let [hidden, pet, expired, shown] = [1usize, 2, 3, 4].map(|id| HWND(id as _));
+    let tracks = visible_tracks(vec![hidden, expired, shown], |w| w != hidden);
+    assert_eq!(check_track_order(&[hidden, pet, shown], pet, &tracks), shown);
+}
+
+#[test]
+#[should_panic(expected = "脚印排在宠物上方")]
+fn visible_stamp_above_pet_still_fails() {
+    let [shown, pet, lower] = [1usize, 2, 3].map(|id| HWND(id as _));
+    check_track_order(&[shown, pet, lower], pet, &[lower, shown]);
+}
+
 fn footprint_cost(own: &[[u8; 4]]) {
     use cat_settings::{Store, Track};
     for (label, style, seconds) in [("off", Track::Off, 0), ("default", Track::Wet, 4), ("long", Track::Wet, 30)] {
@@ -2022,7 +2268,7 @@ fn footprint_cost(own: &[[u8; 4]]) {
             .update(|s| {
                 s.auto_update = false;
                 s.open_settings_on_start = false;
-                s.track = style;
+                s.track = style.clone();
                 if seconds == 30 {
                     s.set_track_seconds(30);
                 }
@@ -2049,7 +2295,7 @@ fn footprint_cost(own: &[[u8; 4]]) {
         }
         assert_eq!(peak == 0, style == Track::Off, "{label}: {peak}");
         if style != Track::Off {
-            let w = *track_windows().first().expect("visible footprints");
+            let w = top_visible_track();
             let flags = unsafe { GetWindowLongW(w, GWL_EXSTYLE) } as u32;
             for bit in [WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_EX_LAYERED] {
                 assert_ne!(flags & bit.0, 0);
@@ -2057,15 +2303,6 @@ fn footprint_cost(own: &[[u8; 4]]) {
             let r = rect(w);
             let p = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
             assert_ne!(unsafe { WindowFromPoint(p) }, w);
-            let pet = overlay().unwrap();
-            let mut top = w;
-            for _ in 0..4096 {
-                if top == pet {
-                    break;
-                }
-                top = unsafe { GetWindow(top, GW_HWNDPREV) }.unwrap();
-            }
-            assert_eq!(top, pet);
         }
         quit(child, own, label);
         assert!(track_windows().is_empty());

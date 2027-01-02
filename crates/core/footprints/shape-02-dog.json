@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "shape",
+  "id": "dog",
+  "front": {
+    "size": 1.0,
+    "marks": [
+      { "type": "oval", "center": [0.0, 2.0], "radii": [3.888, 2.9] },
+      { "type": "oval", "center": [-2.16, 3.5], "radii": [2.0, 1.8] },
+      { "type": "oval", "center": [-2.106, -4.5], "radii": [1.674, 2.1] },
+      { "type": "oval", "center": [-5.4, -1.6], "radii": [1.62, 1.974] },
+      { "type": "oval", "center": [-2.106, -6.76], "radii": [0.72, 0.72] },
+      { "type": "oval", "center": [-5.4, -3.734], "radii": [0.72, 0.72] },
+      { "type": "oval", "center": [2.16, 3.5], "radii": [2.0, 1.8] },
+      { "type": "oval", "center": [2.106, -4.5], "radii": [1.674, 2.1] },
+      { "type": "oval", "center": [5.4, -1.6], "radii": [1.62, 1.974] },
+      { "type": "oval", "center": [2.106, -6.76], "radii": [0.72, 0.72] },
+      { "type": "oval", "center": [5.4, -3.734], "radii": [0.72, 0.72] }
+    ]
+  }
+}

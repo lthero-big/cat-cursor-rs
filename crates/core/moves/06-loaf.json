@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "loaf",
+  "name": "揣手趴着",
+  "name_en": "Loaf",
+  "group": "calm",
+  "duration": 4.0,
+  "weight": 3.0,
+  "after_fall": true,
+  "preview_at": 2.0,
+  "signals": {
+    "loaf": {
+      "type": "keys",
+      "points": [
+        { "t": 0.0, "v": 0.0, "ease": "smooth" },
+        { "t": 0.64, "v": 1.0, "ease": "hold" },
+        { "t": 3.36, "v": 1.0, "ease": "smooth" },
+        { "t": 4.0, "v": 0.0 }
+      ]
+    }
+  },
+  "quadruped": [
+    { "target": "tail_base.x", "op": "mix", "to": -13.0, "signal": "loaf" },
+    { "target": "tail_base.y", "op": "mix", "to": 0.0, "signal": "loaf" },
+    { "target": "tail_base.z", "op": "mix", "to": -11.5, "signal": "loaf" },
+    { "target": "tail_up", "op": "mix", "to": -0.20, "signal": "loaf" },
+    { "target": "tail_curl", "op": "mix", "to": -0.02, "signal": "loaf" },
+    { "target": "tail_side", "op": "mix", "to": 0.96, "side": true, "signal": "loaf" },
+    { "target": "tail_side_curl", "op": "mix", "to": 0.36, "side": true, "signal": "loaf" },
+    { "target": "tail_wave", "op": "mix", "to": 0.025, "signal": "loaf" },
+    { "target": "hip.z", "signal": "loaf", "scale": -16.0 },
+    { "target": "chest.z", "signal": "loaf", "scale": -17.0 },
+    { "target": "head.z", "signal": "loaf", "scale": -21.0 },
+    { "target": "head_pitch", "signal": "loaf", "scale": -0.18 },
+    { "target": "eye_open", "signal": "loaf", "scale": -0.48 },
+    { "target": "fl.x", "signal": "loaf", "scale": -9.0 },
+    { "target": "fl.z", "signal": "loaf", "scale": 3.0 },
+    { "target": "fr.x", "signal": "loaf", "scale": -9.0 },
+    { "target": "fr.z", "signal": "loaf", "scale": 3.0 },
+    { "target": "hl.x", "signal": "loaf", "scale": 6.0 },
+    { "target": "hr.x", "signal": "loaf", "scale": 6.0 }
+  ],
+  "biped": [
+    { "target": "pelvis.z", "signal": "loaf", "scale": -11.5 },
+    { "target": "chest.z", "signal": "loaf", "scale": -13.5 },
+    { "target": "head.x", "signal": "loaf", "scale": 1.0 },
+    { "target": "head.z", "signal": "loaf", "scale": -15.0 },
+    { "target": "body_pitch", "signal": "loaf", "scale": 0.08 },
+    { "target": "head_pitch", "signal": "loaf", "scale": -0.06 },
+    { "target": "eye_open", "signal": "loaf", "scale": -0.48 },
+    { "target": "wing_l_mid.z", "signal": "loaf", "scale": -9.2 },
+    { "target": "wing_l_tip.z", "signal": "loaf", "scale": -11.5 },
+    { "target": "wing_r_mid.z", "signal": "loaf", "scale": -9.2 },
+    { "target": "wing_r_tip.z", "signal": "loaf", "scale": -11.5 },
+    { "target": "foot_l.x", "signal": "loaf", "scale": 4.0 },
+    { "target": "foot_r.x", "signal": "loaf", "scale": 4.0 }
+  ],
+  "picture": [
+    { "target": "squash", "signal": "loaf", "scale": 0.28 }
+  ]
+}

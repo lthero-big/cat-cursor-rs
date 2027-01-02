@@ -14,6 +14,10 @@ mod files {
     include!(concat!(env!("OUT_DIR"), "/outfits.rs"));
 }
 
+mod set_files {
+    include!(concat!(env!("OUT_DIR"), "/sets.rs"));
+}
+
 /// 穿在哪里。每个部位最多一件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
@@ -92,12 +96,83 @@ pub struct Garment {
     pub shapes: Vec<Shape>,
 }
 
-/// 一套内置主题搭配，供一键穿齐，与用户“已保存的搭配”共用同一套 `Outfit` 结构。
+/// 一套主题搭配，供一键穿齐，与用户“已保存的搭配”共用同一套 `Outfit` 结构。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutfitSet {
-    pub id: &'static str,
-    pub name: &'static str,
+    pub id: String,
+    pub name: String,
     pub outfit: Outfit,
+}
+
+impl OutfitSet {
+    /// 读取一套主题套装。`file` 只用于错误信息。
+    pub fn parse(file: &str, json: &[u8]) -> Result<OutfitSet, LoadError> {
+        let value = reader::document(file, json, SCHEMA_VERSION)?;
+        reader::read(file, &value, |o| {
+            let id = o.id_text("id");
+            let name = o.text("name");
+            let outfit = o.group("outfit", Outfit::read);
+            if outfit.is_empty() {
+                o.problem("outfit", "至少包含一件服装");
+            }
+            OutfitSet { id, name, outfit }
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "schema_version": SCHEMA_VERSION,
+            "id": self.id,
+            "name": self.name,
+            "outfit": self.outfit.slots_json(),
+        })
+    }
+}
+
+/// 主题套装库（内置 + 内容包增量）。
+#[derive(Clone, Debug, Default)]
+pub struct SetLibrary {
+    items: Vec<OutfitSet>,
+}
+
+impl SetLibrary {
+    pub fn builtin() -> &'static SetLibrary {
+        static ALL: OnceLock<SetLibrary> = OnceLock::new();
+        ALL.get_or_init(|| {
+            let mut lib = SetLibrary::default();
+            for (file, json) in set_files::FILES {
+                let set = OutfitSet::parse(file, json).unwrap_or_else(|e| panic!("{e}"));
+                assert!(lib.get(&set.id).is_none(), "重复的内置套装 {}", set.id);
+                lib.items.push(set);
+            }
+            lib
+        })
+    }
+
+    /// 按 id 合并已验证的内容包套装，保留原来的排列位置。
+    pub fn overlay(&mut self, set: OutfitSet, newer: bool) {
+        match self.items.iter_mut().find(|old| old.id == set.id) {
+            Some(old) if newer => *old = set,
+            None => self.items.push(set),
+            _ => {}
+        }
+    }
+
+    pub fn items(&self) -> &[OutfitSet] {
+        &self.items
+    }
+
+    pub fn get(&self, id: &str) -> Option<&OutfitSet> {
+        self.items.iter().find(|s| s.id == id)
+    }
+
+    /// 只返回当前衣柜中部件齐全、部位匹配且满足前置依赖的套装；缺衣服的套装不显示。
+    pub fn available<'a>(&'a self, wardrobe: &'a Wardrobe) -> Vec<&'a OutfitSet> {
+        self.items
+            .iter()
+            .filter(|set| !set.outfit.is_empty() && set.outfit.dress(wardrobe).1.is_empty())
+            .collect()
+    }
 }
 
 /// 圆环朝哪边。
@@ -161,6 +236,8 @@ pub enum Shape {
         thickness: f32,
         segments: usize,
         facing: Facing,
+        /// 与相邻环段融合的圆滑度，默认 0 保持原有锐利轮廓。
+        blend: f32,
         mirror: bool,
         color: usize,
     },
@@ -322,6 +399,7 @@ fn shape(o: &Obj, slot: Slot, colors: usize) -> Shape {
                 thickness: o.num("thickness", 0.3, 10.0),
                 segments: segments as usize,
                 facing: o.choice_or("facing", &[("up", Facing::Up), ("front", Facing::Front)]),
+                blend: o.num_or("blend", 0.0, 10.0, 0.0),
                 mirror: o.flag("mirror"),
                 color,
             }
@@ -659,40 +737,5 @@ impl Outfit {
 
 /// 内置套装，均由衣柜里的可单穿部件组成。
 pub fn builtin_sets() -> &'static [OutfitSet] {
-    static SETS: OnceLock<Vec<OutfitSet>> = OnceLock::new();
-    SETS.get_or_init(|| {
-        let make = |id: &'static str, name: &'static str, pieces: &[(Slot, &str)]| {
-            let mut outfit = Outfit::default();
-            for &(slot, item) in pieces {
-                outfit.set(slot, Some(Worn::new(item)));
-            }
-            OutfitSet { id, name, outfit }
-        };
-        vec![
-            make(
-                "maid",
-                "女仆",
-                &[
-                    (Slot::Head, "maid-headband"),
-                    (Slot::Neck, "maid-collar"),
-                    (Slot::Body, "maid-dress"),
-                    (Slot::Back, "maid-apron"),
-                    (Slot::Feet, "maid-shoes"),
-                ],
-            ),
-            make("wizard", "巫师", &[(Slot::Head, "wizard-hat"), (Slot::Back, "wizard-cloak")]),
-            make(
-                "pirate",
-                "海盗",
-                &[(Slot::Head, "pirate-hat"), (Slot::Eyes, "eyepatch"), (Slot::Body, "pirate-coat")],
-            ),
-            make("musketeer", "火枪手", &[(Slot::Head, "musketeer-hat"), (Slot::Body, "musketeer-tabard")]),
-            make("knight", "骑士", &[(Slot::Head, "knight-helm"), (Slot::Body, "knight-armor")]),
-            make(
-                "merchant",
-                "行商",
-                &[(Slot::Head, "merchant-cap"), (Slot::Body, "merchant-vest"), (Slot::Back, "merchant-pack")],
-            ),
-        ]
-    })
+    SetLibrary::builtin().items()
 }

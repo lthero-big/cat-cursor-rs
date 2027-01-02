@@ -2,18 +2,12 @@
 #![allow(dead_code)]
 #[path = "../src/prints.rs"]
 mod prints;
-use cat_core::{Act, State};
+use cat_core::{Act, FootprintLibrary, State};
 use cat_settings::Track;
 use prints::*;
 fn main() {
     if let Some(mode) = std::env::args().nth(1) {
-        benchmark(match mode.as_str() {
-            "snow" => Track::Snow,
-            "wet" => Track::Wet,
-            "mud" => Track::Mud,
-            "off" => Track::Off,
-            _ => panic!("expected off/snow/wet/mud"),
-        });
+        benchmark(Track::parse(&mode));
         return;
     }
     let gpu = cat_render::Offscreen::new().unwrap();
@@ -24,16 +18,16 @@ fn main() {
         gpu.still(c, &skin, &State::still(Act::Idle, 0.3, -0.85, 1.), 1.).unwrap().save(format!("{id}.png")).unwrap();
         for rear in [false, true] {
             if let cat_core::Look::Quadruped(spec) = &c.look {
-                export(id, Shape::animal(spec.footprint, rear), rear);
+                export(id, &spec.footprint, rear);
             }
         }
     }
     for (id, shape) in [
-        ("duck", Shape::Web),
-        ("picture", Shape::Dot),
-        ("sneakers", Shape::Sole(0)),
-        ("rain-boots", Shape::Sole(1)),
-        ("ankle-boots", Shape::Sole(2)),
+        ("duck", "web"),
+        ("picture", "dot"),
+        ("sneakers", "sole-sneakers"),
+        ("rain-boots", "sole-rain-boots"),
+        ("ankle-boots", "sole-boots"),
     ] {
         export(id, shape, false);
     }
@@ -69,7 +63,7 @@ fn main() {
             let s = &cat.state;
             *acts.entry(format!("{:?}", s.act)).or_insert(0) += 1;
             let (x, y) = (cat.pos.x, -cat.pos.y);
-            steps.sample(&snow, &body, s, [x, y], cat.scale(), |stamp| {
+            steps.sample(&snow, FootprintLibrary::builtin(), &body, s, [x, y], cat.scale(), |stamp| {
                 if !trail.iter().rev().any(|(born, old)| old.covers(&stamp, (i - born) as f32 / 60.)) {
                     trail.push((i, stamp));
                 }
@@ -111,16 +105,54 @@ fn main() {
         println!("{name} {acts:?} prints {}", trail.len());
     }
 }
-fn export(id: &str, shape: Shape, rear: bool) {
-    for style in [Track::Snow, Track::Wet, Track::Mud] {
-        Stamp { seconds: 1, shape, style, scale: 1., angle: 0., at: [0; 2], strength: 1., speck: false }
-            .bitmap(0)
-            .save_png(format!("{id}-{style:?}-{rear}-actual.png"))
-            .unwrap();
-        Stamp { seconds: 1, shape, style, scale: 4., angle: 0., at: [0; 2], strength: 1., speck: true }
-            .bitmap(0)
-            .save_png(format!("{id}-{style:?}-{rear}.png"))
-            .unwrap();
+fn save_pixmap_png(p: &tiny_skia::Pixmap, path: impl AsRef<std::path::Path>) {
+    let mut straight = vec![0u8; p.data().len()];
+    for (src, dst) in p.data().chunks_exact(4).zip(straight.chunks_exact_mut(4)) {
+        let a = src[3];
+        if a == 255 {
+            dst.copy_from_slice(src);
+        } else if a > 0 {
+            let af = f32::from(a) / 255.0;
+            dst[0] = (f32::from(src[0]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[1] = (f32::from(src[1]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[2] = (f32::from(src[2]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[3] = a;
+        }
+    }
+    image::RgbaImage::from_raw(p.width(), p.height(), straight).unwrap().save(path).unwrap();
+}
+
+fn export(id: &str, shape: &str, rear: bool) {
+    let lib = FootprintLibrary::builtin();
+    let (shape_id, paw) = lib.paw_for(shape, rear);
+    for style in ["snow", "wet", "mud"] {
+        let surface = lib.surface(style).unwrap().clone();
+        let actual = Stamp {
+            seconds: 1,
+            shape_id: shape_id.clone(),
+            paw: paw.clone(),
+            surface: surface.clone(),
+            scale: 1.,
+            angle: 0.,
+            at: [0; 2],
+            strength: 1.,
+            speck: false,
+        }
+        .bitmap(0);
+        save_pixmap_png(&actual, format!("{id}-{style}-{rear}-actual.png"));
+        let large = Stamp {
+            seconds: 1,
+            shape_id: shape_id.clone(),
+            paw: paw.clone(),
+            surface,
+            scale: 4.,
+            angle: 0.,
+            at: [0; 2],
+            strength: 1.,
+            speck: true,
+        }
+        .bitmap(0);
+        save_pixmap_png(&large, format!("{id}-{style}-{rear}.png"));
     }
 }
 
@@ -144,8 +176,9 @@ fn benchmark(style: Track) {
     };
     let mut first = None;
     let mut lifetime = None;
+    let lib = FootprintLibrary::builtin();
     let mut settings = cat_settings::Settings::default();
-    settings.track = style;
+    settings.track = style.clone();
     if scenario.ends_with("30") {
         settings.set_track_seconds(30);
     }
@@ -161,11 +194,12 @@ fn benchmark(style: Track) {
             body.snap(&s);
         }
         std::hint::black_box(&body);
-        if std::hint::black_box(style) == Track::Off {
+        if std::hint::black_box(&style) == &Track::Off {
             continue;
         }
         steps.sample(
             &settings,
+            lib,
             &body,
             &s,
             [

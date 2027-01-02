@@ -407,7 +407,7 @@ fn eyes(s: &State) -> Eyes {
         Act::Sleep if s.t > 0.8 => Eyes::Closed,
         Act::Purr | Act::Meow | Act::Eat => Eyes::Happy,
         Act::Fall => Eyes::Dizzy,
-        Act::Play if s.toy.happy(s.t) => Eyes::Happy,
+        Act::Play if s.toy_spec.happy(s.t) => Eyes::Happy,
         Act::Wake if s.t < 0.55 => Eyes::Closed,
         Act::Stretch if s.t > 0.35 && s.t < 0.95 => Eyes::Closed,
         _ => Eyes::Open,
@@ -460,7 +460,7 @@ fn target(s: &State, extra_outline: f32) -> Pose {
             p.head_pitch -= 0.68 * lean;
             p.mouth = bite * lean;
         }
-        Act::Play => super::play::pose(&mut p, s.toy, t, extra_outline),
+        Act::Play => super::play::pose(&mut p, s.toy, t * s.toy_spec.speed, extra_outline),
         Act::Type => typing(&mut p, s),
         Act::Pounce => super::play::pounce(&mut p, t),
         Act::Swat => super::play::swat(&mut p, t),
@@ -611,7 +611,7 @@ fn target(s: &State, extra_outline: f32) -> Pose {
         Act::Idle if s.ball.is_some() => p.head_pitch = -0.05,
         Act::Idle => {
             p.head_yaw = look.clamp(-0.25, 0.25);
-            if let Some(m) = s.idle_move {
+            if let Some(m) = &s.idle_move {
                 m.pose(t, view_side, &mut p);
             }
         }

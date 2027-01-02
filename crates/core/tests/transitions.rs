@@ -63,6 +63,8 @@ fn sample_picture() -> Character {
         name: "Picture".into(),
         category: Category::Custom,
         word: "POP!".into(),
+        voice: None,
+        purr: None,
         accent: [0.9, 0.7, 0.2],
         anchor: Anchor { reach: 33.0, scale: 1.0 },
         look: Look::Picture(PictureSpec {
@@ -447,8 +449,8 @@ fn chasing_the_ball_is_smooth() {
 #[test]
 fn idle_moves_enter_finish_and_yield() {
     for c in builtins() {
-        for m in IdleMove::ALL {
-            // 覆盖站立/坐姿进入、完整自然结束、以及中途被奔跑/拍爪/打字/进食/玩耍/坐下打断，四足与图片角色均无硬切。
+        for m in MoveLibrary::builtin().items() {
+            // 覆盖站立/坐姿进入、完整自然结束、以及中途被奔跑/拍爪/打字/进食/玩耍/坐下打断，四足、两足与图片角色均无硬切。
             for start_act in [Act::Idle, Act::Sit] {
                 for (cut, next) in [
                     (1.0, Act::Idle),
@@ -464,13 +466,13 @@ fn idle_moves_enter_finish_and_yield() {
                     body.snap(&s);
                     let mut rng = Rng::new(1);
                     let end = (cut * m.duration() * 60.0).round() as usize;
-                    let name = format!("{} {start_act:?}->{m:?} cut={cut} to {next:?}", c.id);
+                    let name = format!("{} {start_act:?}->{} cut={cut} to {next:?}", c.id, m.id());
                     for n in 0..end + 36 {
                         let before = s.clone();
                         let drawing = body.draw(&s);
                         if n == 0 {
                             s.play(Act::Idle, true);
-                            s.idle_move = Some(m);
+                            s.idle_move = Some(m.clone());
                         }
                         if n == end {
                             s.play(next, true);
@@ -589,11 +591,12 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
                     body.snap(&s);
                     let mut rng = Rng::new(1);
 
+                    let loaf = MoveLibrary::builtin().get("loaf").unwrap().clone();
                     // 从当前待机相位切入揣手趴着，保留 s.time
                     s.play(Act::Idle, true);
-                    s.idle_move = Some(IdleMove::Loaf);
-                    let total = ((IdleMove::Loaf.duration() + 0.5) * 60.0).round() as usize;
-                    let end = (IdleMove::Loaf.duration() * 60.0).round() as usize;
+                    s.idle_move = Some(loaf.clone());
+                    let total = ((loaf.duration() + 0.5) * 60.0).round() as usize;
+                    let end = (loaf.duration() * 60.0).round() as usize;
 
                     for n in 0..total {
                         let before = s.clone();
@@ -606,7 +609,7 @@ fn loaf_tail_rests_on_ground_across_idle_phases() {
                         compare(&before, drawing, &s, body.draw(&s), &format!("loaf-{} t0={start_time}", c.id), n);
 
                         // 稳定趴下阶段：t ∈ [1.15, 3.25]
-                        if s.idle_move == Some(IdleMove::Loaf) && s.t >= 1.15 && s.t <= 3.25 && n % 12 == 0 {
+                        if s.idle_move.as_ref().is_some_and(|m| m.id() == "loaf") && s.t >= 1.15 && s.t <= 3.25 && n % 12 == 0 {
                             let Drawing::Rig(rig) = body.draw(&s) else { unreachable!() };
                             let tail_prims: Vec<_> =
                                 rig.prims.iter().filter(|p| (p.info[0] - 9.0).abs() < 0.1).collect();
@@ -1202,8 +1205,8 @@ fn content_pack_five_characters_transitions_toys_idle_typing_are_smooth() {
                 }
             }
         }
-        // 2. 全部 6 个闲置小动作（进入、完成、打断）
-        for m in IdleMove::ALL {
+        // 2. 全部内置闲置小动作（进入、完成、打断）
+        for m in MoveLibrary::builtin().items() {
             let mut s = State::still(Act::Idle, 0.5, -0.85, 1.6);
             body.snap(&s);
             let end = (m.duration() * 60.0).round() as usize;
@@ -1212,13 +1215,13 @@ fn content_pack_five_characters_transitions_toys_idle_typing_are_smooth() {
                 let draw_before = body.draw(&s);
                 if n == 0 {
                     s.play(Act::Idle, true);
-                    s.idle_move = Some(m);
+                    s.idle_move = Some(m.clone());
                 } else if n == end {
                     s.play(Act::Walk, true);
                 }
                 s.step(DT as f32, &mut rng);
                 body.tick(&s, DT as f32);
-                compare(&before, draw_before, &s, body.draw(&s), &format!("{}-{m:?}", c.id), n);
+                compare(&before, draw_before, &s, body.draw(&s), &format!("{}-{}", c.id, m.id()), n);
             }
         }
         // 3. 完整 Follower 剧本：玩具 -> 打字 -> 滚动 -> 睡着 -> 醒来追光标
@@ -1244,5 +1247,183 @@ fn content_pack_five_characters_transitions_toys_idle_typing_are_smooth() {
             };
             check(&mut cat, &mut body, input, &format!("pack5-{}", c.id), n);
         }
+    }
+}
+
+#[test]
+fn sleepy_duck_transitions_and_drowsy_behaviors_are_smooth() {
+    let duck = builtins().into_iter().find(|c| c.id == "duck").expect("内置应有柯尔鸭");
+    let sleepy = builtins().into_iter().find(|c| c.id == "sleepy-duck").expect("内置应有困困鸭");
+
+    #[derive(Clone)]
+    struct Parts {
+        tail: Vec<([f32; 4], [f32; 4], [f32; 4])>,
+        wings: Vec<([f32; 4], [f32; 4], [f32; 4])>,
+        beak: Vec<([f32; 4], [f32; 4], [f32; 4])>,
+    }
+
+    let extract = |body: &Puppet, state: &State| -> Parts {
+        let Drawing::Rig(r) = body.draw(state) else { unreachable!() };
+        let pick = |part: f32| {
+            r.prims.iter().filter(|p| (p.info[0] - part).abs() < 0.1).map(|p| (p.a, p.b, p.up)).collect::<Vec<_>>()
+        };
+        let mut wings = pick(3.0);
+        wings.extend(pick(4.0));
+        let mut beak = pick(11.0);
+        beak.extend(pick(10.0));
+        Parts { tail: pick(9.0), wings, beak }
+    };
+
+    let seg_dir = |a: [f32; 4], b: [f32; 4]| {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let dz = b[2] - a[2];
+        let l = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-5);
+        [dx / l, dy / l, dz / l]
+    };
+
+    let angle_deg =
+        |u: [f32; 3], v: [f32; 3]| (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]).clamp(-1.0, 1.0).acos().to_degrees();
+
+    let check_script = |label: &str, secs: f64, feed_input: &dyn Fn(f64, usize) -> MouseSample| {
+        let mut cat = Follower::new(sleepy.anchor, 7);
+        cat.size = 0.72;
+        cat.toy = Plaything::None;
+        cat.idle_moves = true;
+        cat.keyboard_interact = true;
+        cat.jump(p2(500., 500.));
+        let mut body = Puppet::new(&sleepy);
+        body.snap(&cat.state);
+
+        let mut prev: Option<(Act, Parts)> = None;
+        let (mut max_mouth, mut max_walk_nod) = (0.0f32, -10.0f32);
+        for n in 0..(secs * 60.0) as usize {
+            let t = n as f64 / 60.0;
+            let sample = feed_input(t, n);
+            cat.step(DT, &sample, &mut body);
+            if let Puppet::Biped(b) = &body {
+                if cat.state.act == Act::Idle {
+                    max_mouth = max_mouth.max(b.pose.mouth);
+                }
+                if cat.state.act == Act::Walk {
+                    max_walk_nod = max_walk_nod.max(b.pose.head_pitch);
+                }
+            }
+            let now = extract(&body, &cat.state);
+            assert_eq!(now.tail.len(), 2, "{label} 尾巴图元数应恒定");
+            assert_eq!(now.wings.len(), 4, "{label} 翅膀图元数应恒定");
+            assert_eq!(now.beak.len(), 4, "{label} 鸭嘴图元数应恒定");
+
+            if let Some((prev_act, old)) = &prev {
+                let measure_group =
+                    |a: &[([f32; 4], [f32; 4], [f32; 4])], b: &[([f32; 4], [f32; 4], [f32; 4])]| -> (f32, f32, f32) {
+                        let mut mv = 0.0f32;
+                        let mut deg = 0.0f32;
+                        let mut dr = 0.0f32;
+                        for ((pa0, pb0, up0), (pa1, pb1, up1)) in a.iter().zip(b) {
+                            mv = mv.max((pa0[0] - pa1[0]).hypot(pa0[1] - pa1[1]));
+                            mv = mv.max((pb0[0] - pb1[0]).hypot(pb0[1] - pb1[1]));
+                            dr = dr.max((pa0[3] - pa1[3]).abs()).max((pb0[3] - pb1[3]).abs());
+                            let u0 = [up0[0], up0[1], up0[2]];
+                            let u1 = [up1[0], up1[1], up1[2]];
+                            deg = deg.max(angle_deg(u0, u1));
+                            deg = deg.max(angle_deg(seg_dir(*pa0, *pb0), seg_dir(*pa1, *pb1)));
+                        }
+                        (mv, deg, dr)
+                    };
+                let (tmv, tdeg, _) = measure_group(&old.tail, &now.tail);
+                let (wmv, wdeg, wdr) = measure_group(&old.wings, &now.wings);
+                let (bmv, bdeg, _) = measure_group(&old.beak, &now.beak);
+
+                let fast_spin =
+                    matches!(cat.state.act, Act::Fall | Act::Roll) || matches!(prev_act, Act::Fall | Act::Roll);
+                let mv_lim = if fast_spin { 26.0 } else { 15.0 };
+                let deg_lim = if fast_spin { 45.0 } else { 25.0 };
+                assert!(
+                    tmv <= mv_lim && tdeg <= deg_lim,
+                    "sleepy-duck[{label}] t={t:.2} {prev_act:?}->{:?} 尾巴单帧跳变: mv={tmv:.2}px deg={tdeg:.1}°",
+                    cat.state.act
+                );
+                assert!(
+                    wmv <= mv_lim + 3.0 && wdeg <= deg_lim + 5.0 && wdr <= 0.25,
+                    "sleepy-duck[{label}] t={t:.2} {prev_act:?}->{:?} 翅膀单帧跳变: mv={wmv:.2}px deg={wdeg:.1}° dr={wdr:.2}",
+                    cat.state.act
+                );
+                assert!(
+                    bmv <= mv_lim && bdeg <= deg_lim + 5.0,
+                    "sleepy-duck[{label}] t={t:.2} {prev_act:?}->{:?} 鸭嘴单帧跳变: mv={bmv:.2}px deg={bdeg:.1}°",
+                    cat.state.act
+                );
+            }
+            prev = Some((cat.state.act, now));
+        }
+        (max_mouth, max_walk_nod)
+    };
+
+    // 1. 静止 -> 站立打盹晃动 + 原地打哈欠 + 闲置小动作 -> 坐 -> 睡着 -> 醒来起步追光标
+    let (yawn_open, _) = check_script("idle-yawn-sway-sleep-wake", 95.0, &|t, _| MouseSample {
+        p: if t < 82.0 { p2(500., 500.) } else { p2(920., 500.) },
+        ..Default::default()
+    });
+    assert!(yawn_open > 0.35, "困困鸭静止期间应触发打哈欠张嘴：max_mouth={yawn_open:.2}");
+
+    // 2. 连续慢速行走 12 秒（触发走路打盹惊醒）+ 鼠标点击慢半拍 + 15 区打字
+    let (_, max_walk_nod) = check_script("long-walk-doze-click-type", 18.0, &|t, n| {
+        let mut m = MouseSample { p: p2(500., 500.), ..Default::default() };
+        if t > 1.0 && t < 13.0 {
+            m.p = p2(500. + 95. * (t - 1.0), 500.);
+        } else if t >= 13.0 {
+            m.p = p2(1640., 500.);
+        }
+        if n == 840 || n == 920 {
+            m.left_clicks = 1;
+        }
+        if (960..1040).contains(&n) && n % 8 == 0 {
+            m.typed = true;
+            m.key_zone = Some(KeyZone::ALL[(n / 8) % 15]);
+        }
+        m
+    });
+    assert!(max_walk_nod > 0.14, "困困鸭长时间行走应出现走路打盹低头：max_walk_nod={max_walk_nod:.2}");
+
+    // 3. 猛晃晕倒 -> 起身缓冲 -> 滚轮打滚 -> 走路追光标
+    check_script("fall-recover-roll", 16.0, &|t, n| {
+        let mut m = MouseSample {
+            p: if t > 1.5 && t < 5.5 {
+                p2(500. + 300. * (t * 14.).cos(), 500. + 300. * (t * 14.).sin())
+            } else if t > 11.0 {
+                p2(860., 500.)
+            } else {
+                p2(500., 500.)
+            },
+            ..Default::default()
+        };
+        if (720..760).contains(&n) {
+            m.scroll = 2.0;
+        }
+        m
+    });
+
+    // 4. 确认困困鸭专属小动作不拖慢跟随光标（Follower 轨迹与柯尔鸭完全一致）
+    let mut f_duck = Follower::new(duck.anchor, 7);
+    let mut f_sleepy = Follower::new(sleepy.anchor, 7);
+    f_duck.jump(p2(200., 200.));
+    f_sleepy.jump(p2(200., 200.));
+    let mut p_duck = Puppet::new(&duck);
+    let mut p_sleepy = Puppet::new(&sleepy);
+    p_duck.snap(&f_duck.state);
+    p_sleepy.snap(&f_sleepy.state);
+    for n in 0..360 {
+        let t = n as f64 / 60.0;
+        let sample = MouseSample {
+            p: if t < 3.0 { p2(200. + 220. * t, 200. + 40. * (t * 2.).sin()) } else { p2(860., 200.) },
+            ..Default::default()
+        };
+        f_duck.step(DT, &sample, &mut p_duck);
+        f_sleepy.step(DT, &sample, &mut p_sleepy);
+        assert!(
+            (f_duck.pos.x - f_sleepy.pos.x).abs() < 1e-5 && (f_duck.pos.y - f_sleepy.pos.y).abs() < 1e-5,
+            "困困鸭不得拖慢光标跟随"
+        );
     }
 }

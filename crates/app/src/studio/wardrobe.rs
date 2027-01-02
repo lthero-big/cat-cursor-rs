@@ -83,20 +83,23 @@ fn preset_card(
     }
 }
 
-/// 画出整页，返回最多能滚动多远。
+/// 画出整页，返回最多能滚动多远，并记录可见的可悬停试穿卡片（服饰与套装）。
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
     p: &mut Canvas,
     c: &Character,
     w: &Wardrobe,
+    set_lib: &cat_core::SetLibrary,
     s: &Settings,
     o: &Outfit,
     tab: usize,
     head_group: usize,
+    hovered: Option<Action>,
+    hover_cards: &mut Vec<(Rect, Action, String)>,
     scroll: &mut i32,
 ) -> i32 {
     let coat = s.coat_colors(&c.id);
-    let sets = cat_core::builtin_sets();
+    let sets = set_lib.available(w);
     let presets: Vec<_> = s.presets.iter().enumerate().filter_map(|(i, v)| Some((i, preset_with(v, w)?))).collect();
     let rows = |n: usize, per: usize| n.div_ceil(per) as i32;
     let tab_count = Slot::ALL.len() + 1;
@@ -109,12 +112,22 @@ pub fn paint(
         *scroll = (*scroll).clamp(0, max);
         let [tabs, sets_title, sets_grid, saved] = [142, content_y, sets_grid, saved].map(|y| y - *scroll);
 
-        draw_tabs(p, c, w, o, &coat, tab, tabs);
+        draw_tabs(p, c, w, &sets, o, &coat, tab, tabs);
         p.text(344, sets_title + 8, "主题套装", 18, INK, true);
         p.text(430, sets_title + 9, "点击一键穿齐，穿后可自由改色或单件替换", 13, MUTED, false);
         for (j, set) in sets.iter().enumerate() {
             let (x, y) = (344 + j as i32 % 3 * 201, sets_grid + j as i32 / 3 * 106);
-            preset_card(p, c, w, o, &coat, x, y, set.name, &set.outfit, LoadSet(j), None);
+            let act = LoadSet(j);
+            let picked = &set.outfit == o;
+            preset_card(p, c, w, o, &coat, x, y, &set.name, &set.outfit, act, None);
+            let clip_top = y.max(TOP);
+            let clip_bot = (y + 94).min(640);
+            if clip_bot > clip_top && !picked {
+                hover_cards.push((Rect { x, y: clip_top, w: 190, h: clip_bot - clip_top }, act, set.name.clone()));
+                if hovered == Some(act) {
+                    preview::draw_wardrobe_hover_badge(p, Rect { x, y, w: 190, h: 94 });
+                }
+            }
         }
         draw_saved(p, c, w, o, &coat, &presets, saved);
         return max;
@@ -137,7 +150,7 @@ pub fn paint(
     *scroll = (*scroll).clamp(0, max);
     let [tabs, filters, cards, colors, saved] = [142, content_y, cards, colors, saved].map(|y| y - *scroll);
 
-    draw_tabs(p, c, w, o, &coat, tab, tabs);
+    draw_tabs(p, c, w, &sets, o, &coat, tab, tabs);
 
     if filter_bar {
         for (gi, title) in HEAD_GROUPS.iter().enumerate() {
@@ -192,8 +205,17 @@ pub fn paint(
         if picked {
             p.check(x + 91, y + 17)
         }
+        let act = Wear(slot, item.filter(|_| !picked).map(|v| v.0));
+        let clip_top = y.max(TOP);
+        let clip_bot = (y + 136).min(640);
+        if clip_bot > clip_top && !picked {
+            hover_cards.push((Rect { x, y: clip_top, w: 108, h: clip_bot - clip_top }, act, label.to_owned()));
+            if hovered == Some(act) {
+                preview::draw_wardrobe_hover_badge(p, Rect { x, y, w: 108, h: 136 });
+            }
+        }
         // 再点一次已穿着的就脱下
-        p.hit(x, y, 108, 136, Wear(slot, item.filter(|_| !picked).map(|v| v.0)))
+        p.hit(x, y, 108, 136, act)
     }
 
     if let Some((_, v)) = &on {
@@ -218,7 +240,17 @@ pub fn paint(
     max
 }
 
-fn draw_tabs(p: &mut Canvas, c: &Character, w: &Wardrobe, o: &Outfit, coat: &[(&str, [f32; 3])], tab: usize, tabs: i32) {
+#[allow(clippy::too_many_arguments)]
+fn draw_tabs(
+    p: &mut Canvas,
+    c: &Character,
+    w: &Wardrobe,
+    sets: &[&cat_core::OutfitSet],
+    o: &Outfit,
+    coat: &[(&str, [f32; 3])],
+    tab: usize,
+    tabs: i32,
+) {
     for (i, slot) in Slot::ALL.into_iter().enumerate() {
         let (x, y) = (344 + i as i32 % 4 * 150, tabs + i as i32 / 4 * 52);
         if i == tab {
@@ -242,8 +274,7 @@ fn draw_tabs(p: &mut Canvas, c: &Character, w: &Wardrobe, o: &Outfit, coat: &[(&
         p.rect(x, y, 142, 48, 13, PALE)
     }
     p.rect(x + 6, y + 5, TAB, TAB, 12, TILE);
-    let sets = cat_core::builtin_sets();
-    let preview = sets.iter().find(|s| &s.outfit == o).or_else(|| sets.first());
+    let preview = sets.iter().find(|s| &s.outfit == o).or_else(|| sets.first()).copied();
     if let Some(set) = preview {
         p.icon(c, &set.outfit, w, coat, x + 25, y + 24, 34, 34);
     }

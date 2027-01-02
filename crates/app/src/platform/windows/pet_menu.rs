@@ -82,7 +82,7 @@ impl Session {
                 shared_bg.hwnd.store(0, Ordering::SeqCst);
                 if !shared_bg.cancelled.load(Ordering::SeqCst) {
                     log(&format!("自绘宠物菜单创建失败（{e}），退回系统菜单"));
-                    let cmd = tray::popup(anchor, menu).unwrap_or_else(|err| {
+                    let cmd = tray::popup(anchor, menu, None).unwrap_or_else(|err| {
                         log(&format!("无法打开系统菜单：{err}"));
                         0
                     });

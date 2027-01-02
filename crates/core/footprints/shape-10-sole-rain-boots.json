@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "kind": "shape",
+  "id": "sole-rain-boots",
+  "front": {
+    "size": 1.15,
+    "marks": [
+      { "type": "oval", "center": [0.0, -3.0], "radii": [5.0, 4.0] },
+      { "type": "oval", "center": [0.0, 4.0], "radii": [4.7, 2.4] }
+    ]
+  }
+}

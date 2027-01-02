@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "dog-large",
+  "gap_ms": 4000,
+  "click": false,
+  "clips": ["dog-large-1.wav", "dog-large-2.wav", "dog-large-3.wav", "dog-large-4.wav", "dog-large-5.wav", "dog-large-6.wav"],
+  "sources": [
+    {
+      "clips": ["dog-large-1.wav", "dog-large-2.wav", "dog-large-3.wav", "dog-large-4.wav", "dog-large-5.wav", "dog-large-6.wav"],
+      "license": "cc0",
+      "author": "USC Cinema / Sunset Editorial",
+      "origin": "https://archive.org/details/Red_Library_Animals_Dogs",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

@@ -175,7 +175,6 @@ impl FontSet {
         Some(TextPath {
             path: centered,
             width,
-            height,
         })
     }
 }
@@ -183,8 +182,6 @@ impl FontSet {
 pub struct TextPath {
     pub path: SkiaPath,
     pub width: f32,
-    #[allow(dead_code)]
-    pub height: f32,
 }
 
 fn find_glyph(faces: &[Face<'_>], ch: char) -> Option<(usize, GlyphId)> {

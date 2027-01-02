@@ -6,6 +6,8 @@
   "id": "husky",
   "name": "Husky",
   "word": "AWOO!",
+  "voice": "dog-large",
+  "purr": "purr",
   "accent": "6EC8F5",
   "anchor": { "reach": 33, "scale": 1 },
   "body": { "chub": 0.98, "head": 1, "body_length": 1.02, "leg_length": 1.04, "fluff": 0.3 },

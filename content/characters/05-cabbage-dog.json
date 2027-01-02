@@ -6,6 +6,7 @@
   "id": "cabbage-dog",
   "name": "白菜狗",
   "word": "WOOF!",
+  "voice": "dog-small",
   "accent": "6EC44A",
   "anchor": { "reach": 33, "scale": 1 },
   "body": { "chub": 1.14, "head": 1.04, "body_length": 0.96, "leg_length": 0.78, "head_width": 1.06 },

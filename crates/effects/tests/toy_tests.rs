@@ -9,6 +9,7 @@ fn all_four_toys_render_cleanly_inside_canvas_and_deterministically() {
     for toy in ToyKind::ALL {
         let input = ToyInput {
             toy,
+            spec: None,
             pos: match toy {
                 ToyKind::Yarn => [42.0, 0.0, 8.5],
                 ToyKind::Mouse => [48.0, 12.0, 5.0],
@@ -100,4 +101,29 @@ fn settings_icons_have_a_transparent_margin() {
         let (l, t, r, b) = image.opaque_bounds().unwrap();
         assert!(l > 0 && t > 0 && r + 1 < image.width && b + 1 < image.height, "{toy:?} {l},{t}..{r},{b}");
     }
+}
+
+#[test]
+fn custom_data_driven_toy_renders_frame_and_icon() {
+    let json = r#"{
+      "schema_version": 1,
+      "id": "pack-bell",
+      "name": "小铃铛",
+      "behavior": "bat",
+      "speed": 1.1,
+      "scale": 1.0,
+      "shadow_width": 18.0,
+      "icon": { "x": 96.0, "y": 72.0, "scale": 5.0 },
+      "parts": [
+        { "type": "oval", "center": [0.0, 0.0], "radii": [8.0, 8.0], "halo": true, "fill": "F2C53D", "outline": true },
+        { "type": "line", "from": [-6.5, -1.5], "to": [6.5, -1.5], "stroke": { "color": "7A4B2E", "width": 1.6, "alpha": 1.0 } }
+      ]
+    }"#;
+    let spec = cat_core::ToySpec::parse("pack-bell.json", json.as_bytes()).unwrap();
+    let icon = cat_effects::render_toy_spec_icon(&spec);
+    assert!(icon.is_valid_premultiplied());
+    assert!(icon.non_empty_pixel_count() > 200);
+    let frame = render_toy(&ToyInput { spec: Some(spec), ..Default::default() }, RenderTarget::new(1.0));
+    assert!(frame.is_valid_premultiplied());
+    assert!(frame.non_empty_pixel_count() > 100);
 }

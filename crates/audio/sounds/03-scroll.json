@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "scroll",
+  "gap_ms": 1500,
+  "click": false,
+  "clips": ["roll-1.wav", "roll-2.wav", "roll-3.wav", "roll-4.wav"],
+  "sources": [
+    {
+      "clips": ["roll-1.wav", "roll-2.wav", "roll-3.wav", "roll-4.wav"],
+      "license": "self-made",
+      "author": "DeskPaw",
+      "origin": "crates/audio/scripts/make_sounds.py",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

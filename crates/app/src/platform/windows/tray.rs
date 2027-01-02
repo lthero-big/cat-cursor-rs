@@ -94,19 +94,9 @@ impl Drop for Tray {
 
 // TrackPopupMenu 会运行嵌套消息循环。菜单和它的临时所有者必须在同一线程创建，
 // 让主窗口继续处理输入、绘制动画。关闭后只传回命令编号。
-pub fn popup(at: POINT, menu: Menu) -> windows::core::Result<usize> {
+pub fn popup(at: POINT, menu: Menu, content: Option<&str>) -> windows::core::Result<usize> {
     unsafe {
-        let root = Popup(CreatePopupMenu()?);
-        for (id, label, on, active) in menu.items() {
-            let flags = if !active {
-                MF_GRAYED
-            } else if on {
-                MF_CHECKED
-            } else {
-                MF_STRING
-            };
-            AppendMenuW(root.0, flags, id, &HSTRING::from(label))?;
-        }
+        let root = build_menu(menu, content)?;
         let owner = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             w!("STATIC"),
@@ -131,5 +121,58 @@ struct Popup(HMENU);
 impl Drop for Popup {
     fn drop(&mut self) {
         let _ = unsafe { DestroyMenu(self.0) };
+    }
+}
+
+fn build_menu(menu: Menu, content: Option<&str>) -> windows::core::Result<Popup> {
+    unsafe {
+        let root = Popup(CreatePopupMenu()?);
+        for (id, label, on, active) in menu.items() {
+            if id == EXIT {
+                if let Some(title) = content {
+                    AppendMenuW(root.0, MF_STRING, CONTENT, &HSTRING::from(title))?;
+                }
+            }
+            let flags = if !active {
+                MF_GRAYED
+            } else if on {
+                MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            AppendMenuW(root.0, flags, id, &HSTRING::from(label))?;
+        }
+        Ok(root)
+    }
+}
+
+#[test]
+fn native_tray_commands_round_trip_with_both_optional_rows() {
+    for flags in 0u8..64 {
+        let menu = Menu {
+            pet: false,
+            enabled: flags & 1 != 0,
+            follow: flags & 2 != 0,
+            ball: flags & 4 != 0,
+            feeding: flags & 8 != 0,
+            dress: true,
+            ready: flags & 16 != 0,
+        };
+        let content = (flags & 32 != 0).then_some("更新内容");
+        let popup = build_menu(menu, content).unwrap();
+        let mut ids = vec![STUDIO, ENABLE, FOLLOW, FEED, BALL];
+        if menu.ready {
+            ids.push(UPDATE);
+        }
+        if content.is_some() {
+            ids.push(CONTENT);
+        }
+        ids.push(EXIT);
+        unsafe {
+            assert_eq!(GetMenuItemCount(Some(popup.0)), ids.len() as i32);
+            for (row, id) in ids.into_iter().enumerate() {
+                assert_eq!(GetMenuItemID(popup.0, row as i32), id as u32);
+            }
+        }
     }
 }

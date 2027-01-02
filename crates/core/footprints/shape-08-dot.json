@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "kind": "shape",
+  "id": "dot",
+  "front": {
+    "size": 1.0,
+    "marks": [
+      { "type": "oval", "center": [0.0, 0.0], "radii": [4.0, 4.0] }
+    ]
+  }
+}

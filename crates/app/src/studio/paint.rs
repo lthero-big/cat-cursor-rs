@@ -14,8 +14,8 @@ pub const PAPER: u32 = 0xfcfaf6;
 pub const WHITE: u32 = 0xffffff;
 /// 服装图片的底色，比白色深一点，白色服装才看得清。
 pub const TILE: u32 = 0xf6f1eb;
-/// 预览里会动的部分：左、上、宽、高。
-const STAGE: [f32; 4] = [57., 219., 222., 182.];
+/// 预览里会动的部分：左、上、宽、高（288×298，保持 < 300×300 局部刷新预算）。
+const STAGE: [f32; 4] = preview::STAGE_RECT;
 /// 动作卡片在 240×220 核心画布上的固定取景框（含顶部兔耳/高帽蹦跳与底部扑跃影子留白）。
 pub const MOVE_CROP: [f32; 4] = [16., 14., 208., 192.];
 /// 一次画面更新要提交到窗口的局部区域：平时只更新左侧预览；播放动作卡片时额外附带该卡片画面区。
@@ -52,11 +52,14 @@ pub struct Canvas {
     bold: FontSet,
     gpu: cat_render::Offscreen,
     stage: Pixmap,
+    zoom_stage: Option<Pixmap>,
     /// 复用单张动作卡片画面区缓冲，避免播放时按整窗大小拷贝或新建裁剪遮罩。
     move_buf: Option<Pixmap>,
     icons: HashMap<(String, bool, String), (Vec<(String, u32)>, Pixmap)>,
     /// 动作卡片静止态缩略图缓存（仅在角色、服装、毛色、描边或缩放变化时重新生成）。
-    pub move_thumbs: HashMap<(String, String, u32, Option<u32>, cat_core::IdleMove), (Vec<(String, u32)>, Pixmap)>,
+    pub move_thumbs: HashMap<(String, String, u32, Option<u32>, String), (Vec<(String, u32)>, Pixmap)>,
+    /// 玩具卡片静态图标缓存（内容包更新后自动清空重绘）。
+    toy_icons: HashMap<String, Pixmap>,
     doll: Character,
     /// 每件服装在图片里的位置：中心和高度，单位是角色画布。
     crops: HashMap<String, [f32; 3]>,
@@ -115,6 +118,7 @@ impl Canvas {
         Ok(Self {
             frame: base.clone(),
             stage: stage(scale)?,
+            zoom_stage: None,
             move_buf: None,
             base,
             scale,
@@ -123,6 +127,7 @@ impl Canvas {
             gpu,
             icons: HashMap::new(),
             move_thumbs: HashMap::new(),
+            toy_icons: HashMap::new(),
             doll: doll(),
             crops: HashMap::new(),
             garments: HashMap::new(),
@@ -132,15 +137,28 @@ impl Canvas {
     pub fn gpu(&self) -> &cat_render::Offscreen {
         &self.gpu
     }
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+    pub fn font(&self) -> &FontSet {
+        &self.font
+    }
+    pub fn bold(&self) -> &FontSet {
+        &self.bold
+    }
+    pub fn base_mut(&mut self) -> &mut Pixmap {
+        &mut self.base
+    }
     /// 换一个显卡设备，图片都重新画。
     pub fn replace_gpu(&mut self, gpu: cat_render::Offscreen) {
         self.gpu = gpu;
         self.clear_catalog_cache();
     }
-    /// 内容包更新后清空角色和服装缩略图缓存。
+    /// 内容包更新后清空角色、服装、动作和玩具缩略图缓存。
     pub fn clear_catalog_cache(&mut self) {
         self.icons.clear();
         self.move_thumbs.clear();
+        self.toy_icons.clear();
         self.crops.clear();
         self.garments.clear();
     }
@@ -156,6 +174,7 @@ impl Canvas {
         let base = Pixmap::new((960. * scale).round() as u32, (640. * scale).round() as u32);
         let (Some(base), Ok(stage)) = (base, stage(scale)) else { return false };
         self.stage = stage;
+        self.zoom_stage = None;
         self.move_buf = None;
         self.move_thumbs.clear();
         self.garments.clear();
@@ -182,19 +201,6 @@ impl Canvas {
     pub fn dot(&mut self, x: i32, y: i32, r: i32, c: u32) {
         let p = PathBuilder::from_circle(x as f32, y as f32, r as f32).unwrap();
         self.base.fill_path(&p, &paint(c), FillRule::Winding, Transform::from_scale(self.scale, self.scale), None)
-    }
-    pub fn fill(&mut self, pts: impl Iterator<Item = (f32, f32)>, c: u32) {
-        let mut p = PathBuilder::new();
-        for (i, (x, y)) in pts.enumerate() {
-            if i == 0 {
-                p.move_to(x, y)
-            } else {
-                p.line_to(x, y)
-            }
-        }
-        p.close();
-        let ts = Transform::from_scale(self.scale, self.scale);
-        self.base.fill_path(&p.finish().unwrap(), &paint(c), FillRule::Winding, ts, None)
     }
     pub fn line(&mut self, pts: &[(i32, i32)], c: u32) {
         let mut p = PathBuilder::new();
@@ -424,13 +430,21 @@ impl Canvas {
         }
         pixmap(image::imageops::crop_imm(&img, l, u, r - l + 1, b - u + 1).to_image())
     }
-    pub fn track(&mut self, style: cat_settings::Track, x: i32, y: i32) {
+    pub fn track(
+        &mut self,
+        surface: &std::sync::Arc<cat_core::TrackSurface>,
+        footprints: &cat_core::FootprintLibrary,
+        x: i32,
+        y: i32,
+    ) {
         use crate::prints::*;
         let k = self.scale;
+        let (shape_id, paw) = footprints.paw_for("cat", false);
         let image = Stamp {
             seconds: 1,
-            shape: Shape::Cat,
-            style,
+            shape_id,
+            paw,
+            surface: surface.clone(),
             scale: 2. * k,
             angle: 0.,
             at: [0; 2],
@@ -440,11 +454,9 @@ impl Canvas {
         .bitmap(0);
         blit(&mut self.base, &image, [x as f32 * k, y as f32 * k], [52. * k, 52. * k]);
     }
-    pub fn toy(&mut self, index: usize, x: i32, y: i32) {
-        use cat_effects::{render_toy_icon, ToyKind};
-        static TOYS: [std::sync::OnceLock<Pixmap>; 4] = [const { std::sync::OnceLock::new() }; 4];
-        let image = TOYS[index].get_or_init(|| {
-            let img = render_toy_icon(ToyKind::ALL[index]);
+    pub fn toy(&mut self, spec: &cat_core::ToySpec, x: i32, y: i32) {
+        let image = self.toy_icons.entry(spec.id().to_owned()).or_insert_with(|| {
+            let img = cat_effects::render_toy_spec_icon(spec);
             let size = tiny_skia::IntSize::from_wh(img.width, img.height).unwrap();
             Pixmap::from_vec(img.data, size).unwrap()
         });
@@ -497,12 +509,12 @@ impl Canvas {
         wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
-        m: cat_core::IdleMove,
+        m: &cat_core::IdleMove,
         r: Rect,
         top_r: i32,
     ) {
         let outline_hex = outline.1.map(wardrobe::hex);
-        let key = (c.id.clone(), format!("{o:?}"), (outline.0 * 100.).round() as u32, outline_hex, m);
+        let key = (c.id.clone(), format!("{o:?}"), (outline.0 * 100.).round() as u32, outline_hex, m.id().to_owned());
         let sig = coat_sig(coat);
         let hit = self.move_thumbs.get(&key).is_some_and(|(cached, _)| *cached == sig);
         if !hit {
@@ -511,7 +523,7 @@ impl Canvas {
             }
             let render_scale = ((r.h as f32 * self.scale) / MOVE_CROP[3]).clamp(1.0, 1.35);
             if let Some(img) =
-                self.render_move_frame(c, o, wardrobe, coat, outline, Some(m), m.spec().preview_at, render_scale)
+                self.render_move_frame(c, o, wardrobe, coat, outline, Some(m), m.preview_at(), render_scale)
             {
                 self.move_thumbs.insert(key.clone(), (sig, img));
             }
@@ -532,8 +544,7 @@ impl Canvas {
             self.move_buf = Pixmap::new(w, h);
         }
         let buf = self.move_buf.as_mut()?;
-        let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
-        buf.draw_pixmap(-x0, -y0, self.base.as_ref(), &copy, Transform::identity(), None);
+        copy_background(buf, &self.base, x0, y0);
         let ts = Transform::from_row(self.scale, 0., 0., self.scale, -x0 as f32, -y0 as f32);
         let path = rounded([r.x as f32, r.y as f32, r.w as f32, r.h as f32], top_r as f32, 0.);
         buf.fill_path(&path, &paint(TILE), FillRule::Winding, ts, None);
@@ -563,12 +574,12 @@ impl Canvas {
         wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
-        m: Option<cat_core::IdleMove>,
+        m: Option<&cat_core::IdleMove>,
         t: f32,
         scale: f32,
     ) -> Option<Pixmap> {
         let state = match m {
-            Some(mv) if t < mv.duration() => cat_core::State::still_idle_move(mv, t, -0.85),
+            Some(mv) if t < mv.duration() => cat_core::State::still_idle_move(mv.clone(), t, -0.85),
             _ => cat_core::State::still(cat_core::Act::Idle, 0.6, -0.85, 1.6),
         };
         let img = self.render_puppet(c, o, wardrobe, coat, Some(outline), &state, scale)?;
@@ -581,48 +592,92 @@ impl Canvas {
         let ch = ch.min(h.saturating_sub(u)).max(1);
         pixmap(image::imageops::crop_imm(&img, l, u, cw, ch).to_image())
     }
-    /// 画出预览里的角色；播放动作卡片时仅额外更新该卡片的局部画面区，不再返回整窗。
+    /// 画出可互动预览里的角色（支持标准左侧舞台与放大预览弹层）；播放动作卡片时仅额外更新该卡片的局部画面区。
     #[allow(clippy::too_many_arguments)]
-    pub fn animate(
+    pub fn animate_preview(
         &mut self,
+        preview: &mut preview::Preview,
         c: &Character,
         o: &Outfit,
         wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
-        time: f32,
-        active_move: Option<(cat_core::IdleMove, Rect, i32, f32)>,
+        active_move: Option<(&cat_core::IdleMove, Rect, i32, f32)>,
         full: bool,
     ) -> Patches<'_> {
-        let [x, y] = [STAGE[0], STAGE[1]].map(|v| (v * self.scale).round() as i32);
         let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
-        self.stage.draw_pixmap(-x, -y, self.base.as_ref(), &copy, Transform::identity(), None);
-        if let Some(p) = self.render(c, o, wardrobe, coat, time, -0.69, self.scale.max(1.25), Some(outline)) {
-            let at = [168. * self.scale - x as f32, 310. * self.scale - y as f32];
-            blit(&mut self.stage, &p, at, [STAGE[2] * self.scale, STAGE[3] * self.scale])
+        let zoomed = preview.zoomed();
+        let rect = if zoomed { preview::ZOOM_STAGE_RECT } else { STAGE };
+        let [x, y] = [rect[0], rect[1]].map(|v| (v * self.scale).round() as i32);
+
+        if zoomed {
+            let [w, h] = [rect[2], rect[3]].map(|v| (v * self.scale).ceil() as u32 + 1);
+            let reuse = self.zoom_stage.as_ref().is_some_and(|b| b.width() == w && b.height() == h);
+            if !reuse {
+                self.zoom_stage = Pixmap::new(w, h);
+            }
+            if let Some(buf) = self.zoom_stage.as_mut() {
+                copy_background(buf, &self.base, x, y);
+                preview.draw_live_into(buf, x, y, self.scale, &self.gpu, wardrobe, &self.bold);
+            }
+        } else {
+            copy_background(&mut self.stage, &self.base, x, y);
+            preview.draw_live_into(&mut self.stage, x, y, self.scale, &self.gpu, wardrobe, &self.bold);
         }
-        let card_pos = active_move.and_then(|(mv, rect, top_r, mt)| {
-            let render_scale = ((rect.h as f32 * self.scale) / MOVE_CROP[3]).clamp(1.0, 1.35);
-            let img = self.render_move_frame(c, o, wardrobe, coat, outline, Some(mv), mt, render_scale);
-            self.paint_move_stage(rect, top_r, img.as_ref())
-        });
+
+        let card_pos = if zoomed {
+            None
+        } else {
+            active_move.and_then(|(mv, rect, top_r, mt)| {
+                let render_scale = ((rect.h as f32 * self.scale) / MOVE_CROP[3]).clamp(1.0, 1.35);
+                let img = self.render_move_frame(c, o, wardrobe, coat, outline, Some(mv), mt, render_scale);
+                self.paint_move_stage(rect, top_r, img.as_ref())
+            })
+        };
+
         if full {
             self.frame.data_mut().copy_from_slice(self.base.data());
-            self.frame.draw_pixmap(x, y, self.stage.as_ref(), &copy, Transform::identity(), None);
-            if let (Some((cx, cy)), Some(buf)) = (card_pos, self.move_buf.as_ref()) {
-                self.frame.draw_pixmap(cx, cy, buf.as_ref(), &copy, Transform::identity(), None);
+            if zoomed {
+                if let Some(buf) = self.zoom_stage.as_ref() {
+                    self.frame.draw_pixmap(x, y, buf.as_ref(), &copy, Transform::identity(), None);
+                }
+            } else {
+                self.frame.draw_pixmap(x, y, self.stage.as_ref(), &copy, Transform::identity(), None);
+                if let (Some((cx, cy)), Some(buf)) = (card_pos, self.move_buf.as_ref()) {
+                    self.frame.draw_pixmap(cx, cy, buf.as_ref(), &copy, Transform::identity(), None);
+                }
             }
             return Patches { main: (0, 0, &self.frame), extra: None };
         }
+        if zoomed {
+            if let Some(buf) = self.zoom_stage.as_ref() {
+                return Patches { main: (x, y, buf), extra: None };
+            }
+        }
         let extra = card_pos.and_then(|(cx, cy)| self.move_buf.as_ref().map(|buf| (cx, cy, buf)));
         Patches { main: (x, y, &self.stage), extra }
+    }
+}
+/// 预览背景只做整数平移，不需要插值或混色。边缘裁剪仍交给原来的绘制路径。
+fn copy_background(dst: &mut Pixmap, base: &Pixmap, x: i32, y: i32) {
+    if x < 0 || y < 0 || x as u32 + dst.width() > base.width() || y as u32 + dst.height() > base.height() {
+        let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+        dst.draw_pixmap(-x, -y, base.as_ref(), &copy, Transform::identity(), None);
+        return;
+    }
+    let stride = base.width() as usize * 4;
+    let start = x as usize * 4;
+    let len = dst.width() as usize * 4;
+    let rows = base.data().chunks_exact(stride).skip(y as usize);
+    for (out, row) in dst.data_mut().chunks_exact_mut(len).zip(rows) {
+        out.copy_from_slice(&row[start..start + len]);
     }
 }
 fn coat_sig(coat: &[(&str, [f32; 3])]) -> Vec<(String, u32)> {
     coat.iter().map(|(k, rgb)| ((*k).to_owned(), wardrobe::hex(*rgb))).collect()
 }
 fn stage(scale: f32) -> Result<Pixmap, String> {
-    let [w, h] = [STAGE[2], STAGE[3]].map(|v| (v * scale).ceil() as u32 + 1);
+    let [w, h] = [STAGE[2], STAGE[3]].map(|v| (v * scale).ceil() as u32);
     Pixmap::new(w, h).ok_or("窗口尺寸无效".into())
 }
 fn move_stage_bounds(r: Rect, scale: f32) -> Option<(i32, i32, u32, u32)> {
@@ -643,7 +698,7 @@ fn color(c: u32) -> tiny_skia::Color {
     tiny_skia::Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
 }
 /// 预乘透明度，变成 tiny-skia 用的格式。
-fn pixmap(mut img: image::RgbaImage) -> Option<Pixmap> {
+pub(super) fn pixmap(mut img: image::RgbaImage) -> Option<Pixmap> {
     for p in img.pixels_mut() {
         let a = p[3] as u16;
         for ch in &mut p.0[..3] {
@@ -659,4 +714,40 @@ fn blit(dst: &mut Pixmap, p: &Pixmap, at: [f32; 2], size: [f32; 2]) {
     let s = (size[0] / a).min(size[1] / b);
     let tr = Transform::from_row(s, 0., 0., s, at[0] - a * s / 2., at[1] - b * s / 2.);
     dst.draw_pixmap(0, 0, p.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, tr, None)
+}
+
+#[cfg(test)]
+pub(crate) fn save_pixmap_png(p: &Pixmap, path: impl AsRef<std::path::Path>) {
+    let mut straight = vec![0u8; p.data().len()];
+    for (src, dst) in p.data().chunks_exact(4).zip(straight.chunks_exact_mut(4)) {
+        let a = src[3];
+        if a == 255 {
+            dst.copy_from_slice(src);
+        } else if a > 0 {
+            let af = f32::from(a) / 255.0;
+            dst[0] = (f32::from(src[0]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[1] = (f32::from(src[1]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[2] = (f32::from(src[2]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[3] = a;
+        }
+    }
+    image::RgbaImage::from_raw(p.width(), p.height(), straight).unwrap().save(path).unwrap();
+}
+
+#[test]
+fn preview_background_matches_source_blend() {
+    let mut base = Pixmap::new(960, 640).unwrap();
+    for (i, pixel) in base.data_mut().chunks_exact_mut(4).enumerate() {
+        let v = (i % 251) as u8;
+        pixel.copy_from_slice(&[v, v / 2, 0, v]);
+    }
+    let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+    for (x, y, w, h) in [(24, 142, 288, 298), (64, 128, 833, 405), (501, 525, 173, 115), (500, 526, 173, 115)] {
+        let mut actual = Pixmap::new(w, h).unwrap();
+        actual.fill(tiny_skia::Color::WHITE);
+        let mut expected = actual.clone();
+        expected.draw_pixmap(-x, -y, base.as_ref(), &copy, Transform::identity(), None);
+        copy_background(&mut actual, &base, x, y);
+        assert!(actual.data() == expected.data(), "({x},{y}) {w}x{h}");
+    }
 }

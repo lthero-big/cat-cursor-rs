@@ -1,13 +1,14 @@
-//! 闲置玩具矢量绘制：毛线球、发条老鼠、羽毛、毛绒小鱼。
+//! 闲置玩具矢量绘制：内置四种与内容包新增玩具共用同一套数据驱动绘制管线。
 //!
 //! 坐标系与上游 `brocketdesign/cat-cursor` (`f4417f81`) `windows/Toys.cs` 一致：
 //! 画布 240 × 220，Y 轴向上，脚下原点 (120, 58)。
-//! 本模块保持独立于 `cat-core`，仅接收猫空间坐标与动画时钟，不改动 `yarn.rs`。
 
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, Rect, Stroke,
     Transform,
 };
+
+use cat_core::{Toy, ToyColor, ToyGeometry, ToyLibrary, ToyPart, ToyPathCmd, ToySpec};
 
 use crate::effects::{canvas_transform, fill_path, pixmap_to_rgba, rgb_alpha, rotate_ccw, stroke_path};
 use crate::types::{RenderTarget, Rgb, RgbaImage, CANVAS, HALO_WHITE, ORIGIN};
@@ -18,7 +19,7 @@ pub const DEFAULT_TOY_ACCENT: Rgb = Rgb::from_hex(0xC23A54);
 /// 玩具显现比例的可见阈值，低于该值直接跳过绘制（与上游 `Effects.Active` / `Toys.Draw` 一致）。
 pub const TOY_SHOW_EPSILON: f32 = 0.02;
 
-/// 四种可绘制的闲置玩具。
+/// 四种内置可绘制闲置玩具标识（兼容接口，内部同样走 [`ToySpec`] 数据管线）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ToyKind {
     #[default]
@@ -35,13 +36,25 @@ impl ToyKind {
         ToyKind::Feather,
         ToyKind::Fish,
     ];
+
+    pub fn builtin_spec(self) -> &'static ToySpec {
+        let behavior = match self {
+            ToyKind::Yarn => Toy::Yarn,
+            ToyKind::Mouse => Toy::Mouse,
+            ToyKind::Feather => Toy::Feather,
+            ToyKind::Fish => Toy::Fish,
+        };
+        ToyLibrary::builtin().for_behavior(behavior)
+    }
 }
 
 /// 单帧闲置玩具渲染输入。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ToyInput {
-    /// 玩具种类。
+    /// 玩具种类（`spec` 为 `None` 时按内置数据查找）。
     pub toy: ToyKind,
+    /// 可选数据驱动玩具规格（内容包与内置玩具统一走此字段）。
+    pub spec: Option<ToySpec>,
     /// 玩具在猫空间的三维坐标 `[x, y, z]`（x 向前，y 向左，z 向上）。
     pub pos: [f32; 3],
     /// 玩具局部旋转弧度（由轨迹给出）。
@@ -54,7 +67,7 @@ pub struct ToyInput {
     pub heading: f32,
     /// 显现缩放比例（`0.0..=1.0`），控制出现和消失时的缩放过渡。
     pub show: f32,
-    /// 毛线球颜色（默认 `#C23A54`，可按主题覆盖）。
+    /// 毛线球或使用 `"accent"` 配色的玩具颜色（默认 `#C23A54`）。
     pub accent: Rgb,
 }
 
@@ -62,6 +75,7 @@ impl Default for ToyInput {
     fn default() -> Self {
         Self {
             toy: ToyKind::Yarn,
+            spec: None,
             pos: [42.0, 0.0, 8.5],
             turn: 0.0,
             back: false,
@@ -83,18 +97,18 @@ pub fn is_toy_visible(input: &ToyInput) -> bool {
         && input.pos.iter().all(|v| v.is_finite())
 }
 
-/// 渲染单帧闲置玩具（含地面投影、羽毛挂绳与玩具本体）到透明背景预乘 RGBA 图像。
+/// 渲染单帧闲置玩具（含地面投影、可选挂绳与玩具本体）到透明背景预乘 RGBA 图像。
 pub fn render_toy(input: &ToyInput, target: RenderTarget) -> RgbaImage {
     let (width, height) = target.resolved_dimensions();
     let Some(mut pixmap) = Pixmap::new(width, height) else {
         return RgbaImage::transparent(width, height);
     };
-    paint_toy_frame(&mut pixmap, input, target);
+    paint_toy_frame(&mut pixmap, input, target, &mut None);
     pixmap_to_rgba(pixmap)
 }
 
 /// 画到已有的透明画布上。
-pub(crate) fn paint_toy_frame(pixmap: &mut Pixmap, input: &ToyInput, target: RenderTarget) {
+pub(crate) fn paint_toy_frame(pixmap: &mut Pixmap, input: &ToyInput, target: RenderTarget, scratch: &mut Option<Mask>) {
     if !is_toy_visible(input) {
         return;
     }
@@ -104,15 +118,16 @@ pub(crate) fn paint_toy_frame(pixmap: &mut Pixmap, input: &ToyInput, target: Ren
         1.0
     };
     let base_tx = canvas_transform(pixmap.height(), scale, target.offset.x, target.offset.y);
-    draw_toy(pixmap, input, base_tx);
+    draw_toy(pixmap, input, base_tx, scratch);
 }
 
-fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform) {
+fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform, scratch: &mut Option<Mask>) {
     let h = input.heading;
     let k = input.show.clamp(0.0, 1.0);
     if k <= TOY_SHOW_EPSILON {
         return;
     }
+    let spec = input.spec.as_ref().unwrap_or_else(|| input.toy.builtin_spec());
 
     let ch = libm::cosf(h);
     let sh = libm::sinf(h);
@@ -126,7 +141,7 @@ fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform) {
     let p = on(input.pos);
     let low = on([input.pos[0], input.pos[1], 0.0]);
     let far = (1.0 - input.pos[2] / 90.0).max(0.4);
-    let shadow_w = if input.toy == ToyKind::Fish { 26.0 } else { 19.0 };
+    let shadow_w = spec.shadow_width * spec.scale;
 
     // 地面投影
     if let Some(rect) = Rect::from_xywh(
@@ -146,13 +161,13 @@ fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform) {
         }
     }
 
-    // 羽毛顶部渐隐挂绳
-    if input.toy == ToyKind::Feather {
+    // 顶部渐隐挂绳（如羽毛或内容包吊绳玩具）
+    if let Some(rope) = spec.rope {
         let top = (ORIGIN.0 + (p.0 - ORIGIN.0) * 0.45, CANVAS.1 - 4.0);
         let q_pt = |q: f32| -> (f32, f32) {
             (p.0 + (top.0 - p.0) * q * q, p.1 + (top.1 - p.1) * q)
         };
-        let rope_rgb = Rgb::from_hex(0x8A6A5A);
+        let rope_rgb = Rgb::new(rope.color[0], rope.color[1], rope.color[2]);
         for i in 0..14 {
             let f0 = i as f32 / 14.0;
             let f1 = (i + 1) as f32 / 14.0;
@@ -163,145 +178,158 @@ fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform) {
             pb.line_to(x1, y1);
             if let Some(seg) = pb.finish() {
                 let alpha = ((1.0 - f0) * 0.9 * k).clamp(0.0, 1.0);
-                stroke_path(pixmap, &seg, rgb_alpha(rope_rgb, alpha), 1.3, base_tx);
+                stroke_path(pixmap, &seg, rgb_alpha(rope_rgb, alpha), rope.width, base_tx);
             }
         }
     }
 
-    // 玩具本体：局部中心 (0, 0)，宽度约 26 画布单位
+    // 玩具本体：局部中心 (0, 0)
     let flip_x = if input.back { -1.0 } else { 1.0 };
     let rot_sign = if ch <= 0.0 { -1.0 } else { 1.0 };
+    let s = k * spec.scale;
     let toy_tx = base_tx
         .pre_concat(Transform::from_translate(p.0, p.1))
-        .pre_concat(Transform::from_scale(k * flip_x, k))
+        .pre_concat(Transform::from_scale(s * flip_x, s))
         .pre_concat(rotate_ccw(input.turn * rot_sign));
 
-    paint_toy(pixmap, input.toy, input.elapsed, input.accent, toy_tx);
+    paint_toy_spec(pixmap, spec, input.elapsed * spec.speed, input.accent, toy_tx, scratch);
 }
 
-/// 设置页的静态玩具，不带地面投影和羽毛挂绳。保留白边，供高分屏缩放。
+/// 设置页的静态玩具，不带地面投影和挂绳。保留白边，供高分屏缩放。
 pub fn render_toy_icon(toy: ToyKind) -> RgbaImage {
+    render_toy_spec_icon(toy.builtin_spec())
+}
+
+/// 按数据驱动玩具规格渲染设置页静态图标（192 × 144）。
+pub fn render_toy_spec_icon(spec: &ToySpec) -> RgbaImage {
     let mut image = Pixmap::new(192, 144).unwrap();
-    let (x, y, scale) = match toy {
-        ToyKind::Mouse => (114., 84., 4.),
-        ToyKind::Feather => (96., 36., 4.8),
-        ToyKind::Fish => (96., 72., 4.),
-        ToyKind::Yarn => (80., 72., 5.5),
-    };
-    let tx = Transform::from_row(scale, 0., 0., -scale, x, y);
-    paint_toy(&mut image, toy, 0., DEFAULT_TOY_ACCENT, tx);
+    let s = spec.icon.scale * spec.scale;
+    let tx = Transform::from_row(s, 0., 0., -s, spec.icon.x, spec.icon.y);
+    paint_toy_spec(&mut image, spec, 0.0, DEFAULT_TOY_ACCENT, tx, &mut None);
     pixmap_to_rgba(image)
 }
 
-fn paint_toy(pixmap: &mut Pixmap, toy: ToyKind, t: f32, accent: Rgb, tx: Transform) {
-    match toy {
-        ToyKind::Mouse => paint_mouse(pixmap, t, tx),
-        ToyKind::Feather => paint_feather(pixmap, t, tx),
-        ToyKind::Fish => paint_fish(pixmap, t, tx, Rgb::from_hex(0x4FA9D8)),
-        ToyKind::Yarn => paint_yarn(pixmap, accent, tx),
+fn resolve_color(c: ToyColor, accent: Rgb) -> Rgb {
+    match c {
+        ToyColor::Fixed([r, g, b]) => Rgb::new(r, g, b),
+        ToyColor::Accent => accent,
     }
 }
 
-fn paint_mouse(pixmap: &mut Pixmap, t: f32, tx: Transform) {
-    let wag = libm::sinf(t * 14.0) * 3.0;
-    let w = 1.2 + libm::cosf(t * 9.0).abs() * 3.4;
-
-    let tail = cubic_path((-10.0, -2.0), (-15.0, -5.0), (-18.0, 5.0 - wag), (-23.0, 1.0 + wag));
-    let body = {
-        let mut pb = PathBuilder::new();
-        pb.move_to(13.0, -2.0);
-        pb.cubic_to(8.0, 11.0, -11.0, 12.0, -11.0, -4.0);
-        pb.cubic_to(-9.0, -6.0, 10.0, -6.0, 13.0, -2.0);
-        pb.close();
-        pb.finish()
-    };
-    let key_stem = line_path((-3.0, 6.0), (-3.0, 10.0));
-    let key_left = oval_rect(-3.0 - w, 10.0, w, 4.4);
-    let key_right = oval_rect(-3.0, 10.0, w, 4.4);
-    let ear = oval_center(3.5, 6.0, 3.6, 3.8);
-
-    // 贴纸白边
-    for path in [&tail, &body, &ear, &key_stem, &key_left, &key_right]
-        .into_iter()
-        .flatten()
-    {
-        stroke_edge(pixmap, path, tx);
-    }
-
-    if let Some(p) = &tail {
-        stroke_rgb(pixmap, p, Rgb::from_hex(0xE58B98), 1.8, 1.0, tx);
-    }
-    for path in [&key_stem, &key_left, &key_right].into_iter().flatten() {
-        stroke_rgb(pixmap, path, Rgb::from_hex(0xD9A02B), 1.7, 1.0, tx);
-    }
-    if let Some(p) = &body {
-        fill_outlined(pixmap, p, Rgb::from_hex(0x9AA6B5), tx);
-    }
-    if let Some(p) = &ear {
-        fill_outlined(pixmap, p, Rgb::from_hex(0xB9C3CF), tx);
-    }
-    if let Some(p) = oval_center(3.7, 5.8, 2.0, 2.2) {
-        fill_outlined(pixmap, &p, Rgb::from_hex(0xF0A9B4), tx);
-    }
-    if let Some(p) = oval_center(8.0, 1.6, 1.2, 1.4) {
-        fill_outlined(pixmap, &p, Rgb::from_hex(0x1D1D1F), tx);
-    }
-    if let Some(p) = oval_center(13.0, -1.6, 1.4, 1.3) {
-        fill_outlined(pixmap, &p, Rgb::from_hex(0xE58B98), tx);
-    }
-}
-
-fn paint_feather(pixmap: &mut Pixmap, t: f32, tx: Transform) {
-    let f = libm::sinf(t * 11.0) * 0.06;
-    let turns = [-0.62 - f, 0.62 + f, 0.0];
-    let lengths = [15.0f32, 15.0, 19.0];
-    let colors = [
-        Rgb::from_hex(0x37A6A0),
-        Rgb::from_hex(0xF0A33A),
-        Rgb::from_hex(0xE0567A),
-    ];
-
-    let mut plumes: Vec<Path> = Vec::with_capacity(3);
-    for i in 0..3 {
-        let n = lengths[i];
-        let mut pb = PathBuilder::new();
-        pb.move_to(0.0, 0.0);
-        pb.cubic_to(-6.5, -n * 0.35, -4.0, -n * 0.9, 0.0, -n);
-        pb.cubic_to(4.0, -n * 0.9, 6.5, -n * 0.35, 0.0, 0.0);
-        pb.close();
-        if let Some(path) = pb.finish().and_then(|p| p.transform(rotate_ccw(turns[i]))) {
-            plumes.push(path);
+fn build_part_path(part: &ToyPart, t: f32) -> Option<Path> {
+    let path = match &part.geom {
+        ToyGeometry::Oval { center, radii } => {
+            oval_center(center[0].eval(t), center[1].eval(t), radii[0].eval(t), radii[1].eval(t))
         }
+        ToyGeometry::OvalRect { x, y, w, h } => oval_rect(x.eval(t), y.eval(t), w.eval(t), h.eval(t)),
+        ToyGeometry::Line { from, to } => line_path((from[0].eval(t), from[1].eval(t)), (to[0].eval(t), to[1].eval(t))),
+        ToyGeometry::Quad { a, b, c } => quad_path(
+            (a[0].eval(t), a[1].eval(t)),
+            (b[0].eval(t), b[1].eval(t)),
+            (c[0].eval(t), c[1].eval(t)),
+        ),
+        ToyGeometry::Cubic { a, b, c, d } => cubic_path(
+            (a[0].eval(t), a[1].eval(t)),
+            (b[0].eval(t), b[1].eval(t)),
+            (c[0].eval(t), c[1].eval(t)),
+            (d[0].eval(t), d[1].eval(t)),
+        ),
+        ToyGeometry::Path(cmds) => {
+            let mut pb = PathBuilder::new();
+            for cmd in cmds {
+                match *cmd {
+                    ToyPathCmd::Move(p) => pb.move_to(p[0].eval(t), p[1].eval(t)),
+                    ToyPathCmd::Line(p) => pb.line_to(p[0].eval(t), p[1].eval(t)),
+                    ToyPathCmd::Quad(c, p) => pb.quad_to(c[0].eval(t), c[1].eval(t), p[0].eval(t), p[1].eval(t)),
+                    ToyPathCmd::Cubic(c1, c2, p) => pb.cubic_to(
+                        c1[0].eval(t),
+                        c1[1].eval(t),
+                        c2[0].eval(t),
+                        c2[1].eval(t),
+                        p[0].eval(t),
+                        p[1].eval(t),
+                    ),
+                    ToyPathCmd::Close => pb.close(),
+                }
+            }
+            pb.finish()
+        }
+    }?;
+    if let Some(rot) = part.rotate {
+        path.transform(rotate_ccw(rot.eval(t)))
+    } else {
+        Some(path)
     }
-    let bead = oval_center(0.0, 0.0, 2.8, 2.8);
+}
 
-    // 贴纸白边
-    for p in &plumes {
-        stroke_edge(pixmap, p, tx);
-    }
-    if let Some(b) = &bead {
-        stroke_edge(pixmap, b, tx);
+fn paint_toy_spec(pixmap: &mut Pixmap, spec: &ToySpec, t: f32, accent: Rgb, tx: Transform, scratch: &mut Option<Mask>) {
+    let mut paths: Vec<Option<Path>> = Vec::with_capacity(spec.parts.len());
+    for part in &spec.parts {
+        paths.push(build_part_path(part, t));
     }
 
-    // 三片羽毛填色
-    for (p, &col) in plumes.iter().zip(colors.iter()) {
-        fill_outlined(pixmap, p, col, tx);
-    }
-
-    // 羽轴高光线
-    let white = Rgb::from_hex(0xFFFFFF);
-    for &q in &turns {
-        if let Some(quill) = line_path((0.0, 0.0), (libm::sinf(q) * 11.0, -libm::cosf(q) * 11.0)) {
-            stroke_rgb(pixmap, &quill, white, 0.9, 0.7, tx);
+    // 1. 先统一绘制所有贴纸白边
+    for (part, path) in spec.parts.iter().zip(paths.iter()) {
+        if part.halo {
+            if let Some(p) = path {
+                stroke_edge(pixmap, p, tx);
+            }
         }
     }
 
-    // 顶部木珠
-    if let Some(b) = &bead {
-        fill_outlined(pixmap, b, Rgb::from_hex(0x7A4B2E), tx);
+    // 2. 按顺序绘制填色与描边；复用最近一次裁剪遮罩（零 HashMap 分配）
+    // 只跨帧复用内存，裁剪路径随动画变化，每帧重新生成。
+    let mut cached_idx = None;
+    for (part, path) in spec.parts.iter().zip(paths.iter()) {
+        let Some(p) = path else { continue };
+        let clip_idx = part
+            .clip_to
+            .as_deref()
+            .and_then(|target| spec.parts.iter().position(|other| other.id.as_deref() == Some(target)));
+        let mask = if let Some(idx) = clip_idx {
+            if cached_idx != Some(idx) {
+                cached_idx = paths[idx].as_ref().and_then(|clip_path| {
+                    if let Some(m) = scratch.as_mut() {
+                        m.clear();
+                    } else {
+                        *scratch = Mask::new(pixmap.width(), pixmap.height());
+                    }
+                    scratch.as_mut()?.fill_path(clip_path, FillRule::Winding, true, tx);
+                    Some(idx)
+                });
+            }
+            cached_idx.and(scratch.as_ref())
+        } else {
+            None
+        };
+
+        if let Some(fill) = part.fill {
+            let rgb = resolve_color(fill, accent);
+            if let Some(m) = mask {
+                fill_masked(pixmap, p, rgb_alpha(rgb, 1.0), tx, m);
+                if part.outline {
+                    let outline = Color::from_rgba(0.0, 0.0, 0.0, 56.0 / 255.0).unwrap_or(Color::TRANSPARENT);
+                    stroke_masked(pixmap, p, outline, 0.7, tx, m);
+                }
+            } else if part.outline {
+                fill_outlined(pixmap, p, rgb, tx);
+            } else {
+                fill_path(pixmap, p, rgb_alpha(rgb, 1.0), tx);
+            }
+        }
+        if let Some(st) = part.stroke {
+            let rgb = resolve_color(st.color, accent);
+            let color = rgb_alpha(rgb, st.alpha);
+            if let Some(m) = mask {
+                stroke_masked(pixmap, p, color, st.width, tx, m);
+            } else {
+                stroke_path(pixmap, p, color, st.width, tx);
+            }
+        }
     }
 }
 
+/// 供 `food.rs` 绘制小鱼干食物使用。
 pub(crate) fn paint_fish(pixmap: &mut Pixmap, t: f32, tx: Transform, color: Rgb) {
     let w = libm::sinf(t * 13.0) * 2.0;
 
@@ -352,57 +380,6 @@ pub(crate) fn paint_fish(pixmap: &mut Pixmap, t: f32, tx: Transform, color: Rgb)
     }
 }
 
-fn paint_yarn(pixmap: &mut Pixmap, accent: Rgb, tx: Transform) {
-    let ball = oval_center(0.0, 0.0, 8.5, 8.5);
-    let end = cubic_path((6.0, -6.0), (10.0, -11.0), (12.0, -1.0), (17.0, -5.0));
-
-    if let Some(p) = &ball {
-        stroke_edge(pixmap, p, tx);
-    }
-    if let Some(p) = &end {
-        stroke_edge(pixmap, p, tx);
-    }
-    if let Some(p) = &end {
-        stroke_rgb(pixmap, p, accent, 1.5, 1.0, tx);
-    }
-    if let Some(p) = &ball {
-        fill_outlined(pixmap, p, accent, tx);
-    }
-
-    // 球面缠绕毛线纹路，裁剪到圆球轮廓内部
-    let Some(ball_path) = &ball else {
-        return;
-    };
-    let Some(mut mask) = Mask::new(pixmap.width(), pixmap.height()) else {
-        return;
-    };
-    mask.fill_path(ball_path, FillRule::Winding, true, tx);
-
-    let dark = Color::from_rgba(0.0, 0.0, 0.0, 0.25).unwrap_or(Color::TRANSPARENT);
-    let light = Color::from_rgba(1.0, 1.0, 1.0, 0.6).unwrap_or(Color::TRANSPARENT);
-
-    let dark_arcs = [
-        ((-2.0, -8.0), (-6.0, -1.0), (-1.0, 8.0)),
-        ((2.0, -8.0), (-1.0, -1.0), (4.0, 7.0)),
-    ];
-    for (a, b, c) in dark_arcs {
-        if let Some(arc) = quad_path(a, b, c) {
-            stroke_masked(pixmap, &arc, dark, 1.0, tx, &mask);
-        }
-    }
-
-    let light_arcs = [
-        ((-8.0, 3.0), (1.0, 8.0), (8.0, 1.0)),
-        ((-8.0, -1.0), (1.0, 4.0), (8.0, -2.0)),
-        ((-7.0, -5.0), (1.0, 0.0), (7.0, -5.0)),
-    ];
-    for (a, b, c) in light_arcs {
-        if let Some(arc) = quad_path(a, b, c) {
-            stroke_masked(pixmap, &arc, light, 1.0, tx, &mask);
-        }
-    }
-}
-
 fn oval_center(cx: f32, cy: f32, rx: f32, ry: f32) -> Option<Path> {
     Rect::from_xywh(cx - rx, cy - ry, rx * 2.0, ry * 2.0).and_then(PathBuilder::from_oval)
 }
@@ -444,6 +421,16 @@ fn fill_outlined(pixmap: &mut Pixmap, path: &Path, rgb: Rgb, tx: Transform) {
 
 fn stroke_rgb(pixmap: &mut Pixmap, path: &Path, rgb: Rgb, width: f32, alpha: f32, tx: Transform) {
     stroke_path(pixmap, path, rgb_alpha(rgb, alpha), width, tx);
+}
+
+fn fill_masked(pixmap: &mut Pixmap, path: &Path, color: Color, tx: Transform, mask: &Mask) {
+    if color.alpha() <= 0.0001 {
+        return;
+    }
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    pixmap.fill_path(path, &paint, FillRule::Winding, tx, Some(mask));
 }
 
 fn stroke_masked(

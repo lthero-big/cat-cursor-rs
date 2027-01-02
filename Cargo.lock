@@ -190,15 +190,16 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cat-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "hound",
  "rodio",
+ "serde_json",
 ]
 
 [[package]]
 name = "cat-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "libm",
@@ -207,8 +208,9 @@ dependencies = [
 
 [[package]]
 name = "cat-cursor"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
+ "block2",
  "cat-audio",
  "cat-core",
  "cat-effects",
@@ -217,7 +219,12 @@ dependencies = [
  "cat-update",
  "ed25519-dalek",
  "image",
- "pollster 0.4.0",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-quartz-core",
  "raw-window-handle",
  "serde_json",
  "sha2",
@@ -229,30 +236,30 @@ dependencies = [
 
 [[package]]
 name = "cat-effects"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cat-core",
  "libm",
- "png 0.17.16",
+ "png",
  "tiny-skia",
  "ttf-parser",
 ]
 
 [[package]]
 name = "cat-render"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "cat-core",
  "cat-effects",
  "image",
- "pollster 1.0.3",
+ "pollster",
  "wgpu",
 ]
 
 [[package]]
 name = "cat-settings"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -262,8 +269,9 @@ dependencies = [
 
 [[package]]
 name = "cat-update"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
+ "cat-audio",
  "cat-core",
  "ed25519-dalek",
  "image",
@@ -746,7 +754,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
- "png 0.18.1",
+ "png",
 ]
 
 [[package]]
@@ -1112,6 +1120,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-app-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
+dependencies = [
+ "bitflags 2.13.4",
+ "block2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-quartz-core",
+]
+
+[[package]]
 name = "objc2-core-foundation"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1269,19 +1291,6 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "png"
-version = "0.17.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
-dependencies = [
- "bitflags 1.3.2",
- "crc32fast",
- "fdeflate",
- "flate2",
- "miniz_oxide 0.8.9",
-]
-
-[[package]]
-name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
@@ -1292,12 +1301,6 @@ dependencies = [
  "flate2",
  "miniz_oxide 0.8.9",
 ]
-
-[[package]]
-name = "pollster"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
 
 [[package]]
 name = "pollster"
@@ -1741,7 +1744,6 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
- "png 0.17.16",
  "tiny-skia-path",
 ]
 

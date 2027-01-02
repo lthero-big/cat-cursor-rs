@@ -6,6 +6,8 @@
 //! | `studio-panic` | 设置窗口启动时 panic |
 //! | `studio-gpu` | 设置窗口打不开显卡 |
 //! | `studio-lost` | 设置窗口显示后丢失显卡设备 |
+//! | `prop-windows` | 食物、脚印窗口创建失败 |
+//! | `props` | 喂食、扔球时工作区不可用 |
 //! | `display` | 小猫丢失显卡设备，且前三次重建失败 |
 //! | `pet-menu-error` | 自绘宠物右键菜单创建失败，测试退回系统菜单 |
 //! | `autostart-error` | 开机自动启动写入或删除注册表失败 |

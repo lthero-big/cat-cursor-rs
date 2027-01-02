@@ -15,8 +15,15 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "lowercase")]
+fn valid_content_id(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Plaything {
     None,
     Any,
@@ -25,6 +32,7 @@ pub enum Plaything {
     Mouse,
     Feather,
     Fish,
+    Custom(String),
 }
 
 impl Plaything {
@@ -37,7 +45,7 @@ impl Plaything {
         Plaything::Fish,
     ];
 
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Plaything::None => "none",
             Plaything::Any => "any",
@@ -45,6 +53,7 @@ impl Plaything {
             Plaything::Mouse => "mouse",
             Plaything::Feather => "feather",
             Plaything::Fish => "fish",
+            Plaything::Custom(id) => id.as_str(),
         }
     }
 
@@ -56,8 +65,15 @@ impl Plaything {
             "mouse" => Plaything::Mouse,
             "feather" => Plaything::Feather,
             "fish" => Plaything::Fish,
+            other if valid_content_id(other) => Plaything::Custom(other.to_owned()),
             _ => Plaything::Yarn,
         }
+    }
+}
+
+impl Serialize for Plaything {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -68,34 +84,84 @@ impl<'de> Deserialize<'de> for Plaything {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Track {
     Snow,
     Wet,
     Mud,
+    Custom(String),
     #[default]
-    #[serde(other)]
     Off,
 }
 
 impl Track {
-    fn index(self) -> Option<usize> {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Snow => "snow",
+            Self::Wet => "wet",
+            Self::Mud => "mud",
+            Self::Custom(id) => id.as_str(),
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "snow" => Self::Snow,
+            "wet" => Self::Wet,
+            "mud" => Self::Mud,
+            "off" => Self::Off,
+            other if valid_content_id(other) => Self::Custom(other.to_owned()),
+            _ => Self::Off,
+        }
+    }
+
+    fn index(&self) -> Option<usize> {
         match self {
             Self::Snow => Some(0),
             Self::Wet => Some(1),
             Self::Mud => Some(2),
-            Self::Off => None,
+            Self::Custom(_) | Self::Off => None,
         }
+    }
+}
+
+impl Serialize for Track {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Track {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Ok(value.as_str().map(Self::parse).unwrap_or_default())
     }
 }
 
 /// “大小”最大能调到多少，100 是角色的标准大小。
 pub const MAX_SIZE: f64 = 150.;
 
+/// Windows modifier bits and virtual key. No scan codes or input history.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Hotkey {
+    pub mods: u8,
+    pub vk: u8,
+}
+impl Hotkey {
+    pub fn valid(self) -> bool {
+        self.mods < 16
+            && (self.mods & 0b1011 != 0 || (self.mods == 0 && (112..=123).contains(&self.vk)))
+            && !matches!(self.vk, 0..=7 | 16..=18 | 27 | 91 | 92 | 160..=165 | 229 | 231 | 255)
+    }
+}
+pub type Hotkeys = [Option<Hotkey>; 6];
+pub const DEFAULT_KEYS: Hotkeys = [Some(Hotkey { mods: 7, vk: b'C' }), None, None, None, None, None];
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    pub hotkeys: Hotkeys,
     pub follow_cursor: bool,
     /// Desktop ground point in core coordinates (y up).
     pub pet_position: Option<[f64; 2]>,
@@ -133,6 +199,9 @@ pub struct Settings {
     pub track: Track,
     /// 雪地、湿、泥各自的保留秒数。
     pub track_seconds: [u8; 3],
+    /// 内容包新增脚印地面类型的保留秒数（地面 ID -> 秒数）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_track_seconds: BTreeMap<String, u8>,
     pub sounds: bool,
     pub sound_volume: f64,
     pub click_sound: bool,
@@ -143,6 +212,8 @@ pub struct Settings {
     pub outline_color: Option<String>,
     /// 自动检查、下载并在下次启动时换上新版本。关闭后只有手动检查才联网。
     pub auto_update: bool,
+    #[serde(default)]
+    pub auto_content: bool,
     /// 手动打开程序时一起打开设置窗口。
     pub open_settings_on_start: bool,
     #[serde(flatten)]
@@ -168,6 +239,7 @@ impl Default for Settings {
             show_dot: true,
             hide_typing: true,
             keyboard_interact: false,
+            hotkeys: DEFAULT_KEYS,
             sleep_wait: 2.5,
             fall_wait: 1.5,
             chase_limit: 1600.,
@@ -178,12 +250,14 @@ impl Default for Settings {
             toy: Plaything::Yarn,
             track: Track::Off,
             track_seconds: [8, 4, 10],
+            custom_track_seconds: BTreeMap::new(),
             sounds: true,
             sound_volume: 0.5,
             click_sound: false,
             outline_width: 1.,
             outline_color: None,
             auto_update: true,
+            auto_content: false,
             open_settings_on_start: true,
             extra: Map::new(),
         }
@@ -259,11 +333,32 @@ impl Settings {
         self.coats.remove(character_id);
     }
     pub fn track_seconds(&self) -> Option<u8> {
-        self.track.index().map(|i| self.track_seconds[i].clamp(2, 30))
+        match &self.track {
+            Track::Off => None,
+            Track::Custom(id) => Some(self.custom_track_seconds.get(id).copied().unwrap_or(8).clamp(2, 30)),
+            other => other.index().map(|i| self.track_seconds[i].clamp(2, 30)),
+        }
+    }
+    pub fn track_seconds_for(&self, id: &str, default_seconds: u8) -> u8 {
+        match id {
+            "snow" => self.track_seconds[0].clamp(2, 30),
+            "wet" => self.track_seconds[1].clamp(2, 30),
+            "mud" => self.track_seconds[2].clamp(2, 30),
+            other => self.custom_track_seconds.get(other).copied().unwrap_or(default_seconds).clamp(2, 30),
+        }
     }
     pub fn set_track_seconds(&mut self, seconds: u8) {
-        if let Some(i) = self.track.index() {
-            self.track_seconds[i] = seconds.clamp(2, 30);
+        let clamped = seconds.clamp(2, 30);
+        match &self.track {
+            Track::Off => {}
+            Track::Custom(id) => {
+                self.custom_track_seconds.insert(id.clone(), clamped);
+            }
+            other => {
+                if let Some(i) = other.index() {
+                    self.track_seconds[i] = clamped;
+                }
+            }
         }
     }
     pub fn idle_move_enabled(&self, id: &str) -> bool {
@@ -308,6 +403,11 @@ impl Settings {
     }
 
     fn normalize(&mut self) {
+        for i in 0..self.hotkeys.len() {
+            if self.hotkeys[i].is_some_and(|k| !k.valid() || self.hotkeys[..i].contains(&Some(k))) {
+                self.hotkeys[i] = None;
+            }
+        }
         fn bounded(x: f64, min: f64, max: f64, default: f64) -> f64 {
             if x.is_nan() {
                 default

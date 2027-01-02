@@ -1,5 +1,7 @@
 //! Windows 系统层：主循环，以及启动、退出和互相接替。
 mod guard;
+mod notice;
+mod hotkeys;
 mod pointer;
 mod present;
 mod window;
@@ -283,6 +285,9 @@ fn pump(quit: &Handle, overlay: &Overlay, wait: u32) -> Option<Option<POINT>> {
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY {
+                break;
+            }
         }
     }
 
@@ -311,6 +316,29 @@ impl PumpGap {
     }
 }
 
+fn ready_to_restart(store: &Store) -> bool {
+    if let Err(e) = store.flush() {
+        log(&format!("设置未保存，暂缓重启更新：{:?}", e.kind()));
+        return false;
+    }
+    true
+}
+
+#[test]
+fn failed_save_keeps_update_pending() {
+    let dir = std::env::temp_dir().join(format!("deskpaw-restart-{}", std::process::id()));
+    let mut store = Store::open(&dir).unwrap();
+    let path = dir.join("settings.json");
+    std::fs::create_dir(&path).unwrap();
+    store.update(|s| s.size = 93.).unwrap();
+    assert!(!ready_to_restart(&store));
+    std::fs::remove_dir(&path).unwrap();
+    assert!(ready_to_restart(&store));
+    drop(store);
+    assert_eq!(Store::open(&dir).unwrap().settings().size, 93.);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn follow_mouse(
     mut options: Options,
     quit: &Handle,
@@ -333,9 +361,7 @@ fn follow_mouse(
     if let Err(e) = overlay.listen() {
         log(&format!("点击和滚轮监听失败：{e}"));
     }
-    if let Err(e) = overlay.register_hotkey() {
-        log(&format!("快捷键 Ctrl+Alt+Shift+C 注册失败，可能已被其他程序占用：{e}"));
-    }
+
     let dir = std::env::var_os("LOCALAPPDATA").ok_or("找不到本地应用目录")?;
     // 播放内置操作时用默认设置，不读也不改用户的设置，也不触发迁移。
     let scratch =
@@ -352,6 +378,7 @@ fn follow_mouse(
         }
     };
     let mut store = Store::open(store_dir)?;
+    let mut keys = hotkeys::Registry::new(overlay.hwnd, store.settings().hotkeys);
     if scratch.is_some() {
         store.update(|s| s.sounds = false)?;
     }
@@ -435,11 +462,19 @@ fn follow_mouse(
                                     }
                                     if let Some(next_catalog) = updates.take_catalog() {
                                         log(&format!(
-                                            "已加载内容包 {}（{} 个角色，{} 件服装）",
+                                            "已加载内容包 {}（{} 个角色，{} 件服装，{} 个套装，{} 个动作，{} 组声音，{} 个玩具，{} 项脚印）",
                                             next_catalog.version,
                                             next_catalog.characters.len(),
-                                            next_catalog.wardrobe.items().len()
+                                            next_catalog.wardrobe.items().len(),
+                                            next_catalog.sets.items().len(),
+                                            next_catalog.moves.items().len(),
+                                            next_catalog.sounds.groups().len(),
+                                            next_catalog.toys.items().len(),
+                                            next_catalog.footprints.shapes().len() + next_catalog.footprints.surfaces().len()
                                         ));
+                                        if let Some(audio) = &audio {
+                                            audio.reload(next_catalog.sounds.clone());
+                                        }
                                         scene.apply_initial_catalog(next_catalog.clone(), store.settings());
                                         desktop::restore(&mut scene, &mut store, at)?;
                                         scale = scene.scale();
@@ -503,6 +538,7 @@ fn follow_mouse(
     }
 
     let mut studio = studio::Host::default();
+    studio.busy = keys.busy;
     if let Some(loaded) = &catalog {
         studio.catalog(loaded.clone());
     }
@@ -538,7 +574,13 @@ fn follow_mouse(
             pending_notices.push(msg);
         }
     }
+    updates.auto_content(store.settings().auto_content);
+    let mut card = None;
+    let mut balloon = None;
     let mut unconfirmed = (*entry == update::Entry::Updated).then(Instant::now);
+    let mut food_retry = Instant::now();
+    let mut trail_retry = Instant::now();
+    let mut pointer_retry = Instant::now();
     let short_nap = std::env::var_os("DESKPAW_TRIAL_NAP").is_some();
     loop {
         // 必须用 MsgWaitForMultipleObjectsEx 查看队列。只调用 PeekMessage 时，鼠标静止约 5 秒后
@@ -573,15 +615,50 @@ fn follow_mouse(
             unconfirmed = None;
         }
         if let Some(text) = updates.poll() {
-            tray.notify(&text);
+            balloon = Some(text);
+        }
+        let mut content_click = false;
+        if news.display_changed || !updates.show_card || notice::fullscreen() {
+            card = None;
+        } else {
+            if card.is_none() {
+                card = notice::Card::new(at).ok();
+            }
+            if let Some(active) = &mut card {
+                match active.tick(&mut updates, news.notice) {
+                    Ok(clicked) => content_click = clicked,
+                    Err(_) => {
+                        updates.show_card = false;
+                        card = None;
+                    }
+                }
+            } else {
+                updates.show_card = false;
+            }
+        }
+        if balloon.is_some()
+            && !updates.show_card
+            && !notice::fullscreen()
+            && !matches!(updates.content_status(), crate::update::ContentStatus::Checking)
+            && (updates.content_status() != &crate::update::ContentStatus::Idle || !store.settings().auto_update)
+        {
+            tray.notify(&balloon.take().unwrap());
         }
         if let Some(next_catalog) = updates.take_catalog() {
             log(&format!(
-                "已加载内容包 {}（{} 个角色，{} 件服装）",
+                "已加载内容包 {}（{} 个角色，{} 件服装，{} 个套装，{} 个动作，{} 组声音，{} 个玩具，{} 项脚印）",
                 next_catalog.version,
                 next_catalog.characters.len(),
-                next_catalog.wardrobe.items().len()
+                next_catalog.wardrobe.items().len(),
+                next_catalog.sets.items().len(),
+                next_catalog.moves.items().len(),
+                next_catalog.sounds.groups().len(),
+                next_catalog.toys.items().len(),
+                next_catalog.footprints.shapes().len() + next_catalog.footprints.surfaces().len()
             ));
+            if let Some(audio) = &audio {
+                audio.reload(next_catalog.sounds.clone());
+            }
             scene.reload(next_catalog.clone(), store.settings());
             studio.catalog(next_catalog.clone());
             catalog = Some(next_catalog);
@@ -653,14 +730,16 @@ fn follow_mouse(
                     .inspect_err(|e| log(&format!("无法启动宠物菜单：{e}")))
                     .ok();
                 if popup.is_none() {
-                    popup = spawn_native_popup(anchor, menu);
+                    popup = spawn_native_popup(anchor, menu, updates.content_status().action());
                 }
             } else {
-                popup = spawn_native_popup(anchor, menu);
+                popup = spawn_native_popup(anchor, menu, updates.content_status().action());
             }
         }
         suppress |= popup.is_some();
-        let cmd = if let Some(active) = &mut popup {
+        let cmd = if news.hotkey != 0 {
+            keys.command(news.hotkey)
+        } else if let Some(active) = &mut popup {
             let (cmd, finished) = active.poll();
             if finished {
                 popup = None;
@@ -680,13 +759,27 @@ fn follow_mouse(
         let mut edited = false;
         let mut dress = false;
         let was_follow = store.settings().follow_cursor;
-        let chars = catalog.as_deref().map_or(builtins.as_slice(), |c| c.characters.as_slice());
-        let wardrobe = match &catalog {
-            Some(c) => &c.wardrobe,
-            None => cat_core::Wardrobe::builtin(),
+        let cat_view = match &catalog {
+            Some(c) => crate::studio::CatalogView::from_catalog(c),
+            None => crate::studio::CatalogView::builtin(&builtins),
         };
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
+            if action == ContentAction {
+                content_click = true;
+                continue;
+            }
+            if let Bind(i, k) = action {
+                let current = store.settings().hotkeys;
+                let unchanged = current[i] == k && !keys.busy[i];
+                let duplicate = k.is_some() && current[i] != k && current.contains(&k);
+                let failed = !unchanged && (duplicate || !keys.replace(i, k));
+                if !failed && current[i] != k {
+                    store.update(|s| s.hotkeys[i] = k)?;
+                }
+                studio.key_result(store.settings().hotkeys, keys.busy, failed.then_some(i));
+                continue;
+            }
             if action == InstallUpdate {
                 install = true;
                 continue;
@@ -695,16 +788,27 @@ fn follow_mouse(
                 check = true;
                 continue;
             }
-            if let TryIdleMove(m) = action {
+            if let TryIdleMove(idx) = action {
                 if store.settings().enabled {
-                    scene.cat.try_idle_move(m);
+                    if let Some(mv) = cat_view.moves.items().get(idx) {
+                        scene.cat.try_idle_move(mv.clone());
+                    }
                 }
                 continue;
             }
             dress |= action.changes_outfit();
-            store.update(|s| crate::studio::edit(s, chars, wardrobe, action, value, random))?;
+            store.update(|s| crate::studio::edit(s, cat_view, action, value, random))?;
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);
+            }
+            if action == Toggle(crate::studio::Field::AutoContent) {
+                updates.auto_content(store.settings().auto_content);
+                if store.settings().auto_content
+                    && store.settings().auto_update
+                    && matches!(updates.content_status(), crate::update::ContentStatus::Available(_))
+                {
+                    updates.content_action();
+                }
             }
             if matches!(action, Step(crate::studio::Field::Speed, _) | SetNumber(crate::studio::Field::Speed)) {
                 options.follow = store.settings().follow_speed;
@@ -714,7 +818,7 @@ fn follow_mouse(
         }
         if edited {
             let s = store.settings();
-            jump = scene.sync_settings(chars, catalog.clone(), seed, s, dress);
+            jump = scene.sync_settings(cat_view.characters, catalog.clone(), seed, s, dress);
             if s.follow_cursor != was_follow {
                 scene.cat.set_home((!s.follow_cursor).then_some(scene.cat.pos));
             }
@@ -722,12 +826,28 @@ fn follow_mouse(
                 desktop::fit(&mut scene, &mut store)?;
             }
         }
+        if content_click || cmd == tray::CONTENT {
+            if matches!(updates.content_status(), crate::update::ContentStatus::Updated(_)) {
+                updates.show_card = false;
+                studio.open(store.settings(), at, tray.icon());
+                studio.jump(match updates.offer.as_ref().map(|o| o.first_kind.as_str()) {
+                    Some("outfit" | "set") => crate::studio::PAGE_WARDROBE,
+                    Some("move" | "toy") => crate::studio::PAGE_ACTIONS,
+                    Some("track" | "sound") => crate::studio::PAGE_SETTINGS,
+                    _ => crate::studio::PAGE_CHARACTERS,
+                });
+            } else {
+                updates.content_action();
+            }
+        }
         if check || install || cmd == tray::UPDATE || news.balloon {
             let info = updates.info();
             match updates.status() {
                 Status::Ready(_) if install || cmd == tray::UPDATE || news.balloon => {
-                    store.flush()?;
-                    return Ok(Exit::Update);
+                    if ready_to_restart(&store) {
+                        return Ok(Exit::Update);
+                    }
+                    tray.notify("设置暂时无法保存，请检查磁盘空间和写入权限后再重启更新。");
                 }
                 Status::Manual(_) => update::open_page(),
                 // 点“已是最新”之类的提示不用做什么
@@ -756,7 +876,7 @@ fn follow_mouse(
             }
             tray::BALL if ball.yarn.is_present() => ball.hide(),
             tray::BALL if store.settings().enabled => {
-                let start = if from_pet { desktop::point(scene.feet()) } else { at };
+                let start = if from_pet && news.hotkey == 0 { desktop::point(scene.feet()) } else { at };
                 ball.yarn.toss_seeded(
                     start.x.into(),
                     start.y.into(),
@@ -766,7 +886,7 @@ fn follow_mouse(
             }
             _ => {}
         }
-        if (news.toggles % 2 == 1) != (cmd == tray::ENABLE) {
+        if cmd == tray::ENABLE {
             store.update(|s| s.enabled = !s.enabled)?;
             overlay.show(store.settings().enabled);
             if store.settings().enabled {
@@ -779,7 +899,7 @@ fn follow_mouse(
                 dot = None;
             }
         }
-        if cmd != 0 || news.toggles != 0 {
+        if cmd != 0 {
             studio.sync(store.settings());
         }
         if (!store.settings().enabled || store.settings().follow_cursor)
@@ -799,6 +919,7 @@ fn follow_mouse(
         let (typed, key_zone) = keyboard.sample(&news);
         let changed = volume.as_mut().and_then(system::Volume::change);
         if !store.settings().enabled {
+            pointer::restore();
             continue;
         }
 
@@ -811,20 +932,27 @@ fn follow_mouse(
         let p =
             if follow || scene.cat.grabbed() { scene.cursor(at.x, at.y, dot_scale) } else { scene.logical(at.x, at.y) };
         if cmd == tray::FEED {
-            desktop::feed(&mut scene, at)?;
+            if let Err(e) = desktop::feed(&mut scene, at) {
+                log(&format!("暂时无法喂食：{e}"));
+            }
         }
         // 切换主题时系统会重新加载指针，所以收到通知就补换，另外每 2 秒补一次。
         let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
         let s = store.settings();
         let show = s.show_dot;
         if !follow || !s.hide_pointer || popup.is_some() {
-            if dot.take().is_some() {
-                pointer::restore();
-            }
-        } else if replace_pointer && (dot != Some((dot_scale, show)) || stale) {
+            dot = None;
+            pointer::restore();
+        } else if replace_pointer && now >= pointer_retry && (dot != Some((dot_scale, show)) || stale) {
             match pointer::replace(dot_scale, show) {
                 Ok(()) => dot = Some((dot_scale, show)),
-                Err(e) => log(&format!("替换系统箭头失败：{e}")),
+                Err(e) => {
+                    // 两种指针可能只换成功一种，立即撤销，避免每帧重试。
+                    pointer::restore();
+                    dot = None;
+                    pointer_retry = now + Duration::from_secs(2);
+                    log(&format!("替换系统箭头失败：{e}"));
+                }
             }
             dot_checked = now;
         }
@@ -875,7 +1003,10 @@ fn follow_mouse(
                 ball.toggle(at, dot_scale);
             }
         }
-        perf::time(Phase::Ball, || ball.step(at, mouse.left, mouse.left_clicks > 0, dt))?;
+        if let Err(e) = perf::time(Phase::Ball, || ball.step(at, mouse.left, mouse.left_clicks > 0, dt)) {
+            ball.hide();
+            log(&format!("已收起毛线球：{e}"));
+        }
         // 测量静止的球时，角色不去碰它。
         let area = (ball.yarn.is_present() && script.is_none())
             .then(|| {
@@ -896,8 +1027,9 @@ fn follow_mouse(
         }
         if let Some(sound) = perf::time(Phase::Step, || scene.step(dt, &mouse, options)) {
             let s = store.settings();
-            if let Some(audio) = audio.as_ref().filter(|_| crate::scene::audible(s, sound)) {
-                audio.play(sound, s.sound_volume as f32);
+            let bank = catalog.as_deref().map_or_else(|| cat_audio::SoundBank::builtin(), |c| &c.sounds);
+            if let Some(audio) = audio.as_ref().filter(|_| crate::scene::audible(s, bank, &sound)) {
+                audio.play(&sound, s.sound_volume as f32);
             }
         }
         if let Some((vx, vy)) = scene.ball_hit() {
@@ -911,11 +1043,18 @@ fn follow_mouse(
             overlay.interactive(accepts)?;
             interactive = accepts;
         }
-        fish.show(&scene)?;
-        let mode = store.settings().track;
-        if mode != cat_settings::Track::Off || tracks.is_some() {
+        if scene.cat.food().is_none() || now >= food_retry {
+            if let Err(e) = fish.show(&scene) {
+                fish.hide();
+                food_retry = now + Duration::from_secs(1);
+                log(&format!("暂时无法显示食物：{e}"));
+            }
+        }
+        let mode_off = store.settings().track == cat_settings::Track::Off;
+        if (!mode_off && now >= trail_retry) || tracks.is_some() {
             let trail = tracks.get_or_insert_with(Default::default);
-            trail.update(
+            let footprints = catalog.as_deref().map_or_else(|| cat_core::FootprintLibrary::builtin(), |c| &c.footprints);
+            if let Err(e) = trail.update(
                 [
                     Some(&overlay),
                     ball.yarn.is_present().then_some(&ball.window),
@@ -923,10 +1062,14 @@ fn follow_mouse(
                 ],
                 &scene,
                 store.settings(),
+                footprints,
                 now,
                 jump || news.display_changed,
-            )?;
-            if mode == cat_settings::Track::Off && trail.empty() {
+            ) {
+                log(&format!("暂时无法显示脚印：{e}"));
+                tracks = None;
+                trail_retry = now + Duration::from_secs(1);
+            } else if mode_off && trail.empty() {
                 tracks = None;
             }
         }
@@ -1022,11 +1165,11 @@ impl ActiveMenu {
     }
 }
 
-fn spawn_native_popup(anchor: POINT, menu: tray::Menu) -> Option<ActiveMenu> {
+fn spawn_native_popup(anchor: POINT, menu: tray::Menu, content: Option<&'static str>) -> Option<ActiveMenu> {
     std::thread::Builder::new()
         .name("popup".into())
         .spawn(move || {
-            tray::popup(anchor, menu).unwrap_or_else(|e| {
+            tray::popup(anchor, menu, content).unwrap_or_else(|e| {
                 log(&format!("无法打开菜单：{e}"));
                 0
             })

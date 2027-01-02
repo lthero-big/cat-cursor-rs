@@ -27,6 +27,7 @@ impl Trail {
         layers: [Option<&Overlay>; 3],
         scene: &Scene,
         settings: &cat_settings::Settings,
+        footprints: &cat_core::FootprintLibrary,
         now: Instant,
         reset: bool,
     ) -> Result<()> {
@@ -34,9 +35,9 @@ impl Trail {
             self.steps = Steps::default();
         } else if settings.track != Track::Off || !self.tiles.is_empty() {
             let at = scene.feet();
-            let mut pending = [None; 4];
+            let mut pending = [None, None, None, None];
             let mut i = 0;
-            self.steps.sample(settings, &scene.body, &scene.cat.state, [at.x, at.y], scene.scale(), |s| {
+            self.steps.sample(settings, footprints, &scene.body, &scene.cat.state, [at.x, at.y], scene.scale(), |s| {
                 pending[i] = Some(s);
                 i += 1;
             });
@@ -51,6 +52,9 @@ impl Trail {
                     old.drawn = None;
                     old
                 } else {
+                    if super::fault::on("prop-windows") {
+                        return Err("测试：脚印窗口不可用".into());
+                    }
                     Tile { window: Overlay::stamp()?, image: None, stamp, born: now, peak_newer: 0, drawn: None }
                 };
                 self.tiles.push(tile);
@@ -116,11 +120,12 @@ fn windows_follow_layer_order_and_expire_after_switch_off() {
     let [pet, yarn, food] = std::array::from_fn(|_| Overlay::stamp().unwrap());
     let mut layers = [Some(&pet), None, None];
     let start = Instant::now();
+    let lib = cat_core::FootprintLibrary::builtin();
     for frame in 0..60 {
         scene.cat.state = State::still(Act::Walk, frame as f32 / 60., 2., 2.);
         scene.body.snap(&scene.cat.state);
         scene.cat.pos = p2(200. + frame as f64 * 3., -200.);
-        trail.update(layers, &scene, &settings, start + Duration::from_secs_f64(frame as f64 / 60.), false).unwrap();
+        trail.update(layers, &scene, &settings, lib, start + Duration::from_secs_f64(frame as f64 / 60.), false).unwrap();
     }
     assert!(!trail.empty() && trail.tiles.len() <= crate::prints::LIMIT);
     let first = trail.tiles.last().unwrap().window.hwnd;
@@ -131,7 +136,7 @@ fn windows_follow_layer_order_and_expire_after_switch_off() {
     for (index, prop) in [(1, &yarn), (2, &food)] {
         prop.below(&trail.tiles[0].window).unwrap();
         layers[index] = Some(prop);
-        trail.update(layers, &scene, &settings, now, false).unwrap();
+        trail.update(layers, &scene, &settings, lib, now, false).unwrap();
         assert!(trail.tiles.iter().map(|t| t.window.hwnd).eq(existing.iter().copied()));
         for &stamp in &existing {
             let mut above = Vec::new();
@@ -149,12 +154,12 @@ fn windows_follow_layer_order_and_expire_after_switch_off() {
     // A cached frame must not reinsert the yarn immediately below the pet.
     let marker = Overlay::stamp().unwrap();
     marker.below(&pet).unwrap();
-    trail.update(layers, &scene, &settings, now, false).unwrap();
+    trail.update(layers, &scene, &settings, lib, now, false).unwrap();
     assert_eq!(unsafe { GetWindow(pet.hwnd, GW_HWNDNEXT) }.unwrap(), marker.hwnd);
     settings.track = Track::Off;
-    trail.update(layers, &scene, &settings, start + Duration::from_secs(2), false).unwrap();
+    trail.update(layers, &scene, &settings, lib, start + Duration::from_secs(2), false).unwrap();
     assert!(!trail.empty());
-    trail.update(layers, &scene, &settings, start + Duration::from_secs(6), false).unwrap();
+    trail.update(layers, &scene, &settings, lib, start + Duration::from_secs(6), false).unwrap();
     assert!(trail.empty());
     assert!(!unsafe { IsWindow(Some(first)) }.as_bool());
 }

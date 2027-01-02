@@ -6,6 +6,8 @@
   "id": "bunny",
   "name": "Bunny",
   "word": "SQUEAK!",
+  "voice": "rabbit",
+  "purr": "purr",
   "accent": "F08CA0",
   "anchor": { "reach": 33, "scale": 1 },
   "body": { "chub": 1, "head": 1 },
