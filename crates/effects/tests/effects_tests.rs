@@ -9,7 +9,7 @@ use cat_effects::{
 fn test_fonts() -> FontSet {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
     let primary =
-        FontData::from_file(dir.join("DejaVuSans-Bold.ttf"), 0).expect("load primary font");
+        FontData::from_file(dir.join("DejaVuSans-Bold-subset.ttf"), 0).expect("load primary font");
     let fallback = FontData::from_file(dir.join("NotoSansCJKsc-Bold-subset.otf"), 0)
         .expect("load CJK fallback font");
     FontSet::new().with_font(primary).with_font(fallback)

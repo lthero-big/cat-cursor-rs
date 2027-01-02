@@ -79,7 +79,7 @@ pub fn outfit_with(s: &Settings, c: &Character, w: &Wardrobe) -> Outfit {
     o.sanitize(w);
     o
 }
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn outfit(s: &Settings, c: &Character) -> Outfit {
     outfit_with(s, c, Wardrobe::builtin())
 }
@@ -123,7 +123,6 @@ pub enum Field {
     ClickSound,
     Keys,
     Speed,
-    Toy,
     Tracks,
     TrackTime,
     AutoUpdate,
@@ -541,6 +540,7 @@ impl Studio {
         })
     }
     /// 当前是否处于活跃预览互动中（用于按需驱动刷新，无互动时不提高刷新率）。
+    #[cfg(test)]
     pub fn is_interacting(&self) -> bool {
         self.preview.is_interacting()
     }
@@ -549,6 +549,7 @@ impl Studio {
         std::time::Duration::from_millis(33)
     }
     /// 放大预览弹层是否已打开。
+    #[cfg(test)]
     pub fn preview_zoomed(&self) -> bool {
         self.preview.zoomed()
     }
@@ -608,10 +609,6 @@ impl Studio {
     }
     pub fn resize(&mut self, scale: f32) {
         self.dirty |= self.canvas.resize(scale);
-    }
-    pub fn update_status(&mut self, status: crate::update::Status) {
-        self.update.software = status;
-        self.dirty = true;
     }
     pub fn jump_to(&mut self, page: usize) -> Option<Edit> {
         // 内容提醒可从任意页面直接跳转，甚至重新进入当前页，不会经过标签点击。
@@ -1510,6 +1507,7 @@ impl Studio {
         }
         self.frame_patches(time)
     }
+    #[cfg(test)]
     pub fn window_frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
         self.window_patches(time).main
     }
@@ -1559,10 +1557,14 @@ impl Studio {
         self.canvas.animate_preview(&mut self.preview, &self.all[i], &o, &self.wardrobe, &coat, outline, active_move, full)
     }
     /// 要更新的主区域图片和位置（像素）。界面没变时为左侧预览，整窗刷新时为整个窗口。
+    #[cfg(test)]
     pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
         self.frame_patches(time).main
     }
 }
+
+#[cfg(test)]
+pub(crate) use paint::save_pixmap_png;
 
 #[cfg(test)]
 mod tests {
@@ -2775,7 +2777,7 @@ mod tests {
                 content_version: Version(1, 0, 0),
             });
             ui.expose();
-            ui.frame(0.6).2.save_png(dir.join(format!("settings-{z}.png"))).unwrap();
+            save_pixmap_png(ui.frame(0.6).2, dir.join(format!("settings-{z}.png")));
             for (name, c) in [
                 ("notice", available),
                 ("progress", C::Downloading(62)),
@@ -2783,7 +2785,7 @@ mod tests {
                 ("retry", C::Failed("无法连接更新服务器".into())),
                 ("done", C::Updated(v)),
             ] {
-                painter.draw(z as f32 / 100., &c, Some(&o)).save_png(dir.join(format!("{name}-{z}.png"))).unwrap();
+                save_pixmap_png(&painter.draw(z as f32 / 100., &c, Some(&o)), dir.join(format!("{name}-{z}.png")));
             }
         }
     }
@@ -2798,7 +2800,7 @@ mod tests {
                     let dir = std::path::PathBuf::from(dir);
                     std::fs::create_dir_all(&dir).unwrap();
                     ui.expose();
-                    ui.frame(0.6).2.save_png(dir.join(format!("shortcut-{name}-{z}.png"))).unwrap();
+                    save_pixmap_png(ui.frame(0.6).2, dir.join(format!("shortcut-{name}-{z}.png")));
                 }
             };
             ui.frame(0.6);
@@ -2887,7 +2889,7 @@ mod tests {
                 ui.expose();
                 let (_, _, frame) = ui.frame(0.6);
                 assert_eq!((frame.width(), frame.height()), (960 * z as u32 / 100, 640 * z as u32 / 100));
-                frame.save_png(dir.join(format!("{label}-{z}.png"))).unwrap();
+                save_pixmap_png(frame, dir.join(format!("{label}-{z}.png")));
             };
             shot(&mut ui, "01-characters");
             press(&mut ui, CoatColor(0, 0x8f99a6));
@@ -2986,7 +2988,7 @@ mod tests {
             ui.expose();
             let (_, _, frame) = ui.frame(1.55);
             assert_eq!((frame.width(), frame.height()), (960 * z as u32 / 100, 640 * z as u32 / 100));
-            frame.save_png(dir.join(format!("23-actions-selected-{z}.png"))).unwrap();
+            save_pixmap_png(frame, dir.join(format!("23-actions-selected-{z}.png")));
             press(&mut ui, SelectIdleMove(hop_idx));
             press(&mut ui, ToggleIdleMove(spin_idx));
             ui.wheel(10);
@@ -3306,7 +3308,7 @@ mod tests {
             assert_eq!(frame.width(), 960);
             if let Some(dir) = std::env::var_os("STUDIO_SHOTS") {
                 std::fs::create_dir_all(&dir).unwrap();
-                frame.save_png(std::path::Path::new(&dir).join(name)).unwrap();
+                save_pixmap_png(frame, std::path::Path::new(&dir).join(name));
             }
         };
         ui.layout_changed();

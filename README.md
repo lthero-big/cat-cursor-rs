@@ -13,10 +13,13 @@
 
 | 目录 | 内容 |
 |---|---|
-| `crates/core` | 共用核心：动作、骨骼、跟随逻辑、角色定义。不依赖任何操作系统 API，可在 Linux 上测试 |
+| `crates/core` | 共用核心：动作、骨骼、跟随逻辑、角色/服装/套装/闲置动作/玩具/脚印定义。不依赖任何操作系统 API，可在 Linux 上测试 |
 | `crates/render` | 用 `wgpu` 把角色画到贴图或 PNG 上，不管窗口 |
-| `crates/app` | 程序入口与系统层：透明窗口、指针替换、输入监听、托盘。各系统的代码放在 `src/platform/<系统>/` |
-| `crates/update` | 自动更新：检查、下载、验签、替换和换回旧版 |
+| `crates/effects` | 纯 CPU 矢量特效、气泡文字、毛线球、玩具与小键盘绘制 |
+| `crates/audio` | 音效库与音频播放封装 |
+| `crates/settings` | 设置持久化与旧目录迁移 |
+| `crates/app` | 程序入口与系统层：透明窗口、指针替换、输入监听、托盘、设置窗口。各系统的代码放在 `src/platform/<系统>/` |
+| `crates/update` | 软件自动更新与内容包热更新：检查、下载、验签、替换和换回旧版 |
 
 ## 常用命令
 
@@ -28,6 +31,8 @@ cargo run -p cat-render --bin outfits                     # 输出单件服装�
 
 - [如何添加新角色](docs/add-character.md)
 - [如何添加一件服装](docs/add-outfit.md)
+- [如何添加一个闲置小动作](docs/add-move.md)
+- [内容包格式与热更新](docs/content.md)
 - [自动更新的接入、打包和测试](docs/update.md)
 - [与上游的关系、差异和未移植的检查](docs/porting.md)
 - [性能：怎么测量，以及防止变慢的检查](docs/performance.md)

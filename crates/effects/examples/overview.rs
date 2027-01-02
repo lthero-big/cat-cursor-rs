@@ -21,7 +21,7 @@ const COLS: usize = 6;
 fn load_bundled_fonts() -> FontSet {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
     let primary =
-        FontData::from_file(dir.join("DejaVuSans-Bold.ttf"), 0).expect("load DejaVuSans-Bold.ttf");
+        FontData::from_file(dir.join("DejaVuSans-Bold-subset.ttf"), 0).expect("load DejaVuSans-Bold-subset.ttf");
     let cjk = FontData::from_file(dir.join("NotoSansCJKsc-Bold-subset.otf"), 0)
         .expect("load NotoSansCJKsc-Bold-subset.otf");
     FontSet::new().with_font(primary).with_font(cjk)
@@ -553,10 +553,22 @@ fn main() {
         }
     }
 
-    sheet
-        .save_png(&out_path)
+    save_png(&sheet, &out_path)
         .unwrap_or_else(|e| panic!("failed to write {out_path}: {e}"));
     println!("Saved effects overview ({total_w}x{total_h}) to {out_path}");
+}
+
+fn save_png(img: &RgbaImage, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, img.width, img.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&img.to_straight_rgba())?;
+    }
+    std::fs::write(path, buf)?;
+    Ok(())
 }
 
 fn fill_rect(dst: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, rgba: [u8; 4]) {

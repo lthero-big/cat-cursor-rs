@@ -340,10 +340,6 @@ pub fn numeric_spec(field: Field) -> Option<&'static NumericSpec> {
 
 impl NumericSpec {
     /// 读取用户界面上显示的数值（脚印保留时间按地面样式默认值兜底）。
-    pub fn read(&self, s: &Settings) -> f64 {
-        self.read_with(s, cat_core::FootprintLibrary::builtin())
-    }
-
     pub fn read_with(&self, s: &Settings, footprints: &cat_core::FootprintLibrary) -> f64 {
         match self.field {
             Field::Size => s.size,
@@ -385,10 +381,6 @@ impl NumericSpec {
         let snapped = (self.min + steps * self.step).clamp(self.min, self.max);
         // 避免浮点尾数，如 2.5000000000000004
         (snapped * 1000.).round() / 1000.
-    }
-
-    pub fn fraction(&self, s: &Settings) -> f64 {
-        self.fraction_with(s, cat_core::FootprintLibrary::builtin())
     }
 
     pub fn fraction_with(&self, s: &Settings, footprints: &cat_core::FootprintLibrary) -> f64 {
