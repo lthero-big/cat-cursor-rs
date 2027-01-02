@@ -310,20 +310,16 @@ async function runSingleTrial(browserPath, url, runIndex) {
     await client.eval(`document.querySelector('#pg-animal-grid button[data-char-id="duck"]')?.click()`);
     await sleep(180);
 
-    // Tab 2: Wardrobe -> switch through all curated slots, wear striped-shirt & backpack
+    // Tab 2: Wardrobe -> switch through all curated slots + sets, wear wizard-cloak (tests extras pipeline)
     await client.eval(`document.getElementById('tab-wardrobe').click()`);
     await sleep(180);
-    for (const slot of ['head', 'eyes', 'ears', 'neck', 'body', 'back', 'feet']) {
+    for (const slot of ['head', 'eyes', 'ears', 'neck', 'body', 'back', 'feet', 'sets']) {
       await client.eval(`document.querySelector('#pg-slot-filters button[data-slot="${slot}"]')?.click()`);
       await sleep(140);
     }
-    await client.eval(`document.querySelector('#pg-slot-filters button[data-slot="body"]')?.click()`);
-    await sleep(120);
-    await client.eval(`document.querySelector('#pg-garment-grid button[data-garment-id="striped-shirt"]')?.click()`);
-    await sleep(150);
     await client.eval(`document.querySelector('#pg-slot-filters button[data-slot="back"]')?.click()`);
     await sleep(120);
-    await client.eval(`document.querySelector('#pg-garment-grid button[data-garment-id="backpack"]')?.click()`);
+    await client.eval(`document.querySelector('#pg-garment-grid button[data-garment-id="wizard-cloak"]')?.click()`);
     await sleep(200);
 
     // Tab 3: Coat color + random outfit + ball + feed
@@ -335,6 +331,14 @@ async function runSingleTrial(browserPath, url, runIndex) {
     await sleep(180);
     await client.eval(`document.getElementById('pg-feed-btn')?.click()`);
     await sleep(450);
+
+    // Wait briefly if extras shader is still compiling in background Compiler Worker so trial reports its exact compile time.
+    const waitExtrasStart = Date.now();
+    while (Date.now() - waitExtrasStart < 25000) {
+      const d = await client.eval('window.__DESKPAW_DEBUG__()');
+      if (d.extrasPipelineCreated) break;
+      await sleep(100);
+    }
 
     await client.eval('window.__BENCH__.stopTracking()');
 
@@ -443,10 +447,8 @@ async function main() {
   if (GATE_MODE) {
     const failures = [];
     if (summary.totalErrors > 0) failures.push(`runtime errors: ${summary.totalErrors}`);
-    if (trials.some((t) => t.extrasReady)) {
-      failures.push('unexpected cat_extras.wgsl compilation triggered by curated base-pipeline demo');
-    }
-    if (trials.some((t) => !t.thumbAtlasReady || (t.thumbAtlasCount ?? 0) < 10)) {
+    if (trials.some((t) => !t.extrasReady)) failures.push('extras shader never became ready');
+    if (trials.some((t) => !t.thumbAtlasReady || (t.thumbAtlasCount ?? 0) < 15)) {
       failures.push('build-time thumbnail atlas did not load');
     }
     // Generous regression guard: fail only on clear main-thread stalls (>250ms median long task)

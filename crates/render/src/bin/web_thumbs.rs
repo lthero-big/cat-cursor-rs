@@ -139,7 +139,7 @@ fn collect_items(filter: Option<&DemoFilter>) -> Vec<ThumbItem> {
         }
     }
 
-    // 2. 精选服装（按部位构图；校验不触发 cat_extras 扩展管线）
+    // 2. 精选服装（按部位构图，与第 6 版体验区取景一致）
     let outfit_filter: Option<HashSet<&str>> =
         filter.map(|f| f.outfits.iter().map(String::as_str).collect());
     for g in wardrobe.items() {
@@ -147,11 +147,6 @@ fn collect_items(filter: Option<&DemoFilter>) -> Vec<ThumbItem> {
             if !allow.contains(g.id.as_str()) {
                 continue;
             }
-            assert!(
-                !g.uses_extras(),
-                "curated web garment `{}` requires cat_extras.wgsl; pick a base-pipeline garment instead",
-                g.id
-            );
         }
         let mut outfit = Outfit::default();
         outfit.wear_slot(g.slot, Some(Worn::new(&g.id)), wardrobe);
@@ -205,8 +200,8 @@ fn render_og_card(offscreen: &Offscreen, og_path: &Path) {
     let mut card = RgbaImage::from_pixel(1200, 630, Rgba([0x3A, 0xA8, 0xFF, 0xFF]));
     let trio: &[(&str, &[&str], f32, i64, i64)] = &[
         ("marmalade", &[], -1.12, 165, 115),
-        ("tuxedo", &["bow", "beret", "heart-glasses", "striped-shirt", "rain-boots"], -1.15, 425, 105),
-        ("duck", &["cap", "sunglasses", "backpack", "rain-boots"], -2.00, 685, 115),
+        ("corgi", &["beret", "heart-glasses", "striped-shirt", "rain-boots"], -1.15, 425, 105),
+        ("duck", &["wizard-hat", "eyepatch", "wizard-cloak", "rain-boots"], -2.00, 685, 115),
     ];
     let crop_w = 184.0f32;
     let crop_h = 176.0f32;

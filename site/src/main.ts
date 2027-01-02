@@ -2355,8 +2355,7 @@ class LandingApp {
     slotBar.appendChild(resetBtn);
     host.appendChild(slotBar);
 
-    const curatedCoats = cat.coat_swatches && cat.coat_swatches.length > 0 ? cat.coat_swatches : COAT_SWATCHES;
-    const swatches = activeSlot.key === 'inner' || activeSlot.key === 'nose' ? DETAIL_SWATCHES.slice(0, 3) : curatedCoats;
+    const swatches = activeSlot.key === 'inner' || activeSlot.key === 'nose' ? DETAIL_SWATCHES : COAT_SWATCHES;
     const swatchRow = document.createElement('div');
     swatchRow.className = 'swatch-row';
 

@@ -2,27 +2,25 @@
   "characters": [
     "marmalade",
     "bunny",
+    "fox",
     "shiba",
     "duck",
-    "corgi",
-    "tuxedo"
+    "corgi"
   ],
   "outfits": [
     "beret",
-    "cap",
+    "wizard-hat",
     "heart-glasses",
-    "sunglasses",
+    "eyepatch",
     "headphones",
-    "bow",
+    "scarf",
     "striped-shirt",
-    "sweater",
-    "backpack",
-    "rain-boots"
+    "overalls",
+    "wizard-cloak",
+    "rain-boots",
+    "sneakers"
   ],
-  "sets": [],
-  "coatSwatches": [
-    "#E2742B",
-    "#F4EAD8",
-    "#5B6B82"
+  "sets": [
+    "wizard"
   ]
 }

@@ -62,23 +62,23 @@ export interface StageBeat {
 }
 
 /**
- * Tuxedo's real built-in colors (`crates/core/characters/03-tuxedo.json`) and a
- * real custom caramel coat palette from DeskPaw's studio swatches (`COAT_COLORS`).
+ * Corgi's real built-in colors (`crates/core/characters/15-corgi.json`) and a
+ * real custom Sakura Milk coat palette from DeskPaw's studio swatches.
  */
-const TUXEDO_BASE_COAT: CoatMap = {
-  fur: '#17181C',
-  fur2: '#FBFAF6',
+const CORGI_BASE_COAT: CoatMap = {
+  fur: '#E0923A',
+  fur2: '#FFF9F0',
 };
 
-const TUXEDO_CARAMEL_COAT: CoatMap = {
-  fur: '#E2742B',
-  fur2: '#FBF8F2',
+const CORGI_CUSTOM_COAT: CoatMap = {
+  fur: '#F4B8C8',
+  fur2: '#FFF7F9',
 };
 
 /**
  * 16 continuous beats sharing ONE fixed stage across 3 seamless chapters:
  * - Beats 00..05: 6 curated distinct animals from `site/demo-manifest.json`
- * - Beats 06..10: 5 dress-up steps (Hat -> +Glasses -> +Outfit -> +Shoes -> Coat Color; 100% base pipeline)
+ * - Beats 06..10: 5 dress-up steps on Corgi (Hat -> +Glasses -> +Outfit -> +Shoes -> Coat Color)
  * - Beats 11..15: 5 action beats (Footprints Walk -> Sway -> Pounce -> Spin -> Loaf)
  * Every background/ink pair is verified >= 5.1:1 WCAG AA contrast.
  */
@@ -145,10 +145,10 @@ export const STAGE_BEATS: StageBeat[] = [
     },
   },
   {
-    id: 'shiba',
+    id: 'fox',
     section: 'animals',
     indexLabel: '03',
-    characterId: 'shiba',
+    characterId: 'fox',
     heading: -1.08,
     idleMove: 'pounce',
     bg: '#18A974',
@@ -160,26 +160,56 @@ export const STAGE_BEATS: StageBeat[] = [
     shadow: '#042A1B',
     darkBg: false,
     zh: {
+      poster: '狐狸',
+      name: '狐狸',
+      chip1: '狐 · 蓬松大尾',
+      chip2: '扭屁股再扑',
+      blurb: '尖耳白腹配一条蓬松长尾巴，压低身子扭屁股再扑过去。',
+    },
+    en: {
+      poster: 'FOX',
+      name: 'Fox',
+      chip1: 'Fox · Fluffy Tail',
+      chip2: 'Wiggle Pounce',
+      blurb: 'Pointed ears and a sweeping tail, coiled low for a playful pounce.',
+    },
+  },
+  {
+    id: 'shiba',
+    section: 'animals',
+    indexLabel: '04',
+    characterId: 'shiba',
+    heading: -2.02,
+    idleMove: 'nod',
+    bg: '#F4D03F',
+    display: '#161B24',
+    ink: '#161B24',
+    inkSoft: '#2E3645',
+    pillBg: '#161B24',
+    pillFg: '#FFFBE6',
+    shadow: '#090C12',
+    darkBg: false,
+    zh: {
       poster: '柴犬',
       name: '柴犬',
       chip1: '狗 · 豆眉卷尾',
-      chip2: '扭屁股再扑',
-      blurb: '赤柴圆脸配标志性白豆眉与卷尾，压低身子扭屁股再扑过去格外神气。',
+      chip2: '跟节奏点头',
+      blurb: '赤柴圆脸配标志性白豆眉与卷尾，精力充沛，追起光标来格外神气。',
     },
     en: {
       poster: 'SHIBA',
       name: 'Shiba Inu',
       chip1: 'Dog · Curled Tail',
-      chip2: 'Wiggle Pounce',
-      blurb: 'Warm ginger coat, bright brow dots, and a curled tail coiled for a playful pounce.',
+      chip2: 'Rhythm Nod',
+      blurb: 'Warm ginger coat, bright brow dots, and a curled tail bobbing to the beat.',
     },
   },
   {
     id: 'duck',
     section: 'animals',
-    indexLabel: '04',
+    indexLabel: '05',
     characterId: 'duck',
-    heading: -1.96,
+    heading: -1.10,
     idleMove: 'hop',
     bg: '#215AE3',
     display: '#DCEBFF',
@@ -207,38 +237,8 @@ export const STAGE_BEATS: StageBeat[] = [
   {
     id: 'corgi',
     section: 'animals',
-    indexLabel: '05',
-    characterId: 'corgi',
-    heading: -1.10,
-    idleMove: 'nod',
-    bg: '#F4D03F',
-    display: '#161B24',
-    ink: '#161B24',
-    inkSoft: '#2E3645',
-    pillBg: '#161B24',
-    pillFg: '#FFFBE6',
-    shadow: '#090C12',
-    darkBg: false,
-    zh: {
-      poster: '柯基',
-      name: '柯基',
-      chip1: '狗 · 短腿大耳',
-      chip2: '跟节奏点头',
-      blurb: '短腿长身配一对大立耳，小碎步跑起来跟节奏点头。',
-    },
-    en: {
-      poster: 'CORGI',
-      name: 'Corgi',
-      chip1: 'Dog · Short Legs',
-      chip2: 'Rhythm Nod',
-      blurb: 'Long back, quick short legs, and big ears bobbing to the beat.',
-    },
-  },
-  {
-    id: 'tuxedo',
-    section: 'animals',
     indexLabel: '06',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     heading: -1.14,
     idleMove: 'sway',
     bg: '#9BE33D',
@@ -250,29 +250,28 @@ export const STAGE_BEATS: StageBeat[] = [
     shadow: '#081404',
     darkBg: false,
     zh: {
-      poster: '奶牛猫',
-      name: '奶牛猫',
-      chip1: '猫 · 默认配红蝴蝶结',
+      poster: '柯基',
+      name: '柯基',
+      chip1: '狗 · 短腿大耳',
       chip2: '准备换装',
-      blurb: `黑白燕尾服自带红色领结，往下滑继续看它逐层换装；软件内共收录 ${GENERATED_COUNTS.characters} 只动物与 ${GENERATED_COUNTS.outfits} 件服饰。`,
+      blurb: `短腿长身配一对大立耳，往下滑继续看它逐层换装；软件内共收录 ${GENERATED_COUNTS.characters} 只动物与 ${GENERATED_COUNTS.outfits} 件服饰。`,
     },
     en: {
-      poster: 'TUXEDO',
-      name: 'Tuxedo',
-      chip1: 'Cat · Red Bow Included',
+      poster: 'CORGI',
+      name: 'Corgi',
+      chip1: 'Dog · Short Legs',
       chip2: 'Ready to Dress',
-      blurb: `Crisp black-and-white coat with its built-in red bow—keep scrolling to layer outfits; the Windows app includes ${GENERATED_COUNTS.characters} pets and ${GENERATED_COUNTS.outfits} garments.`,
+      blurb: `Long back, quick short legs, and big ears—keep scrolling to layer outfits; the Windows app includes ${GENERATED_COUNTS.characters} pets and ${GENERATED_COUNTS.outfits} garments.`,
     },
   },
 
-  // ─── CHAPTER 3: DRESS-UP (7..11) — SEAMLESS ON TUXEDO ────────────────────
+  // ─── CHAPTER 3: DRESS-UP (6..10) — SEAMLESS ON CORGI ─────────────────────
   {
     id: 'dress-hat',
     section: 'outfits',
     indexLabel: '01',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
     },
     heading: -1.20,
@@ -304,9 +303,8 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'dress-glasses',
     section: 'outfits',
     indexLabel: '02',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
       eyes: { item: 'heart-glasses' },
     },
@@ -339,9 +337,8 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'dress-body',
     section: 'outfits',
     indexLabel: '03',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
       eyes: { item: 'heart-glasses' },
       body: { item: 'striped-shirt' },
@@ -361,23 +358,22 @@ export const STAGE_BEATS: StageBeat[] = [
       name: '衣服',
       chip1: '衣服 · 条纹衫',
       chip2: '随动作贴合',
-      blurb: '换上清爽的蓝白条纹衫，跑动和蹦跳时衣服跟着身形自然起伏，软件内还有披风、女仆装与更多套装。',
+      blurb: '换上清爽的蓝白条纹衫，跑动和蹦跳时衣服跟着身形自然起伏，体验区里还能试穿巫师斗篷与背带裤。',
     },
     en: {
       poster: 'ADD OUTFIT',
       name: 'Outfit',
       chip1: 'Body · Striped Shirt',
       chip2: 'Moves Naturally',
-      blurb: 'Slip on a crisp striped shirt that flexes naturally with every hop and sprint—with cloaks and full theme sets in the Windows app.',
+      blurb: 'Slip on a crisp striped shirt that flexes naturally with every hop and sprint—try the wizard cloak and overalls in the playground too.',
     },
   },
   {
     id: 'dress-feet',
     section: 'outfits',
     indexLabel: '04',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
       eyes: { item: 'heart-glasses' },
       body: { item: 'striped-shirt' },
@@ -412,16 +408,15 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'dress-coat',
     section: 'outfits',
     indexLabel: '05',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
       eyes: { item: 'heart-glasses' },
       body: { item: 'striped-shirt' },
       feet: { item: 'rain-boots' },
     },
-    coat: TUXEDO_CARAMEL_COAT,
-    coatLerpFrom: TUXEDO_BASE_COAT,
+    coat: CORGI_CUSTOM_COAT,
+    coatLerpFrom: CORGI_BASE_COAT,
     heading: -1.16,
     idleMove: 'sway',
     bg: '#C82660',
@@ -435,32 +430,31 @@ export const STAGE_BEATS: StageBeat[] = [
     zh: {
       poster: '自定义毛色',
       name: '换毛色',
-      chip1: '毛色 · 焦糖奶油',
+      chip1: '毛色 · 樱花奶白',
       chip2: '各部位分别调色',
-      blurb: '衣服穿好还能直接改毛色：主毛色、浅色毛、脚爪、耳内与鼻子都能分别调成喜欢的颜色，往回滑立刻还原黑白燕尾服。',
+      blurb: '衣服穿好还能直接改毛色：主毛色、浅色毛、脚爪、耳内与鼻子都能分别调成喜欢的颜色，往回滑立刻还原原版毛色。',
     },
     en: {
       poster: 'CUSTOM COAT',
       name: 'Coat Color',
-      chip1: 'Coat · Caramel Cream',
+      chip1: 'Coat · Sakura Milk',
       chip2: 'Tint Each Fur Area',
-      blurb: 'Recolor main fur, markings, paws, inner ears, and nose individually—and scroll back anytime to return to classic black and white.',
+      blurb: 'Recolor main fur, markings, paws, inner ears, and nose individually—and scroll back anytime to return to the original coat.',
     },
   },
 
-  // ─── CHAPTER 4: ACTIONS & FOOTPRINTS (12..16) ────────────────────────────
+  // ─── CHAPTER 4: ACTIONS & FOOTPRINTS (11..15) ────────────────────────────
   {
     id: 'act-prints',
     section: 'actions',
     indexLabel: '01',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
       eyes: { item: 'heart-glasses' },
       body: { item: 'striped-shirt' },
     },
-    coat: TUXEDO_CARAMEL_COAT,
+    coat: CORGI_CUSTOM_COAT,
     heading: -1.12,
     idleMove: '',
     patrol: true,
@@ -491,14 +485,13 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'act-sway',
     section: 'actions',
     indexLabel: '02',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
       eyes: { item: 'heart-glasses' },
       body: { item: 'striped-shirt' },
     },
-    coat: TUXEDO_CARAMEL_COAT,
+    coat: CORGI_CUSTOM_COAT,
     heading: -1.14,
     idleMove: 'sway',
     bg: '#6AE068',
@@ -528,14 +521,13 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'act-pounce',
     section: 'actions',
     indexLabel: '03',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
       eyes: { item: 'heart-glasses' },
       body: { item: 'striped-shirt' },
     },
-    coat: TUXEDO_CARAMEL_COAT,
+    coat: CORGI_CUSTOM_COAT,
     heading: -1.94,
     idleMove: 'pounce',
     bg: '#FF8A34',
@@ -565,14 +557,13 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'act-spin',
     section: 'actions',
     indexLabel: '04',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
       eyes: { item: 'heart-glasses' },
       body: { item: 'striped-shirt' },
     },
-    coat: TUXEDO_CARAMEL_COAT,
+    coat: CORGI_CUSTOM_COAT,
     heading: -1.16,
     idleMove: 'spin',
     bg: '#2A5BF0',
@@ -602,14 +593,13 @@ export const STAGE_BEATS: StageBeat[] = [
     id: 'act-loaf',
     section: 'actions',
     indexLabel: '05',
-    characterId: 'tuxedo',
+    characterId: 'corgi',
     outfit: {
-      neck: { item: 'bow' },
       head: { item: 'beret' },
       eyes: { item: 'heart-glasses' },
       body: { item: 'striped-shirt' },
     },
-    coat: TUXEDO_CARAMEL_COAT,
+    coat: CORGI_CUSTOM_COAT,
     heading: -1.88,
     idleMove: 'loaf',
     bg: '#F7D147',
