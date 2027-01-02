@@ -12,7 +12,7 @@ use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSEvent, NSPanel, NSScreen, NSStatusWindowLevel, NSView, NSWindowCollectionBehavior,
     NSWindowStyleMask,
 };
-use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFType};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType};
 use objc2_core_graphics::{kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID, CGWindowListCopyWindowInfo, CGWindowListOption};
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::CALayer;
@@ -40,7 +40,7 @@ pub fn fullscreen(mtm: MainThreadMarker) -> bool {
         if ptr.is_null() {
             continue;
         }
-        let dict = unsafe { &*(ptr.cast::<CFDictionary<CFType, CFType>>()) };
+        let dict = unsafe { &*(ptr.cast::<CFDictionary>()) };
         let layer = dict_i64(dict, unsafe { kCGWindowLayer }).unwrap_or(1);
         if layer != 0 {
             continue;
@@ -58,7 +58,7 @@ pub fn fullscreen(mtm: MainThreadMarker) -> bool {
     false
 }
 
-fn dict_i64(dict: &CFDictionary<CFType, CFType>, key: &objc2_core_foundation::CFString) -> Option<i64> {
+fn dict_i64(dict: &CFDictionary, key: &objc2_core_foundation::CFString) -> Option<i64> {
     let val = unsafe { dict.value(std::ptr::from_ref(key).cast()) };
     if val.is_null() {
         return None;
@@ -68,12 +68,12 @@ fn dict_i64(dict: &CFDictionary<CFType, CFType>, key: &objc2_core_foundation::CF
     unsafe { num.value(CFNumberType::SInt64Type, (&raw mut out).cast()) }.then_some(out)
 }
 
-fn dict_bounds_size(dict: &CFDictionary<CFType, CFType>, key: &objc2_core_foundation::CFString) -> Option<(f64, f64)> {
+fn dict_bounds_size(dict: &CFDictionary, key: &objc2_core_foundation::CFString) -> Option<(f64, f64)> {
     let val = unsafe { dict.value(std::ptr::from_ref(key).cast()) };
     if val.is_null() {
         return None;
     }
-    let bounds = unsafe { &*(val.cast::<CFDictionary<CFType, CFType>>()) };
+    let bounds = unsafe { &*(val.cast::<CFDictionary>()) };
     let w_key = objc2_core_foundation::CFString::from_static_str("Width");
     let h_key = objc2_core_foundation::CFString::from_static_str("Height");
     let get_f64 = |k: &objc2_core_foundation::CFString| -> Option<f64> {
