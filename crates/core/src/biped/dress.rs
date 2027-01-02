@@ -816,7 +816,7 @@ impl Rig<'_> {
                     self.add_with(a, b, part, blend, e, m.apply_waddle);
                 }
             }
-            Shape::Ring { at: [f, l, u], size, thickness, segments, facing, mirror, color } => {
+            Shape::Ring { at: [f, l, u], size, thickness, segments, facing, blend, mirror, color } => {
                 let (part, e) = look(color);
                 let r = thickness * m.thick;
                 for side in sides(mirror) {
@@ -837,7 +837,7 @@ impl Rig<'_> {
                     for i in 0..segments {
                         let a = self.tuck_backfacing(point(i), r, m, *side);
                         let b = self.tuck_backfacing(point(i + 1), r, m, *side);
-                        self.add_with(a, b, part, 0.0, e, m.apply_waddle);
+                        self.add_with(a, b, part, blend, e, m.apply_waddle);
                     }
                 }
             }

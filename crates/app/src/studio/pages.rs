@@ -223,6 +223,7 @@ impl Studio {
         p.hits.clear();
         self.move_stage = None;
         self.move_cards.clear();
+        self.wardrobe_cards.clear();
         p.rect(0, 0, 960, 640, 0, PAPER);
         let dressable = !matches!(c.look, Look::Picture(_));
         let char_filter = active_category(s, &self.all);
@@ -258,7 +259,19 @@ impl Studio {
             wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
         } else if self.page == PAGE_WARDROBE && dressable {
             // 滚动的内容先画，再用标题栏盖住
-            let max = wardrobe::paint(p, c, &self.wardrobe, &self.sets, s, o, self.slot, self.head_group, &mut self.scroll);
+            let max = wardrobe::paint(
+                p,
+                c,
+                &self.wardrobe,
+                &self.sets,
+                s,
+                o,
+                self.slot,
+                self.head_group,
+                self.hovered_wardrobe,
+                &mut self.wardrobe_cards,
+                &mut self.scroll,
+            );
             p.cover(320, wardrobe::TOP);
             wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
         } else if self.page == PAGE_ACTIONS {
@@ -349,7 +362,7 @@ impl Studio {
         }
         p.text(-921, 34, "×", 24, INK, false);
         p.hit(896, 8, 52, 52, Close);
-        preview(p, c, s.follow_cursor);
+        self.preview.paint_panel(p, s.follow_cursor);
         p.text(344, 113, ["选择角色", "我的衣柜", "动作", "设置"][self.page], 23, INK, true);
         match self.page {
             PAGE_CHARACTERS => {
@@ -421,6 +434,7 @@ impl Studio {
             ),
             None => (),
         }
+        self.preview.paint_zoom_overlay(p);
     }
 }
 pub fn logo(p: &mut Canvas, x: i32, y: i32) {
@@ -428,49 +442,6 @@ pub fn logo(p: &mut Canvas, x: i32, y: i32) {
     for (a, b, r) in PAW {
         p.dot(x + a, y + b, r, WHITE)
     }
-}
-fn preview(p: &mut Canvas, c: &Character, follow: bool) {
-    p.rect(24, 92, 288, 524, 22, 0xffe9d7);
-    for (x, y) in [(65, 195), (245, 242), (216, 173)] {
-        for (a, b, r) in [(0, 0, 11), (13, -5, 13), (26, 1, 9)] {
-            p.dot(x + a, y + b, r, 0xfff8ed)
-        }
-        p.rect(x - 5, y, 36, 10, 5, 0xfff8ed)
-    }
-    for (x, y, r) in [(78, 260, 8), (244, 307, 6), (117, 167, 5), (201, 216, 7), (54, 324, 4)] {
-        let [x, y, r] = [x, y, r].map(|v| v as f32);
-        let star = |i: usize| {
-            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-            let r = if i % 2 == 0 { r } else { r * 0.3 };
-            (x + r * c, y + r * s)
-        };
-        p.fill((0..8).map(star), 0xe99452)
-    }
-    for (top, middle, flat, color) in [(359, 130, 750, 0xfad5b7), (378, 188, 950, 0xfff3df)] {
-        let hill = (24..=312).map(|x| (x as f32, top as f32 + ((x - middle) * (x - middle)) as f32 / flat as f32));
-        p.fill(hill.chain([(312., 470.), (24., 470.)]), color)
-    }
-    p.rect(24, 415, 288, 201, 22, 0xfff3df);
-    let ground = (0..64).map(|i| (i as f32 * std::f32::consts::TAU / 64.).sin_cos());
-    // 图片角色自带影子
-    if !matches!(c.look, Look::Picture(_)) {
-        p.fill(ground.map(|(s, c)| (168. + 80. * c, 399. + 10. * s)), 0xeed1ac);
-    }
-    for (x, y) in [(57, 410), (262, 421), (278, 396), (88, 436)] {
-        for (a, b) in [(0, 4), (0, -4), (-4, 0), (4, 0)] {
-            p.dot(x + a, y + b, 3, WHITE)
-        }
-        p.dot(x, y, 2, 0xedac48)
-    }
-    p.rect(44, 112, 86, 28, 14, 0xfffaf3);
-    p.dot(59, 126, 4, 0x488b70);
-    p.text(70, 126, "实时预览", 12, MUTED, true);
-    p.text(-168, 485, name(c), 24, INK, true);
-    p.rect(108, 549, 120, 36, 18, 0xffe3c8);
-    let brown = 0x994c2c;
-    let pointer = [(126, 559), (129, 575), (133, 570), (137, 576), (140, 574), (136, 568), (142, 566), (126, 559)];
-    p.line(&pointer, brown);
-    p.text(-180, 567, if follow { "跟随光标" } else { "桌面宠物" }, 14, brown, true)
 }
 #[allow(clippy::too_many_arguments)]
 fn preferences(

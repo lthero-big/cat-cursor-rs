@@ -14,8 +14,8 @@ pub const PAPER: u32 = 0xfcfaf6;
 pub const WHITE: u32 = 0xffffff;
 /// 服装图片的底色，比白色深一点，白色服装才看得清。
 pub const TILE: u32 = 0xf6f1eb;
-/// 预览里会动的部分：左、上、宽、高。
-const STAGE: [f32; 4] = [57., 219., 222., 182.];
+/// 预览里会动的部分：左、上、宽、高（288×298，保持 < 300×300 局部刷新预算）。
+const STAGE: [f32; 4] = preview::STAGE_RECT;
 /// 动作卡片在 240×220 核心画布上的固定取景框（含顶部兔耳/高帽蹦跳与底部扑跃影子留白）。
 pub const MOVE_CROP: [f32; 4] = [16., 14., 208., 192.];
 /// 一次画面更新要提交到窗口的局部区域：平时只更新左侧预览；播放动作卡片时额外附带该卡片画面区。
@@ -52,6 +52,7 @@ pub struct Canvas {
     bold: FontSet,
     gpu: cat_render::Offscreen,
     stage: Pixmap,
+    zoom_stage: Option<Pixmap>,
     /// 复用单张动作卡片画面区缓冲，避免播放时按整窗大小拷贝或新建裁剪遮罩。
     move_buf: Option<Pixmap>,
     icons: HashMap<(String, bool, String), (Vec<(String, u32)>, Pixmap)>,
@@ -117,6 +118,7 @@ impl Canvas {
         Ok(Self {
             frame: base.clone(),
             stage: stage(scale)?,
+            zoom_stage: None,
             move_buf: None,
             base,
             scale,
@@ -134,6 +136,18 @@ impl Canvas {
     }
     pub fn gpu(&self) -> &cat_render::Offscreen {
         &self.gpu
+    }
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+    pub fn font(&self) -> &FontSet {
+        &self.font
+    }
+    pub fn bold(&self) -> &FontSet {
+        &self.bold
+    }
+    pub fn base_mut(&mut self) -> &mut Pixmap {
+        &mut self.base
     }
     /// 换一个显卡设备，图片都重新画。
     pub fn replace_gpu(&mut self, gpu: cat_render::Offscreen) {
@@ -160,6 +174,7 @@ impl Canvas {
         let base = Pixmap::new((960. * scale).round() as u32, (640. * scale).round() as u32);
         let (Some(base), Ok(stage)) = (base, stage(scale)) else { return false };
         self.stage = stage;
+        self.zoom_stage = None;
         self.move_buf = None;
         self.move_thumbs.clear();
         self.garments.clear();
@@ -591,38 +606,67 @@ impl Canvas {
         let ch = ch.min(h.saturating_sub(u)).max(1);
         pixmap(image::imageops::crop_imm(&img, l, u, cw, ch).to_image())
     }
-    /// 画出预览里的角色；播放动作卡片时仅额外更新该卡片的局部画面区，不再返回整窗。
+    /// 画出可互动预览里的角色（支持标准左侧舞台与放大预览弹层）；播放动作卡片时仅额外更新该卡片的局部画面区。
     #[allow(clippy::too_many_arguments)]
-    pub fn animate(
+    pub fn animate_preview(
         &mut self,
+        preview: &mut preview::Preview,
         c: &Character,
         o: &Outfit,
         wardrobe: &Wardrobe,
         coat: &[(&str, [f32; 3])],
         outline: (f32, Option<[f32; 3]>),
-        time: f32,
         active_move: Option<(&cat_core::IdleMove, Rect, i32, f32)>,
         full: bool,
     ) -> Patches<'_> {
-        let [x, y] = [STAGE[0], STAGE[1]].map(|v| (v * self.scale).round() as i32);
         let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
-        self.stage.draw_pixmap(-x, -y, self.base.as_ref(), &copy, Transform::identity(), None);
-        if let Some(p) = self.render(c, o, wardrobe, coat, time, -0.69, self.scale.max(1.25), Some(outline)) {
-            let at = [168. * self.scale - x as f32, 310. * self.scale - y as f32];
-            blit(&mut self.stage, &p, at, [STAGE[2] * self.scale, STAGE[3] * self.scale])
+        let zoomed = preview.zoomed();
+        let rect = if zoomed { preview::ZOOM_STAGE_RECT } else { STAGE };
+        let [x, y] = [rect[0], rect[1]].map(|v| (v * self.scale).round() as i32);
+
+        if zoomed {
+            let [w, h] = [rect[2], rect[3]].map(|v| (v * self.scale).ceil() as u32 + 1);
+            let reuse = self.zoom_stage.as_ref().is_some_and(|b| b.width() == w && b.height() == h);
+            if !reuse {
+                self.zoom_stage = Pixmap::new(w, h);
+            }
+            if let Some(buf) = self.zoom_stage.as_mut() {
+                buf.draw_pixmap(-x, -y, self.base.as_ref(), &copy, Transform::identity(), None);
+                preview.draw_live_into(buf, x, y, self.scale, &self.gpu, wardrobe, &self.bold);
+            }
+        } else {
+            self.stage.draw_pixmap(-x, -y, self.base.as_ref(), &copy, Transform::identity(), None);
+            preview.draw_live_into(&mut self.stage, x, y, self.scale, &self.gpu, wardrobe, &self.bold);
         }
-        let card_pos = active_move.and_then(|(mv, rect, top_r, mt)| {
-            let render_scale = ((rect.h as f32 * self.scale) / MOVE_CROP[3]).clamp(1.0, 1.35);
-            let img = self.render_move_frame(c, o, wardrobe, coat, outline, Some(mv), mt, render_scale);
-            self.paint_move_stage(rect, top_r, img.as_ref())
-        });
+
+        let card_pos = if zoomed {
+            None
+        } else {
+            active_move.and_then(|(mv, rect, top_r, mt)| {
+                let render_scale = ((rect.h as f32 * self.scale) / MOVE_CROP[3]).clamp(1.0, 1.35);
+                let img = self.render_move_frame(c, o, wardrobe, coat, outline, Some(mv), mt, render_scale);
+                self.paint_move_stage(rect, top_r, img.as_ref())
+            })
+        };
+
         if full {
             self.frame.data_mut().copy_from_slice(self.base.data());
-            self.frame.draw_pixmap(x, y, self.stage.as_ref(), &copy, Transform::identity(), None);
-            if let (Some((cx, cy)), Some(buf)) = (card_pos, self.move_buf.as_ref()) {
-                self.frame.draw_pixmap(cx, cy, buf.as_ref(), &copy, Transform::identity(), None);
+            if zoomed {
+                if let Some(buf) = self.zoom_stage.as_ref() {
+                    self.frame.draw_pixmap(x, y, buf.as_ref(), &copy, Transform::identity(), None);
+                }
+            } else {
+                self.frame.draw_pixmap(x, y, self.stage.as_ref(), &copy, Transform::identity(), None);
+                if let (Some((cx, cy)), Some(buf)) = (card_pos, self.move_buf.as_ref()) {
+                    self.frame.draw_pixmap(cx, cy, buf.as_ref(), &copy, Transform::identity(), None);
+                }
             }
             return Patches { main: (0, 0, &self.frame), extra: None };
+        }
+        if zoomed {
+            if let Some(buf) = self.zoom_stage.as_ref() {
+                return Patches { main: (x, y, buf), extra: None };
+            }
         }
         let extra = card_pos.and_then(|(cx, cy)| self.move_buf.as_ref().map(|buf| (cx, cy, buf)));
         Patches { main: (x, y, &self.stage), extra }
@@ -632,7 +676,7 @@ fn coat_sig(coat: &[(&str, [f32; 3])]) -> Vec<(String, u32)> {
     coat.iter().map(|(k, rgb)| ((*k).to_owned(), wardrobe::hex(*rgb))).collect()
 }
 fn stage(scale: f32) -> Result<Pixmap, String> {
-    let [w, h] = [STAGE[2], STAGE[3]].map(|v| (v * scale).ceil() as u32 + 1);
+    let [w, h] = [STAGE[2], STAGE[3]].map(|v| (v * scale).ceil() as u32);
     Pixmap::new(w, h).ok_or("窗口尺寸无效".into())
 }
 fn move_stage_bounds(r: Rect, scale: f32) -> Option<(i32, i32, u32, u32)> {

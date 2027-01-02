@@ -83,7 +83,7 @@ fn preset_card(
     }
 }
 
-/// 画出整页，返回最多能滚动多远。
+/// 画出整页，返回最多能滚动多远，并记录可见的可悬停试穿卡片（服饰与套装）。
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
     p: &mut Canvas,
@@ -94,6 +94,8 @@ pub fn paint(
     o: &Outfit,
     tab: usize,
     head_group: usize,
+    hovered: Option<Action>,
+    hover_cards: &mut Vec<(Rect, Action, String)>,
     scroll: &mut i32,
 ) -> i32 {
     let coat = s.coat_colors(&c.id);
@@ -115,7 +117,17 @@ pub fn paint(
         p.text(430, sets_title + 9, "点击一键穿齐，穿后可自由改色或单件替换", 13, MUTED, false);
         for (j, set) in sets.iter().enumerate() {
             let (x, y) = (344 + j as i32 % 3 * 201, sets_grid + j as i32 / 3 * 106);
-            preset_card(p, c, w, o, &coat, x, y, &set.name, &set.outfit, LoadSet(j), None);
+            let act = LoadSet(j);
+            let picked = &set.outfit == o;
+            preset_card(p, c, w, o, &coat, x, y, &set.name, &set.outfit, act, None);
+            let clip_top = y.max(TOP);
+            let clip_bot = (y + 94).min(640);
+            if clip_bot > clip_top && !picked {
+                hover_cards.push((Rect { x, y: clip_top, w: 190, h: clip_bot - clip_top }, act, set.name.clone()));
+                if hovered == Some(act) {
+                    preview::draw_wardrobe_hover_badge(p, Rect { x, y, w: 190, h: 94 });
+                }
+            }
         }
         draw_saved(p, c, w, o, &coat, &presets, saved);
         return max;
@@ -193,8 +205,17 @@ pub fn paint(
         if picked {
             p.check(x + 91, y + 17)
         }
+        let act = Wear(slot, item.filter(|_| !picked).map(|v| v.0));
+        let clip_top = y.max(TOP);
+        let clip_bot = (y + 136).min(640);
+        if clip_bot > clip_top && !picked {
+            hover_cards.push((Rect { x, y: clip_top, w: 108, h: clip_bot - clip_top }, act, label.to_owned()));
+            if hovered == Some(act) {
+                preview::draw_wardrobe_hover_badge(p, Rect { x, y, w: 108, h: 136 });
+            }
+        }
         // 再点一次已穿着的就脱下
-        p.hit(x, y, 108, 136, Wear(slot, item.filter(|_| !picked).map(|v| v.0)))
+        p.hit(x, y, 108, 136, act)
     }
 
     if let Some((_, v)) = &on {

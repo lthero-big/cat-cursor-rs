@@ -447,7 +447,11 @@ fn run(
                         }
                     }
                     RECORDED => {}
-                    WM_CAPTURECHANGED | WM_CANCELMODE => ui.release(),
+                    WM_CAPTURECHANGED | WM_CANCELMODE => {
+                        if ui.release() {
+                            dirty = true;
+                        }
+                    }
                     WM_QUIT | WM_CLOSE => return Ok(()),
                     WM_MOUSEWHEEL => {
                         // 触摸板一次只滚一小段，攒够一格再动
@@ -549,7 +553,9 @@ fn run(
                         dirty = true;
                     }
                     WM_LBUTTONUP => {
-                        ui.release();
+                        if ui.release() {
+                            dirty = true;
+                        }
                         let _ = ReleaseCapture();
                     }
                     WM_LBUTTONDOWN | WM_MOUSEMOVE => {
@@ -610,7 +616,7 @@ fn run(
             if !dirty && Instant::now() < next {
                 continue;
             }
-            next = (next + Duration::from_millis(33)).max(Instant::now());
+            next = (next + ui.frame_interval()).max(Instant::now());
             dirty = false;
             if IsIconic(hwnd).as_bool() {
                 ui.expose();
