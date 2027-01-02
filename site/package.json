@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:no-wasm": "node scripts/build.mjs --skip-wasm",
+    "test": "node scripts/test-cursor-follow.mjs",
     "typecheck": "tsc --noEmit",
     "preview": "node scripts/build.mjs --serve"
   },

@@ -65,7 +65,7 @@ function copyDir(src, dst) {
   }
 }
 
-async function encodeWebpParallel(ffmpeg, jobs, quality = '76') {
+async function encodeWebpParallel(ffmpeg, jobs) {
   const concurrency = Math.max(2, Math.min(8, os.cpus().length || 4));
   let idx = 0;
   async function worker() {
@@ -79,10 +79,10 @@ async function encodeWebpParallel(ffmpeg, jobs, quality = '76') {
         job.png,
         '-c:v',
         'libwebp',
-        '-quality',
-        quality,
+        '-lossless',
+        '1',
         '-compression_level',
-        '5',
+        '6',
         job.webp,
       ]);
       if (fs.existsSync(job.webp) && fs.statSync(job.webp).size < fs.statSync(job.png).size) {
@@ -160,7 +160,7 @@ async function buildSprites() {
         thumbManifest.file = thumbWebpName;
       },
     });
-    await encodeWebpParallel(ffmpeg, jobs, '76');
+    await encodeWebpParallel(ffmpeg, jobs);
     fs.writeFileSync(manifestPath, JSON.stringify(spriteManifest), 'utf8');
     fs.writeFileSync(thumbManifestPath, JSON.stringify(thumbManifest), 'utf8');
   }

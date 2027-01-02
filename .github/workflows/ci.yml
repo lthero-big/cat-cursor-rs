@@ -370,6 +370,7 @@ jobs:
       - run: npm --prefix site ci
       - run: npm --prefix site run build
       - run: npm --prefix site run typecheck
+      - run: npm --prefix site test
       - name: Verify built assets
         run: |
           test -s site/dist/index.html

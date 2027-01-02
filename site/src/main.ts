@@ -9,6 +9,10 @@ import {
   type StageBeat,
   type StageSection,
 } from './data';
+import {
+  createCursorFollowState,
+  stepCursorFollow,
+} from './cursor-follow';
 import { FootprintPool, PlaygroundFx, type TrackStyle } from './fx';
 import { PetSprite, SpriteStore, resolvePetSheetId } from './sprites';
 
@@ -202,13 +206,7 @@ let cursorPrintShape = 'cat';
 let pointerX = Math.round(window.innerWidth * 0.62);
 let pointerY = Math.round(window.innerHeight * 0.44);
 let pointerSeen = false;
-let cursorX = pointerX - 58;
-let cursorY = pointerY + 12;
-let cursorFlip = 1;
-let cursorDistAccum = 0;
-let cursorPrintAccum = 0;
-let cursorHopT = 0;
-let cursorMoving = false;
+const cursorFollow = createCursorFollowState(pointerX - 48, pointerY + 14);
 let cursorVisible = false;
 
 // Playground state
@@ -223,7 +221,9 @@ let pgX = 240;
 let pgY = 200;
 let pgTargetX = 240;
 let pgTargetY = 200;
-let pgFlip = 1;
+let pgFlip: 1 | -1 = 1;
+let pgLastFlipMs = -1000;
+let pgGoingUp = false;
 let pgGaitAccum = 0;
 let pgMoveMode: '' | 'sway' | 'pounce' | 'nod' | 'hop' | 'spin' | 'loaf' = '';
 let pgMoveTimer = 0;
@@ -830,7 +830,7 @@ function setCursorAppearance(sheetId: string, printShape: string): void {
   cursorPet?.setSheet(sheetId);
 }
 
-function stepCursorPet(dt: number): boolean {
+function stepCursorPet(dt: number, nowMs = performance.now()): boolean {
   if (!cursorPet || !cursorEnabled || !pointerSeen) {
     if (cursorVisible) {
       cursorVisible = false;
@@ -844,59 +844,35 @@ function stepCursorPet(dt: number): boolean {
     cursorPet.setSheet(cursorSheetId, true);
   }
 
-  // Pet aims just behind/beside the exact click point so it never covers the clicked button
-  const aimX = pointerX - (cursorFlip >= 0 ? 44 : -44);
-  const aimY = pointerY + 18;
-  const dx = aimX - cursorX;
-  const dy = aimY - cursorY;
-  const dist = Math.hypot(dx, dy);
+  const res = stepCursorFollow(cursorFollow, {
+    pointerX,
+    pointerY,
+    dt,
+    nowMs,
+    idleTick,
+  });
 
-  let stillActive = false;
+  cursorPet.setFrame(res.frame);
 
-  if (cursorHopT > 0) {
-    cursorHopT = Math.max(0, cursorHopT - dt * 2.6);
-    stillActive = true;
+  // Leave footprints when the user is in the Actions chapter
+  if (res.stampPrint && activeSection === 'actions') {
+    footprints.stamp({
+      x: cursorFollow.x,
+      y: cursorFollow.y + 26,
+      angle: res.moveAngle,
+      shape: cursorPrintShape,
+      scale: 0.72,
+      source: 'cursor',
+    });
   }
 
-  if (dist > 2.2) {
-    const speed = Math.min(920, Math.max(220, dist * 6.4));
-    const step = Math.min(dist, speed * dt);
-    cursorX += (dx / dist) * step;
-    cursorY += (dy / dist) * step;
-    cursorDistAccum += step;
-    cursorPrintAccum += step;
-    cursorMoving = true;
-    stillActive = true;
-
-    if (Math.abs(dx) > 4) {
-      cursorFlip = dx >= 0 ? 1 : -1;
-    }
-    const goingUp = dy < -Math.abs(dx) * 0.45;
-    const strideIdx = Math.floor(cursorDistAccum / 24) & 3;
-    cursorPet.setFrame((goingUp ? 8 : 4) + strideIdx);
-
-    // Leave footprints when the user is in the Actions chapter
-    if (activeSection === 'actions' && cursorPrintAccum > 38) {
-      cursorPrintAccum = 0;
-      footprints.stamp({
-        x: cursorX,
-        y: cursorY + 26,
-        angle: Math.atan2(dy, dx) + Math.PI * 0.5,
-        shape: cursorPrintShape,
-        scale: 0.72,
-        source: 'cursor',
-      });
-    }
-  } else {
-    cursorMoving = false;
-    cursorPet.setFrame(cursorHopT > 0 ? 12 : idleTick & 3);
-  }
-
-  const hopLift = cursorHopT > 0 ? Math.sin(cursorHopT * Math.PI) * 24 : 0;
-  const x = cursorX - 60;
-  const y = cursorY - 68 - hopLift;
-  cursorPet.setTransform(`translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scaleX(${cursorFlip})`);
-  return stillActive;
+  const hopLift = cursorFollow.hopT > 0 ? Math.sin(cursorFollow.hopT * Math.PI) * 24 : 0;
+  const x = cursorFollow.x - 60;
+  const y = cursorFollow.y - 68 - hopLift;
+  cursorPet.setTransform(
+    `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scaleX(${cursorFollow.flip})`,
+  );
+  return res.stillActive;
 }
 
 // ── Interactive Playground Simulation ────────────────────────────────────────
@@ -995,7 +971,7 @@ function resetPlaygroundLook(): void {
   applyPlaygroundAppearance(true);
 }
 
-function stepPlayground(dt: number): boolean {
+function stepPlayground(dt: number, nowMs = performance.now()): boolean {
   if (!pgVisible || !pgPet) return false;
   let active = false;
 
@@ -1064,23 +1040,46 @@ function stepPlayground(dt: number): boolean {
 
   if (pgFood.present && pgFood.eatingT !== null) {
     frame = Math.floor(pgFood.eatingT * 6) % 2 === 0 ? 13 : 14;
-  } else if (dist > 28) {
+  } else if (dist > (pgFood.present || pgBall.present ? 28 : 12)) {
     active = true;
-    const speed = pgBall.present ? 250 : 195;
-    const step = Math.min(dist, speed * dt);
-    pgX += (dx / dist) * step;
-    pgY += (dy / dist) * step;
-    pgGaitAccum += step;
-    if (Math.abs(dx) > 4) pgFlip = dx >= 0 ? 1 : -1;
+    const chasingToy = pgFood.present || pgBall.present;
+    const rem = chasingToy ? dist - 26 : dist - 10;
+    const speed = pgBall.present
+      ? Math.min(260, Math.max(80, rem * 6.5))
+      : pgFood.present
+        ? Math.min(210, Math.max(60, rem * 6.0))
+        : Math.min(205, rem * 5.8);
+    const step = Math.min(Math.max(0, rem), speed * dt);
+    if (step > 0.05) {
+      pgX += (dx / dist) * step;
+      pgY += (dy / dist) * step;
+      pgGaitAccum += step;
+    } else {
+      active = false;
+    }
+    if (nowMs - pgLastFlipMs >= 140) {
+      if (pgFlip === -1 && dx > 14) {
+        pgFlip = 1;
+        pgLastFlipMs = nowMs;
+      } else if (pgFlip === 1 && dx < -14) {
+        pgFlip = -1;
+        pgLastFlipMs = nowMs;
+      }
+    }
     scaleX = pgFlip;
-    const goingUp = dy < -Math.abs(dx) * 0.5;
-    frame = (goingUp ? 8 : 4) + (Math.floor(pgGaitAccum / 24) & 3);
+    const absDx = Math.abs(dx);
+    if (!pgGoingUp && dy < -absDx * 0.55) {
+      pgGoingUp = true;
+    } else if (pgGoingUp && dy > -absDx * 0.35) {
+      pgGoingUp = false;
+    }
+    frame = (pgGoingUp ? 8 : 4) + (Math.floor(pgGaitAccum / 24) & 3);
 
     // Check contact with food or yarn ball
-    const rem = Math.hypot(pgTargetX - pgX, pgTargetY - pgY);
-    if (pgFood.present && pgFood.eatingT === null && rem <= 32) {
+    const remTarget = Math.hypot(pgTargetX - pgX, pgTargetY - pgY);
+    if (pgFood.present && pgFood.eatingT === null && remTarget <= 32) {
       pgFood.eatingT = 0;
-    } else if (pgBall.present && !pgBall.grabbed && rem <= 34) {
+    } else if (pgBall.present && !pgBall.grabbed && remTarget <= 34) {
       const ang = Math.atan2(pgBall.y - pgY, pgBall.x - pgX) + (Math.random() - 0.5) * 0.9;
       pgBall.vx = Math.cos(ang) * 280;
       pgBall.vy = Math.sin(ang) * 240;
@@ -1338,8 +1337,8 @@ function activeFrame(now: number): void {
     keepRunning = true;
   }
 
-  if (stepCursorPet(dt)) keepRunning = true;
-  if (stepPlayground(dt)) keepRunning = true;
+  if (stepCursorPet(dt, now)) keepRunning = true;
+  if (stepPlayground(dt, now)) keepRunning = true;
   if (footprints.step(dt)) keepRunning = true;
 
   if (keepRunning) {
@@ -1359,7 +1358,7 @@ function onIdleTick(): void {
   if (stageVisible && !rafId) {
     updateStageSprites();
   }
-  if (cursorVisible && !cursorMoving && !rafId) {
+  if (cursorVisible && !cursorFollow.moving && !rafId) {
     cursorPet?.setFrame(idleTick & 3);
   }
   if (pgVisible && !rafId && !pgFood.present && !pgBall.present && pgMoveTimer <= 0) {
@@ -1439,7 +1438,7 @@ function setupEvents(): void {
         pointerDot.classList.add('is-pressing');
       }
       if (cursorEnabled) {
-        cursorHopT = 1.0;
+        cursorFollow.hopT = 1.0;
         wakeActive(500);
       }
     },
@@ -1614,6 +1613,11 @@ function mountDebugHook(): void {
     pgCoatId,
     cursorEnabled,
     cursorSheetId,
+    cursorX: Number(cursorFollow.x.toFixed(1)),
+    cursorY: Number(cursorFollow.y.toFixed(1)),
+    cursorFlip: cursorFollow.flip,
+    cursorMoving: cursorFollow.moving,
+    cursorGoingUp: cursorFollow.goingUp,
     rafActive: Boolean(rafId),
     loadedSheets: store?.loadedCount ?? 0,
     totalSheets: store ? Object.keys(store.manifest.sheets).length : 0,
@@ -1649,11 +1653,12 @@ async function boot(): Promise<void> {
   store = await SpriteStore.load();
   counts = { ...store.manifest.counts };
 
-  // Match native pre-rendered sprite cell density cleanly (2.25x = 414x396 crisp on Hero/Stage!)
-  stagePetA = new PetSprite(stagePetElA, store, 414, 396);
-  stagePetB = new PetSprite(stagePetElB, store, 414, 396);
-  cursorPet = new PetSprite(cursorPetEl, store, 156, 150);
-  pgPet = new PetSprite(pgPetEl, store, 216, 208);
+  // Match exact pre-rendered sprite cell density cleanly:
+  // Stage 3.75x (690x660), Playground 2.0x (368x352), Cursor 1.5x (276x264)
+  stagePetA = new PetSprite(stagePetElA, store, 690, 660);
+  stagePetB = new PetSprite(stagePetElB, store, 690, 660);
+  cursorPet = new PetSprite(cursorPetEl, store, 276, 264);
+  pgPet = new PetSprite(pgPetEl, store, 368, 352);
 
   renderEndingAndCopy();
   measureLayout();

@@ -204,6 +204,8 @@ export class PetSprite {
   private lastOpacity = '';
   private lastVisible = true;
   private swapSeq = 0;
+  private readonly maxW: number;
+  private readonly maxH: number;
   private cw = 0;
   private ch = 0;
 
@@ -218,15 +220,17 @@ export class PetSprite {
       this.canvas.className = 'pet-cell-canvas';
       root.appendChild(this.canvas);
     }
-    this.cw = Math.max(64, Math.round(pixelW));
-    this.ch = Math.max(64, Math.round(pixelH));
+    this.maxW = Math.max(64, Math.round(pixelW));
+    this.maxH = Math.max(64, Math.round(pixelH));
+    this.cw = this.maxW;
+    this.ch = this.maxH;
     this.canvas.width = this.cw;
     this.canvas.height = this.ch;
     const ctx = this.canvas.getContext('2d', { alpha: true, willReadFrequently: true });
     if (!ctx) throw new Error('2D canvas unavailable');
     this.ctx = ctx;
     this.ctx.imageSmoothingEnabled = true;
-    this.ctx.imageSmoothingQuality = 'medium';
+    this.ctx.imageSmoothingQuality = 'high';
   }
 
   get activeSheetId(): string {
@@ -251,6 +255,17 @@ export class PetSprite {
 
   private applyLoaded(loaded: LoadedSheet): void {
     this.current = loaded;
+    // Match exact source cell dimensions up to maxW/maxH so 1:1 blits avoid intermediate scaling.
+    const nextW = Math.min(this.maxW, loaded.meta.cellW);
+    const nextH = Math.min(this.maxH, loaded.meta.cellH);
+    if (nextW !== this.cw || nextH !== this.ch) {
+      this.cw = nextW;
+      this.ch = nextH;
+      this.canvas.width = nextW;
+      this.canvas.height = nextH;
+      this.ctx.imageSmoothingEnabled = true;
+      this.ctx.imageSmoothingQuality = 'high';
+    }
     const f = this.frame < 0 ? 0 : this.frame % loaded.meta.frames;
     this.frame = -1;
     this.setFrame(f);

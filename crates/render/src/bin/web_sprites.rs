@@ -495,7 +495,7 @@ fn main() {
         });
     };
 
-    // 1. 每个精选动物 × 全部预设穿搭 & 毛色（16 帧 4×4；大舞台默认造型用 2.25× 高清不发虚，其余体验区用 1.05×）
+    // 1. 每个精选动物 × 全部预设穿搭 & 毛色（16 帧 4×4；大舞台默认造型用 3.75× = 690×660 高清不发虚，其余体验区用 2.0× = 368×352）
     for dc in &demo_chars {
         let ch = *char_by_id.get(dc.id.as_str()).unwrap();
         for look in &demo_looks {
@@ -504,7 +504,7 @@ fn main() {
             } else {
                 build_outfit(&look.items, wardrobe)
             };
-            let scale = if look.id == "default" { 2.25 } else { 1.05 };
+            let scale = if look.id == "default" { 3.75 } else { 2.0 };
             save_sheet(
                 format!("{}__{}", dc.id, look.id),
                 ch,
@@ -526,13 +526,13 @@ fn main() {
                 &coat.colors,
                 &std_states,
                 4,
-                1.05,
+                2.0,
             );
         }
     }
 
-    // 2. 大舞台换装渐进步骤（以 corgi 连续叠加帽子 → 眼镜 → 衣服 → 雨靴 → 焦糖奶油毛色，2.25× 高清）
-    //    同时为每个中间换装步骤生成轻量 0.85× 光标宠物 16 帧走跑图集，确保光标与舞台穿戴/毛色 100% 同步！
+    // 2. 大舞台换装渐进步骤（以 corgi 连续叠加帽子 → 眼镜 → 衣服 → 雨靴 → 焦糖奶油毛色，3.75× = 690×660 高清）
+    //    同时为每个中间换装步骤生成 1.5×（276×264）光标宠物 16 帧走跑图集，确保光标在高分屏下同样锐利且与舞台穿戴/毛色 100% 同步！
     let stage_ch = *char_by_id.get("corgi").expect("corgi exists");
     let caramel_coat = demo_coats
         .iter()
@@ -574,13 +574,13 @@ fn main() {
         let outfit = build_outfit(&item_strings, wardrobe);
         let mv = moves.get(mv_id).unwrap_or_else(|| panic!("missing builtin move {mv_id}"));
         let states = idle_move_8_states(mv, heading);
-        save_sheet(stage_id.to_owned(), stage_ch, &outfit, coat, &states, 4, 2.25);
+        save_sheet(stage_id.to_owned(), stage_ch, &outfit, coat, &states, 4, 3.75);
         if !cursor_id.is_empty() {
-            save_sheet(cursor_id.to_owned(), stage_ch, &outfit, coat, &std_states, 4, 0.85);
+            save_sheet(cursor_id.to_owned(), stage_ch, &outfit, coat, &std_states, 4, 1.5);
         }
     }
 
-    // 3. 大舞台动作与脚印章节（脱掉雨靴，露爪踩脚印 + 4 种原生 cat-core 闲置小动作，2.25× 高清）
+    // 3. 大舞台动作与脚印章节（脱掉雨靴，露爪踩脚印 + 4 种原生 cat-core 闲置小动作，3.75× 高清）
     let bare_paw_items: Vec<String> = ["beret", "heart-glasses", "striped-shirt"]
         .iter()
         .map(|s| (*s).to_owned())
@@ -594,7 +594,7 @@ fn main() {
         caramel_coat,
         &std_states,
         4,
-        2.25,
+        3.75,
     );
 
     let act_specs: &[(&str, &str, f32)] = &[
@@ -606,7 +606,7 @@ fn main() {
     for &(id, mv_id, heading) in act_specs {
         let mv = moves.get(mv_id).unwrap_or_else(|| panic!("missing builtin move {mv_id}"));
         let states = idle_move_8_states(mv, heading);
-        save_sheet(id.to_owned(), stage_ch, &bare_paw_outfit, caramel_coat, &states, 4, 2.25);
+        save_sheet(id.to_owned(), stage_ch, &bare_paw_outfit, caramel_coat, &states, 4, 3.75);
     }
 
     // 4. 写出 sprites/manifest.json（包含全部实时统计数量，绝不硬编码）
@@ -688,10 +688,10 @@ fn main() {
     man.push_str("  }\n}\n");
     fs::write(out_dir.join("manifest.json"), man).expect("failed to write sprites manifest.json");
 
-    // 5. 生成轻量体验区缩略图图集（6 只动物 + 5 套穿搭 + 2 种毛色）
+    // 5. 生成高分屏清晰体验区缩略图图集（6 只动物 + 5 套穿搭 + 2 种毛色，168×168 = 84px×2.0×）
     if let Some(tdir) = thumbs_dir {
         fs::create_dir_all(&tdir).expect("failed to create thumbs dir");
-        let cell: u32 = 96;
+        let cell: u32 = 168;
         struct ThumbSpec<'a> {
             key: String,
             ch: &'a Character,
