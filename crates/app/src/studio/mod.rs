@@ -613,12 +613,24 @@ impl Studio {
         self.update.software = status;
         self.dirty = true;
     }
-    pub fn jump_to(&mut self, page: usize) {
+    pub fn jump_to(&mut self, page: usize) -> Option<Edit> {
+        // 内容提醒可从任意页面直接跳转，甚至重新进入当前页，不会经过标签点击。
+        let committed = self.blur();
+        self.drag = None;
+        self.color_edit = None;
+        self.hovered_move = None;
+        self.hover_suppressed = None;
+        self.move_play = None;
+        self.move_anim_start = None;
+        self.preview.set_zoomed(false);
+        self.preview.set_action_sync(None);
+        self.sync_preview_appearance();
         self.page = page;
         self.scroll = 0;
         self.popup = None;
         self.dirty = true;
         self.expose();
+        committed
     }
     pub fn update_info(&mut self, info: crate::update::UpdateInfo) {
         self.update = info;
@@ -3260,6 +3272,58 @@ mod tests {
         ui.set_autostart(crate::autostart::AutostartState::unsupported());
         ui.frame(0.6);
         assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Autostart)));
+    }
+
+    #[test]
+    fn content_jump_clears_try_on_even_on_the_same_page() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, HeadGroup(3));
+        let saved = ui.settings.clone();
+        let hat = garment("wizard-hat").unwrap();
+        let (r, _) = *ui.canvas.hits.iter().find(|(_, a)| *a == Wear(Slot::Head, Some(hat))).unwrap();
+        ui.input(r.x + 54, r.y + 64, false);
+        assert!(ui.preview.has_hover_outfit());
+        assert!(ui.jump_to(PAGE_WARDROBE).is_none());
+        ui.frame(0.7);
+        assert!(ui.hovered_wardrobe.is_none() && !ui.preview.has_hover_outfit());
+        assert_eq!(ui.preview.effective_outfit(), &current(&ui));
+        assert_eq!(ui.settings, saved);
+        assert!(ui.take_edit().is_none());
+    }
+
+    #[test]
+    fn content_jump_closes_zoom_and_stops_action_preview() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(PAGE_ACTIONS));
+        press(&mut ui, SelectIdleMove(0));
+        assert!(ui.synced_move().is_some());
+        assert!(ui.preview.set_zoomed(true));
+        let draw = |ui: &mut Studio, time, name: &str| {
+            let frame = ui.frame(time).2;
+            assert_eq!(frame.width(), 960);
+            if let Some(dir) = std::env::var_os("STUDIO_SHOTS") {
+                std::fs::create_dir_all(&dir).unwrap();
+                frame.save_png(std::path::Path::new(&dir).join(name)).unwrap();
+            }
+        };
+        ui.layout_changed();
+        draw(&mut ui, 0.7, "content-before-jump.png");
+        assert!(ui.jump_to(PAGE_CHARACTERS).is_none());
+        draw(&mut ui, 0.8, "content-jump.png");
+        assert!(!ui.preview_zoomed());
+        assert!(ui.synced_move().is_none());
+        assert!(ui.canvas.hits.iter().any(|(_, a)| matches!(a, Pick(_))));
+        assert!(ui.take_edit().is_none());
+
+        press(&mut ui, Page(PAGE_SETTINGS));
+        press(&mut ui, EditNumber(Size));
+        ui.typed('9');
+        ui.typed('3');
+        assert!(matches!(ui.jump_to(PAGE_ACTIONS), Some((SetNumber(Size), 93., _))));
+        assert!(!ui.editing() && ui.take_edit().is_none());
     }
 
     #[test]

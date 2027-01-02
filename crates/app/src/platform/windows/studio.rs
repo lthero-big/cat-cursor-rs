@@ -408,7 +408,12 @@ fn run(
                             let _ = SetForegroundWindow(hwnd);
                             ui.set_autostart(super::autostart::read_state());
                         }
-                        Request::Jump(page) => ui.jump_to(page),
+                        Request::Jump(page) => {
+                            let edit = ui.jump_to(page);
+                            if !flush_studio(hwnd, &mut ui, edit, &events, &mut dirty) {
+                                return Ok(());
+                            }
+                        }
                         Request::Info(info) => ui.update_info(info),
                         Request::Catalog(catalog) => ui.set_catalog(&catalog),
                         Request::Sync(s) => ui.sync(s),
