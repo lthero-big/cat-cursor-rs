@@ -52,6 +52,9 @@ impl Trail {
                     old.drawn = None;
                     old
                 } else {
+                    if super::fault::on("prop-windows") {
+                        return Err("测试：脚印窗口不可用".into());
+                    }
                     Tile { window: Overlay::stamp()?, image: None, stamp, born: now, peak_newer: 0, drawn: None }
                 };
                 self.tiles.push(tile);

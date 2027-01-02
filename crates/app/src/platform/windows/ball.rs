@@ -41,6 +41,9 @@ impl Ball {
         let (x, y) = self.yarn.position();
         let center = if self.yarn.is_grabbed() { at } else { POINT { x: x.round() as i32, y: y.round() as i32 } };
         let scale = scale_at(center);
+        if self.image.is_none() && super::fault::on("props") {
+            return Err("测试：工作区不可用".into());
+        }
         let r = super::desktop::work_area(center)?;
         let work_area = WorkArea::new(r.left.into(), r.top.into(), r.right.into(), r.bottom.into());
         self.area = work_area;

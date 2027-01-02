@@ -323,7 +323,7 @@ pub fn edit(s: &mut Settings, cat: CatalogView<'_>, a: Action, value: f64, seed:
         Step(Speed, d) => s.follow_speed = (s.follow_speed + d as f64).clamp(1., 120.),
         Step(SleepWait, d) => s.sleep_wait = (s.sleep_wait + d as f64 / 2.).clamp(0., 5.),
         Step(FallWait, d) => s.fall_wait = (s.fall_wait + d as f64 / 2.).clamp(0., 5.),
-        Limit(i) => s.chase_limit = LIMITS[i],
+        Limit(i) if i < LIMITS.len() => s.chase_limit = LIMITS[i],
         ToyPick(i) => {
             s.toy = match i {
                 0 => Plaything::None,
@@ -613,12 +613,24 @@ impl Studio {
         self.update.software = status;
         self.dirty = true;
     }
-    pub fn jump_to(&mut self, page: usize) {
+    pub fn jump_to(&mut self, page: usize) -> Option<Edit> {
+        // 内容提醒可从任意页面直接跳转，甚至重新进入当前页，不会经过标签点击。
+        let committed = self.blur();
+        self.drag = None;
+        self.color_edit = None;
+        self.hovered_move = None;
+        self.hover_suppressed = None;
+        self.move_play = None;
+        self.move_anim_start = None;
+        self.preview.set_zoomed(false);
+        self.preview.set_action_sync(None);
+        self.sync_preview_appearance();
         self.page = page;
         self.scroll = 0;
         self.popup = None;
         self.dirty = true;
         self.expose();
+        committed
     }
     pub fn update_info(&mut self, info: crate::update::UpdateInfo) {
         self.update = info;
@@ -1557,6 +1569,64 @@ mod tests {
     use super::*;
     use cat_settings::Store;
     #[test]
+    fn all_settings_values_and_stale_indices_are_safe() {
+        let all = cat_core::builtins();
+        let cat = CatalogView::builtin(&all);
+        let mut s = Settings::default();
+        for index in 0..all.len() {
+            edit(&mut s, cat, Pick(index), 0., 1);
+            for action in [
+                Toggle(Hide),
+                Toggle(Dot),
+                Toggle(Nap),
+                Toggle(Keys),
+                Toggle(Bat),
+                Toggle(IdleMoves),
+                Toggle(Startup),
+                Toggle(AutoUpdate),
+                Toggle(AutoContent),
+                Toggle(Audio),
+                Toggle(ClickSound),
+            ] {
+                edit(&mut s, cat, action, 0., 1);
+                edit(&mut s, cat, action, 0., 1);
+            }
+            for i in 0..cat.toys.items().len() + 2 {
+                edit(&mut s, cat, ToyPick(i), 0., 1);
+            }
+            for i in 0..=cat.footprints.surfaces().len() {
+                edit(&mut s, cat, TrackPick(i), 0., 1);
+                for field in [Size, Opacity, OutlineWidth, Speed, Volume, SleepWait, FallWait, TrackTime] {
+                    for value in [0., 0.5, 1.] {
+                        edit(&mut s, cat, Slide(field), value, 1);
+                        edit(&mut s, cat, SetNumber(field), value * 200., 1);
+                    }
+                }
+            }
+            for i in 0..LIMITS.len() {
+                edit(&mut s, cat, Limit(i), 0., 1);
+                assert_eq!(s.chase_limit, LIMITS[i]);
+            }
+            let before = s.clone();
+            let bad = usize::MAX;
+            for action in [
+                Limit(bad),
+                Pick(bad),
+                ToggleIdleMove(bad),
+                ToyPick(bad),
+                TrackPick(bad),
+                Load(bad),
+                LoadSet(bad),
+                ConfirmDelete(bad),
+                CoatColor(bad, 0),
+            ] {
+                edit(&mut s, cat, action, 0., 1);
+            }
+            assert_eq!(s, before);
+        }
+    }
+
+    #[test]
     fn persist_every_control() {
         let all = cat_core::builtins();
         let moves = cat_core::MoveLibrary::builtin();
@@ -1580,6 +1650,7 @@ mod tests {
             Toggle(Bat),
             Toggle(IdleMoves),
             Toggle(Startup),
+            Toggle(AutoContent),
             Toggle(AutoUpdate),
             Step(SleepWait, 1),
             Step(FallWait, -1),
@@ -3201,6 +3272,58 @@ mod tests {
         ui.set_autostart(crate::autostart::AutostartState::unsupported());
         ui.frame(0.6);
         assert!(!ui.canvas.hits.iter().any(|(_, a)| *a == Toggle(Autostart)));
+    }
+
+    #[test]
+    fn content_jump_clears_try_on_even_on_the_same_page() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, HeadGroup(3));
+        let saved = ui.settings.clone();
+        let hat = garment("wizard-hat").unwrap();
+        let (r, _) = *ui.canvas.hits.iter().find(|(_, a)| *a == Wear(Slot::Head, Some(hat))).unwrap();
+        ui.input(r.x + 54, r.y + 64, false);
+        assert!(ui.preview.has_hover_outfit());
+        assert!(ui.jump_to(PAGE_WARDROBE).is_none());
+        ui.frame(0.7);
+        assert!(ui.hovered_wardrobe.is_none() && !ui.preview.has_hover_outfit());
+        assert_eq!(ui.preview.effective_outfit(), &current(&ui));
+        assert_eq!(ui.settings, saved);
+        assert!(ui.take_edit().is_none());
+    }
+
+    #[test]
+    fn content_jump_closes_zoom_and_stops_action_preview() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(PAGE_ACTIONS));
+        press(&mut ui, SelectIdleMove(0));
+        assert!(ui.synced_move().is_some());
+        assert!(ui.preview.set_zoomed(true));
+        let draw = |ui: &mut Studio, time, name: &str| {
+            let frame = ui.frame(time).2;
+            assert_eq!(frame.width(), 960);
+            if let Some(dir) = std::env::var_os("STUDIO_SHOTS") {
+                std::fs::create_dir_all(&dir).unwrap();
+                frame.save_png(std::path::Path::new(&dir).join(name)).unwrap();
+            }
+        };
+        ui.layout_changed();
+        draw(&mut ui, 0.7, "content-before-jump.png");
+        assert!(ui.jump_to(PAGE_CHARACTERS).is_none());
+        draw(&mut ui, 0.8, "content-jump.png");
+        assert!(!ui.preview_zoomed());
+        assert!(ui.synced_move().is_none());
+        assert!(ui.canvas.hits.iter().any(|(_, a)| matches!(a, Pick(_))));
+        assert!(ui.take_edit().is_none());
+
+        press(&mut ui, Page(PAGE_SETTINGS));
+        press(&mut ui, EditNumber(Size));
+        ui.typed('9');
+        ui.typed('3');
+        assert!(matches!(ui.jump_to(PAGE_ACTIONS), Some((SetNumber(Size), 93., _))));
+        assert!(!ui.editing() && ui.take_edit().is_none());
     }
 
     #[test]

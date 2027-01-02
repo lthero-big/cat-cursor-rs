@@ -26,8 +26,12 @@ pub fn replace(scale: f64, visible: bool) -> Result<()> {
 
 /// 如果替换过，就恢复。
 pub fn restore() {
-    if REPLACED.swap(false, Ordering::SeqCst) {
-        let _ = reload();
+    restore_pending(&REPLACED, reload);
+}
+
+fn restore_pending(pending: &AtomicBool, reset: impl FnOnce() -> Result<()>) {
+    if pending.swap(false, Ordering::SeqCst) && reset().is_err() {
+        pending.store(true, Ordering::SeqCst);
     }
 }
 
@@ -95,6 +99,15 @@ fn dot_pixels(size: usize, scale: f64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_restore_is_retried_until_success() {
+        let pending = AtomicBool::new(true);
+        restore_pending(&pending, || Err(windows::core::Error::empty()));
+        assert!(pending.load(Ordering::SeqCst));
+        restore_pending(&pending, || Ok(()));
+        restore_pending(&pending, || panic!("already restored"));
+    }
 
     #[test]
     fn dot_is_centred_and_clear_outside() {

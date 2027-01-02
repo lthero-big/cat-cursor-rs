@@ -179,6 +179,14 @@ fn drag_starts_and_ends() {
 }
 
 #[test]
+fn scroll_after_a_stall_starts_roll_on_first_sample() {
+    let mut live = Live::fresh();
+    // Windows 主循环将长帧的动画步长限制在 50 ms，保留这一帧的滚轮输入。
+    live.step(0.05, MouseSample { scroll: 1., ..still() });
+    assert_eq!(live.act(), Act::Roll);
+}
+
+#[test]
 fn scroll_rolls_and_ends() {
     let scroll = |_: f64, _: i32| MouseSample { scroll: 4.0, ..still() };
     let mut l = Live::fresh();

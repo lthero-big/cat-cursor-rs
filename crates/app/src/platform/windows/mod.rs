@@ -316,6 +316,29 @@ impl PumpGap {
     }
 }
 
+fn ready_to_restart(store: &Store) -> bool {
+    if let Err(e) = store.flush() {
+        log(&format!("设置未保存，暂缓重启更新：{:?}", e.kind()));
+        return false;
+    }
+    true
+}
+
+#[test]
+fn failed_save_keeps_update_pending() {
+    let dir = std::env::temp_dir().join(format!("deskpaw-restart-{}", std::process::id()));
+    let mut store = Store::open(&dir).unwrap();
+    let path = dir.join("settings.json");
+    std::fs::create_dir(&path).unwrap();
+    store.update(|s| s.size = 93.).unwrap();
+    assert!(!ready_to_restart(&store));
+    std::fs::remove_dir(&path).unwrap();
+    assert!(ready_to_restart(&store));
+    drop(store);
+    assert_eq!(Store::open(&dir).unwrap().settings().size, 93.);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn follow_mouse(
     mut options: Options,
     quit: &Handle,
@@ -555,6 +578,9 @@ fn follow_mouse(
     let mut card = None;
     let mut balloon = None;
     let mut unconfirmed = (*entry == update::Entry::Updated).then(Instant::now);
+    let mut food_retry = Instant::now();
+    let mut trail_retry = Instant::now();
+    let mut pointer_retry = Instant::now();
     let short_nap = std::env::var_os("DESKPAW_TRIAL_NAP").is_some();
     loop {
         // 必须用 MsgWaitForMultipleObjectsEx 查看队列。只调用 PeekMessage 时，鼠标静止约 5 秒后
@@ -818,8 +844,10 @@ fn follow_mouse(
             let info = updates.info();
             match updates.status() {
                 Status::Ready(_) if install || cmd == tray::UPDATE || news.balloon => {
-                    store.flush()?;
-                    return Ok(Exit::Update);
+                    if ready_to_restart(&store) {
+                        return Ok(Exit::Update);
+                    }
+                    tray.notify("设置暂时无法保存，请检查磁盘空间和写入权限后再重启更新。");
                 }
                 Status::Manual(_) => update::open_page(),
                 // 点“已是最新”之类的提示不用做什么
@@ -891,6 +919,7 @@ fn follow_mouse(
         let (typed, key_zone) = keyboard.sample(&news);
         let changed = volume.as_mut().and_then(system::Volume::change);
         if !store.settings().enabled {
+            pointer::restore();
             continue;
         }
 
@@ -903,20 +932,27 @@ fn follow_mouse(
         let p =
             if follow || scene.cat.grabbed() { scene.cursor(at.x, at.y, dot_scale) } else { scene.logical(at.x, at.y) };
         if cmd == tray::FEED {
-            desktop::feed(&mut scene, at)?;
+            if let Err(e) = desktop::feed(&mut scene, at) {
+                log(&format!("暂时无法喂食：{e}"));
+            }
         }
         // 切换主题时系统会重新加载指针，所以收到通知就补换，另外每 2 秒补一次。
         let stale = news.settings_changed || dot_checked.elapsed() > Duration::from_secs(2);
         let s = store.settings();
         let show = s.show_dot;
         if !follow || !s.hide_pointer || popup.is_some() {
-            if dot.take().is_some() {
-                pointer::restore();
-            }
-        } else if replace_pointer && (dot != Some((dot_scale, show)) || stale) {
+            dot = None;
+            pointer::restore();
+        } else if replace_pointer && now >= pointer_retry && (dot != Some((dot_scale, show)) || stale) {
             match pointer::replace(dot_scale, show) {
                 Ok(()) => dot = Some((dot_scale, show)),
-                Err(e) => log(&format!("替换系统箭头失败：{e}")),
+                Err(e) => {
+                    // 两种指针可能只换成功一种，立即撤销，避免每帧重试。
+                    pointer::restore();
+                    dot = None;
+                    pointer_retry = now + Duration::from_secs(2);
+                    log(&format!("替换系统箭头失败：{e}"));
+                }
             }
             dot_checked = now;
         }
@@ -967,7 +1003,10 @@ fn follow_mouse(
                 ball.toggle(at, dot_scale);
             }
         }
-        perf::time(Phase::Ball, || ball.step(at, mouse.left, mouse.left_clicks > 0, dt))?;
+        if let Err(e) = perf::time(Phase::Ball, || ball.step(at, mouse.left, mouse.left_clicks > 0, dt)) {
+            ball.hide();
+            log(&format!("已收起毛线球：{e}"));
+        }
         // 测量静止的球时，角色不去碰它。
         let area = (ball.yarn.is_present() && script.is_none())
             .then(|| {
@@ -1004,12 +1043,18 @@ fn follow_mouse(
             overlay.interactive(accepts)?;
             interactive = accepts;
         }
-        fish.show(&scene)?;
+        if scene.cat.food().is_none() || now >= food_retry {
+            if let Err(e) = fish.show(&scene) {
+                fish.hide();
+                food_retry = now + Duration::from_secs(1);
+                log(&format!("暂时无法显示食物：{e}"));
+            }
+        }
         let mode_off = store.settings().track == cat_settings::Track::Off;
-        if !mode_off || tracks.is_some() {
+        if (!mode_off && now >= trail_retry) || tracks.is_some() {
             let trail = tracks.get_or_insert_with(Default::default);
             let footprints = catalog.as_deref().map_or_else(|| cat_core::FootprintLibrary::builtin(), |c| &c.footprints);
-            trail.update(
+            if let Err(e) = trail.update(
                 [
                     Some(&overlay),
                     ball.yarn.is_present().then_some(&ball.window),
@@ -1020,8 +1065,11 @@ fn follow_mouse(
                 footprints,
                 now,
                 jump || news.display_changed,
-            )?;
-            if mode_off && trail.empty() {
+            ) {
+                log(&format!("暂时无法显示脚印：{e}"));
+                tracks = None;
+                trail_retry = now + Duration::from_secs(1);
+            } else if mode_off && trail.empty() {
                 tracks = None;
             }
         }
