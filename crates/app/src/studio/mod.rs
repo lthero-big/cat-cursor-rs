@@ -1847,7 +1847,11 @@ mod tests {
         ui.gpu().lose();
         ui.frame(0.6);
         assert!(ui.gpu().fault().is_some());
-        ui.replace_gpu(cat_render::Offscreen::software().unwrap());
+        // macOS Metal 无软件回退适配器，回退为重建新的 Metal 离屏设备；Windows/Linux 仍走软件渲染。
+        let replacement = cat_render::Offscreen::software()
+            .or_else(|_| cat_render::Offscreen::new())
+            .unwrap();
+        ui.replace_gpu(replacement);
         let after = ui.frame(0.6).2;
         assert!(before.data() == after.data());
         assert_eq!((ui.page, ui.gpu().fault()), (1, None));
