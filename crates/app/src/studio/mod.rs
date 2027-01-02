@@ -125,6 +125,8 @@ pub enum Field {
     Tracks,
     TrackTime,
     AutoUpdate,
+    AutoContent,
+    ContentRow,
     Version,
     Bat,
     IdleMoves,
@@ -174,6 +176,7 @@ pub enum Action {
     Limit(usize),
     CheckUpdate,
     InstallUpdate,
+    ContentAction,
     ToyPick(usize),
     TrackPick(usize),
     /// 换装页切换部位（0..7 为部位，7 为套装）。
@@ -213,7 +216,7 @@ impl Action {
             Record(_) | Bind(..) | Page(_) | Pick(_) | CategoryFilter(_) | CoatTab(_) | CoatColor(..)
             | CoatPalette(_) | CoatReset | SelectIdleMove(_) | ToggleIdleMove(_) | TryIdleMove(_) | Follow(_)
             | Toggle(_) | Slide(_) | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate
-            | InstallUpdate | ToyPick(_) | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_)
+            | ContentAction | InstallUpdate | ToyPick(_) | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_)
             | OutlinePalette | Shade | Hue | FocusColorInput | CopyColor | Save | ConfirmSave(_) | Delete(_)
             | ConfirmDelete(_) | Cancel | Hold | Close => false,
         }
@@ -308,6 +311,7 @@ pub fn edit(s: &mut Settings, cat: CatalogView<'_>, a: Action, value: f64, seed:
             }
         }
         Toggle(ClickSound) if s.sounds => s.click_sound = !s.click_sound,
+        Toggle(AutoContent) => s.auto_content = !s.auto_content,
         Toggle(AutoUpdate) => s.auto_update = !s.auto_update,
         Toggle(Startup) => s.open_settings_on_start = !s.open_settings_on_start,
         Toggle(Bat) => s.bat_cursor = !s.bat_cursor,
@@ -532,6 +536,13 @@ impl Studio {
     pub fn update_status(&mut self, status: crate::update::Status) {
         self.update.software = status;
         self.dirty = true;
+    }
+    pub fn jump_to(&mut self, page: usize) {
+        self.page = page;
+        self.scroll = 0;
+        self.popup = None;
+        self.dirty = true;
+        self.expose();
     }
     pub fn update_info(&mut self, info: crate::update::UpdateInfo) {
         self.update = info;
@@ -1527,6 +1538,27 @@ mod tests {
             Err(e) => panic!("{e}"),
         }
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "手动测量设置窗口首次绘制、预览耗时及峰值内存"]
+    fn update_bench() {
+        let _guard = alone();
+        let now = std::time::Instant::now();
+        let mut ui = studio(100, "marmalade").unwrap();
+        let startup = now.elapsed();
+        press(&mut ui, Page(PAGE_SETTINGS));
+        ui.wheel(100);
+        ui.frame(0.6);
+        let start = std::time::Instant::now();
+        for i in 0..100 {
+            ui.frame(1. + i as f32 / 30.);
+        }
+        println!(
+            "startup {startup:?} frame {:?} {}",
+            start.elapsed() / 100,
+            std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with("VmHWM")).unwrap()
+        );
+    }
     /// 软件显卡驱动同时开几个设备会崩溃，用到画面的测试要排队。
     fn alone() -> std::sync::MutexGuard<'static, ()> {
         static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2155,6 +2187,9 @@ mod tests {
         press(&mut ui, Page(PAGE_SETTINGS));
         ui.wheel(100);
         ui.frame(0.6);
+        assert!(!ui.settings.auto_content);
+        press(&mut ui, Toggle(AutoContent));
+        assert!(ui.settings.auto_content);
         let auto = ui.settings.auto_update;
         press(&mut ui, Toggle(AutoUpdate));
         assert_ne!(auto, ui.settings.auto_update);
@@ -2473,6 +2508,53 @@ mod tests {
             }
         }
         assert_eq!(recovered, 1);
+    }
+    #[test]
+    fn update_screenshots() {
+        let Some(dir) = std::env::var_os("UPDATE_SHOTS") else { return };
+        let _guard = alone();
+        let dir = std::path::PathBuf::from(dir);
+        let painter = crate::notice::Painter::new().unwrap();
+        use crate::update::{ContentStatus as C, Status, UpdateInfo};
+        use cat_update::{content::Offer, Version};
+        let items: Vec<cat_update::content::Item> =
+            serde_json::from_slice(&std::fs::read(dir.join("items.json")).unwrap()).unwrap();
+        let images = items
+            .iter()
+            .filter(|i| !i.icon.is_empty())
+            .map(|i| i.pixels().unwrap())
+            .collect();
+        let v = Version(1, 1, 0);
+        let o = std::sync::Arc::new(Offer {
+            summary: "新增 2 个动物、5 件衣服".into(),
+            total: 7,
+            version: v,
+            size: 307200,
+            images,
+            first_kind: "animal".into(),
+        });
+        for z in [100, 150] {
+            let mut ui = studio(z, "marmalade").unwrap();
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(100);
+            let available = C::Available(o.clone());
+            ui.update_info(UpdateInfo {
+                software: Status::Ready(v),
+                content: available.clone(),
+                content_version: Version(1, 0, 0),
+            });
+            ui.expose();
+            ui.frame(0.6).2.save_png(dir.join(format!("settings-{z}.png"))).unwrap();
+            for (name, c) in [
+                ("notice", available),
+                ("progress", C::Downloading(62)),
+                ("cancelled", C::Cancelled),
+                ("retry", C::Failed("无法连接更新服务器".into())),
+                ("done", C::Updated(v)),
+            ] {
+                painter.draw(z as f32 / 100., &c, Some(&o)).save_png(dir.join(format!("{name}-{z}.png"))).unwrap();
+            }
+        }
     }
     #[test]
     fn shortcut_recording() {

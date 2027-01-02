@@ -6,6 +6,7 @@ pub const FEED: usize = 4;
 pub const BALL: usize = 5;
 pub const RANDOM: usize = 6;
 pub const UPDATE: usize = 7;
+pub const CONTENT: usize = 9;
 pub const EXIT: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +41,7 @@ impl Menu {
             add(STUDIO, "设置…", false, true);
         } else {
             if self.ready {
-                add(UPDATE, "安装更新", false, true);
+                add(UPDATE, "重启更新", false, true);
             }
             add(EXIT, "退出", false, true);
         }

@@ -1222,7 +1222,7 @@ fn opens_settings_on_start(own: &[[u8; 4]]) {
     let down = WPARAM(((-120 * 40i32) << 16) as u32 as usize);
     unsafe { PostMessageW(studio(), WM_MOUSEWHEEL, down, LPARAM(0)) }.unwrap();
     wait_for("滚到底部", 60, || differs(&studio_page("open-settings"), &top) > 2);
-    click_studio(890, 402);
+    click_studio(890, 264);
     pump(Duration::from_millis(500));
     Shot::take(studio().unwrap(), "open-switched-off");
     close(&mut child);
@@ -1389,17 +1389,20 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
     assert_eq!(key.read_run(), None, "默认不应有开机启动登记");
     let expected_exe = format!("\"{EXE}\" --background");
 
-    // 滚到底后「开机自动启动」在 y=356，「启动时打开设置」在 y=402。
-    click_studio(890, 356);
+    // 滚到底后「开机自动启动」在 y=218，「启动时打开设置」在 y=264。
+    click_studio(890, 218);
     wait_for("点击开关写入 Run", 10, || key.read_run().as_deref() == Some(expected_exe.as_str()));
     Shot::take(studio().unwrap(), "autostart-enabled");
     let settings_text = std::fs::read_to_string(root.join("DeskPaw").join("settings.json")).unwrap_or_default();
-    assert!(!settings_text.contains("autostart") && !settings_text.contains("autoStart"), "设置文件不应另存开机启动状态");
+    assert!(
+        !settings_text.contains("autostart") && !settings_text.contains("autoStart"),
+        "设置文件不应另存开机启动状态"
+    );
 
-    click_studio(890, 356);
+    click_studio(890, 218);
     wait_for("再次点击删除 Run", 10, || key.read_run().is_none() && key.read_approved().is_none());
 
-    click_studio(890, 356);
+    click_studio(890, 218);
     wait_for("重新开启 Run", 10, || key.read_run().as_deref() == Some(expected_exe.as_str()));
     let registered_cmd = key.read_run().unwrap();
     click_studio(922, 34);
@@ -1431,7 +1434,9 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
 
     let child = run_file_env(&moved_exe, &root, &["--background", "--display", "layered"], &env_key);
     wait_for("移动目录后启动", 30, || overlay().is_some() && arrow() != own);
-    wait_for("已开启时登记自动更新为新路径", 10, || key.read_run().as_deref() == Some(expected_moved.as_str()));
+    wait_for("已开启时登记自动更新为新路径", 10, || {
+        key.read_run().as_deref() == Some(expected_moved.as_str())
+    });
     quit(child, own, "移动目录同步后退出");
 
     let (moved_cmd_exe, moved_cmd_args) = parse_registered_command(&key.read_run().unwrap());
@@ -1451,7 +1456,7 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
     assert_eq!(key.read_approved().as_deref(), Some(disabled_blob.as_slice()), "程序不得自己解除任务管理器禁用");
     assert_eq!(key.read_run().as_deref(), Some(expected_moved.as_str()), "被禁用时不得自动改写路径");
     open_bottom_settings(&mut child, "autostart-tm");
-    click_studio(890, 356);
+    click_studio(890, 218);
     wait_for("设置里重新打开后恢复启动项", 10, || {
         key.read_approved().is_none() && key.read_run().as_deref() == Some(expected_exe.as_str())
     });
@@ -1465,7 +1470,7 @@ fn autostart_on_desktop(own: &[[u8; 4]]) {
     wait_for("写入失败测试启动", 30, || overlay().is_some() && arrow() != own);
     open_bottom_settings(&mut child, "autostart-err");
     let before_err = studio_page("autostart-before-err");
-    click_studio(890, 356);
+    click_studio(890, 218);
     wait_log(&mut child, "开机自动启动修改失败：", 1);
     wait_for("界面显示写入失败原因", 10, || {
         let after = studio_page("autostart-after-err");
@@ -1899,8 +1904,17 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     wait_for("滚到更新一栏", 60, || differs(&studio_page("content-before-check"), &top) > 2);
     Shot::take(studio().unwrap(), "content-before-check");
 
-    // 点击共用「检查更新」按钮（y=540 卡片右部按钮中心 (838, 563)）
-    click_studio(838, 563);
+    click_studio(888, 310);
+    let notice =
+        || unsafe { FindWindowW(w!("DeskPawNotice"), None) }.ok().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool());
+    wait_for("显示新内容提醒", 60, || notice().is_some());
+    assert!(!run.root.join("app/deskpaw.content/a.pack").exists());
+    let card = notice().unwrap();
+    Shot::take(card, "content-offer");
+    let r = rect(card);
+    unsafe { SetCursorPos(r.left + 277 * (r.right - r.left) / 384, r.top + 232 * (r.bottom - r.top) / 278) }.unwrap();
+    pump(Duration::from_millis(80));
+    send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
     wait_for("内容包下载并安装", 60, || {
         assert_running(&mut child);
         let log = log_of(&child);
@@ -1910,6 +1924,14 @@ fn installs_content_pack_without_restart(trial: &Path, site: &Path, own: &[[u8; 
     });
     assert_eq!(child.id(), pid, "安装内容包不应重启进程");
     pump(Duration::from_millis(600));
+    wait_for("显示更新结果", 20, || notice().is_some());
+    let card = notice().unwrap();
+    Shot::take(card, "content-installed");
+    let r = rect(card);
+    unsafe { SetCursorPos(r.left + 107 * (r.right - r.left) / 384, r.top + 232 * (r.bottom - r.top) / 278) }.unwrap();
+    pump(Duration::from_millis(80));
+    send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+    wait_for("关闭内容提醒", 20, || notice().is_none());
     Shot::take(studio().unwrap(), "content-after-check");
 
     // 不重启，切到角色页底部直接选中新角色 `pack-cat`
@@ -2085,7 +2107,9 @@ fn maid_set_startup(own: &[[u8; 4]]) {
     let launched = Instant::now();
     let mut child = launch_in(&root, "wgpu", own);
     let start = Instant::now();
-    wait_for("穿女仆装的猫出现在画面上", 30, || overlay().is_some_and(|cat| Shot::take(cat, "maid-first").dark() > 0));
+    wait_for("穿女仆装的猫出现在画面上", 30, || {
+        overlay().is_some_and(|cat| Shot::take(cat, "maid-first").dark() > 0)
+    });
     println!("wgpu(maid)：等了 {:?} 才看到猫，含进程启动和预热共 {:?}", start.elapsed(), launched.elapsed());
     for line in log_of(&child).lines().filter(|l| l.contains("后台设备和管线")) {
         println!("wgpu(maid)：{line}");

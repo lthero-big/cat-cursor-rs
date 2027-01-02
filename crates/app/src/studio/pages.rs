@@ -39,7 +39,10 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
         ],
     ),
     ("启动", &[(Autostart, "开机自动启动"), (Startup, "启动时打开设置")]),
-    ("更新", &[(AutoUpdate, "自动更新"), (Version, "版本与状态")]),
+    (
+        "更新",
+        &[(AutoUpdate, "自动更新"), (AutoContent, "自动下载新内容"), (ContentRow, "内容更新"), (Version, "软件更新")],
+    ),
 ];
 fn track_rows(footprints: &cat_core::FootprintLibrary) -> i32 {
     (1 + footprints.surfaces().len()).div_ceil(6).max(1) as i32
@@ -47,7 +50,7 @@ fn track_rows(footprints: &cat_core::FootprintLibrary) -> i32 {
 fn row_span(f: Field, footprints: &cat_core::FootprintLibrary) -> i32 {
     match f {
         Tracks => 2 * track_rows(footprints),
-        Version => 2,
+        ContentRow | Version => 2,
         _ => 1,
     }
 }
@@ -68,6 +71,7 @@ pub fn field_enabled(
     let dressable = !matches!(c.look, Look::Picture(_));
     match f {
         AutoUpdate => info.enabled(),
+        AutoContent => info.enabled() && s.auto_update,
         Dot => s.hide_pointer,
         TrackTime => s.track != cat_settings::Track::Off && footprints.has_surface(s.track.as_str()),
         Volume | ClickSound => s.sounds,
@@ -494,8 +498,23 @@ fn preferences(
     let mut row = -scroll;
     for &(group, fields) in GROUPS {
         if (0..10).contains(&row) {
-            p.text(348, 172 + 46 * row, group, 16, INK, true);
-            if group == "快捷键" {
+            let y = 172 + 46 * row;
+            p.text(348, y, group, 16, INK, true);
+            if group == "更新" {
+                let active = info.button().1 && !matches!(info.content, crate::update::ContentStatus::Downloading(_));
+                let label = "检查更新";
+                p.text(
+                    916 - p.measure(label, 14, true).ceil() as i32,
+                    y,
+                    label,
+                    14,
+                    if active { RED } else { MUTED },
+                    true,
+                );
+                if active {
+                    p.hit(816, y - 18, 100, 36, CheckUpdate);
+                }
+            } else if group == "快捷键" {
                 p.text(
                     438,
                     172 + 46 * row,
@@ -528,7 +547,7 @@ fn preferences(
             let card_h = span * 46 - 2;
             let label_y = if tall { y + 23 } else { y };
             p.rect(344, y - 22, 592, card_h, 10, WHITE);
-            if f != Version {
+            if !matches!(f, Version | ContentRow) {
                 p.text(365, label_y, label, 15, col, false);
             }
             match f {
@@ -659,7 +678,7 @@ fn preferences(
                         p.hit(x, cy, 72, 78, TrackPick(i));
                     }
                 }
-                Version => {
+                Version | ContentRow => {
                     use crate::update::Tone;
                     let tone_color = |tone: Tone| match tone {
                         Tone::Muted => MUTED,
@@ -667,30 +686,54 @@ fn preferences(
                         Tone::Ok => input::OK_GREEN,
                         Tone::Error => input::ERROR,
                     };
-                    let (sw_text, sw_tone) = info.software.row_label();
-                    let (ct_text, ct_tone) = info.content.row_label();
-                    let content_ver = info.content_version.to_string();
-                    p.text(365, y + 2, "软件", 15, INK, false);
-                    p.text(456, y + 2, crate::update::VERSION, 14, MUTED, false);
-                    p.text_fit(510, y + 2, 234, &sw_text, 13, tone_color(sw_tone), false);
-                    p.rect(365, y + 23, 378, 1, 0, EDGE);
-                    p.text(365, y + 44, "衣服与动物", 15, INK, false);
-                    p.text(456, y + 44, &content_ver, 14, MUTED, false);
-                    p.text_fit(510, y + 44, 234, &ct_text, 13, tone_color(ct_tone), false);
-                    let (btn_text, active, is_install) = info.button();
-                    if active {
-                        let action = if is_install { InstallUpdate } else { CheckUpdate };
-                        p.button(758, y + 6, 160, &btn_text, action, true);
+                    use crate::update::{ContentStatus as C, Status};
+                    let ct = f == ContentRow;
+                    let (text, tone) = if ct { info.content.row_label() } else { info.software.row_label() };
+                    let version = if ct { info.content_version.to_string() } else { crate::update::VERSION.into() };
+                    p.text(365, y + 2, label, 15, INK, true);
+                    p.text(455, y + 2, &version, 13, MUTED, false);
+                    p.text_fit(365, y + 43, 420, &text, 14, tone_color(tone), false);
+                    if ct {
+                        if let Some(button) = info.content.action() {
+                            p.button(804, y + 6, 112, button, ContentAction, true);
+                        }
+                        if let C::Downloading(pct) = info.content {
+                            p.rect(365, y + 58, 400, 4, 2, EDGE);
+                            if pct > 0 {
+                                p.rect(365, y + 58, 4 * pct as i32, 4, 2, RED);
+                            }
+                        }
                     } else {
-                        p.rect(758, y + 6, 160, 34, 11, TILE);
-                        p.text(-838, y + 23, &btn_text, 13, MUTED, false);
+                        let hint = if s.auto_update { "自动下载，下次启动时生效" } else { "手动检查后可重启更新" };
+                        p.text(540, y + 2, hint, 13, MUTED, false);
+                        if matches!(info.software, Status::Ready(_)) {
+                            p.button(804, y + 6, 112, "重启更新", InstallUpdate, false);
+                        }
+                        if matches!(info.software, Status::Manual(_)) {
+                            p.button(804, y + 6, 112, "手动下载", CheckUpdate, false);
+                        }
                     }
                 }
                 _ => {
                     if f == Keys {
                         p.text(565, y, "只看大致区域，不记录按了什么键。", 14, MUTED, false);
                     } else if f == AutoUpdate {
-                        p.text(565, y, "同时检查软件与衣服和动物", 14, MUTED, false);
+                        p.text(565, y, "自动检查软件和新内容", 14, MUTED, false);
+                    } else if f == AutoContent {
+                        p.text(
+                            565,
+                            y,
+                            if !s.auto_update {
+                                "已关闭自动检查"
+                            } else if s.auto_content {
+                                "自动下载并生效，完成后提醒"
+                            } else {
+                                "先提醒，点击更新后再下载"
+                            },
+                            14,
+                            MUTED,
+                            false,
+                        );
                     } else if f == Autostart {
                         if let Some(err) = &autostart.error {
                             p.text_fit(565, y, 292, err, 13, input::ERROR, false);
@@ -704,6 +747,7 @@ fn preferences(
                     }
                     let on = match f {
                         AutoUpdate => s.auto_update,
+                        AutoContent => s.auto_content,
                         Nap => s.naps,
                         Hide => s.hide_pointer,
                         Dot => s.show_dot,

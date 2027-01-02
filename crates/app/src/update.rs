@@ -204,6 +204,9 @@ pub enum Tone {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentStatus {
+    Available(Arc<content::Offer>),
+    Downloading(u8),
+    Cancelled,
     /// 没有更新功能。
     Off,
     Idle,
@@ -221,6 +224,16 @@ pub enum ContentStatus {
 }
 
 impl ContentStatus {
+    pub fn action(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Available(_) => "更新内容",
+            Self::Downloading(_) => "取消",
+            Self::Failed(_) | Self::NotWritable => "重试",
+            Self::Cancelled => "重新下载",
+            Self::Updated(_) => "查看新内容",
+            _ => return None,
+        })
+    }
     pub fn short_reason(&self) -> Option<String> {
         let Self::Failed(why) = self else { return None };
         shorten_reason(why)
@@ -232,6 +245,9 @@ impl ContentStatus {
             Self::Off => ("此版本不支持".into(), Tone::Muted),
             Self::Idle => ("未检查".into(), Tone::Muted),
             Self::Checking => ("正在检查…".into(), Tone::Muted),
+            Self::Available(o) => (format!("{}，约 {} KB", o.summary, o.size.div_ceil(1024)), Tone::Normal),
+            Self::Downloading(p) => (format!("正在下载 {p}%"), Tone::Normal),
+            Self::Cancelled => ("已取消，原有内容仍可使用".into(), Tone::Muted),
             Self::NoRelease => ("暂无新内容".into(), Tone::Muted),
             Self::UpToDate => ("已是最新".into(), Tone::Muted),
             Self::RequiresSoftware(v) => (format!("先更新软件才能用新内容（需 {v}）"), Tone::Normal),
@@ -283,6 +299,8 @@ impl UpdateInfo {
 }
 
 enum Ask {
+    Download(Option<Arc<content::Offer>>),
+    Seen(Version),
     Check,
     /// 开关变了，重新计算等多久。
     Auto,
@@ -290,6 +308,7 @@ enum Ask {
 }
 
 enum News {
+    Offer(Arc<content::Offer>, bool),
     Software(Status, bool),
     Content(ContentStatus, bool),
     /// 启动时后台首次加载内容包的结果；没有可用包或加载失败也会发送 `None`。
@@ -297,8 +316,6 @@ enum News {
     Catalog {
         catalog: Arc<Catalog>,
         version: Version,
-        installed: bool,
-        manual: bool,
     },
     Summary(String),
 }
@@ -308,6 +325,11 @@ pub struct Updates {
     ask: Option<Sender<Ask>>,
     news: Receiver<News>,
     auto: Arc<AtomicBool>,
+    automatic: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    pub offer: Option<Arc<content::Offer>>,
+    pub show_card: bool,
+    seen: Option<Version>,
     status: Status,
     content: ContentStatus,
     content_version: Version,
@@ -327,6 +349,11 @@ impl Updates {
             ask: None,
             news: channel().1,
             auto: Default::default(),
+            automatic: Default::default(),
+            cancel: Default::default(),
+            offer: None,
+            show_card: false,
+            seen: None,
             status: Status::Off,
             content: ContentStatus::Off,
             content_version: content::BUILTIN,
@@ -362,15 +389,24 @@ impl Updates {
         let (tell, news) = channel();
         let auto = Arc::new(AtomicBool::new(auto));
         let flag = auto.clone();
+        let automatic = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (download, stop) = (automatic.clone(), cancel.clone());
         let has_content = content.is_some();
         let content_initial = if has_content { ContentStatus::Idle } else { ContentStatus::Off };
         std::thread::spawn(move || {
-            Worker { updater, content, http: http(), auto: flag, tell, timing, log }.run(&asked)
+            Worker { updater, content, http: http(), auto: flag, automatic: download, cancel: stop, tell, timing, log }
+                .run(&asked)
         });
         Self {
             ask: Some(ask),
             news,
             auto,
+            automatic,
+            cancel,
+            offer: None,
+            show_card: false,
+            seen: None,
             status: Status::Idle,
             content: content_initial,
             content_version: content::BUILTIN,
@@ -418,6 +454,31 @@ impl Updates {
         self.pending_catalog.take()
     }
 
+    pub fn auto_content(&self, on: bool) {
+        self.automatic.store(on, Ordering::SeqCst);
+    }
+    pub fn shown(&mut self) {
+        if let Some(o) = &self.offer {
+            if self.seen.replace(o.version) != Some(o.version) {
+                self.ask(Ask::Seen(o.version))
+            }
+        }
+    }
+    pub fn content_action(&mut self) {
+        match self.content {
+            ContentStatus::Downloading(_) => self.cancel.store(true, Ordering::SeqCst),
+            ContentStatus::Available(_)
+            | ContentStatus::Failed(_)
+            | ContentStatus::Cancelled
+            | ContentStatus::NotWritable => {
+                self.cancel.store(false, Ordering::SeqCst);
+                self.show_card = true;
+                self.content = ContentStatus::Checking;
+                self.ask(Ask::Download(self.offer.clone()));
+            }
+            _ => {}
+        }
+    }
     /// 手动检查，关闭自动更新时也有效。
     pub fn check(&self) {
         self.ask(Ask::Check);
@@ -449,10 +510,34 @@ impl Updates {
                         return Some(msg);
                     }
                 }
+                News::Offer(o, notify) => {
+                    if notify && self.seen != Some(o.version) {
+                        self.show_card = true;
+                    }
+                    self.offer = Some(o.clone());
+                    self.content = ContentStatus::Available(o);
+                }
                 News::Content(status, manual) => {
+                    if matches!(
+                        status,
+                        ContentStatus::Cancelled | ContentStatus::NotWritable | ContentStatus::Failed(_)
+                    ) && matches!(self.content, ContentStatus::Downloading(_))
+                    {
+                        self.show_card = true;
+                    }
+                    if matches!(
+                        status,
+                        ContentStatus::UpToDate
+                            | ContentStatus::NoRelease
+                            | ContentStatus::RequiresSoftware(_)
+                            | ContentStatus::Idle
+                    ) {
+                        self.show_card = false;
+                        self.offer = None;
+                    }
                     self.content = status;
                     match &self.content {
-                        ContentStatus::NotWritable if !manual => {
+                        ContentStatus::NotWritable if !manual && !self.show_card => {
                             if !std::mem::replace(&mut self.told_content_unwritable, true) {
                                 return Some("发现新的衣服与动物，但程序所在文件夹不可写".into());
                             }
@@ -475,15 +560,11 @@ impl Updates {
                         self.pending_catalog = Some(catalog);
                     }
                 }
-                News::Catalog { catalog, version, installed, manual } => {
+                News::Catalog { catalog, version } => {
                     self.content_version = version.max(content::BUILTIN);
                     self.pending_catalog = Some(catalog);
-                    if installed {
-                        self.content = ContentStatus::Updated(version);
-                        if !manual {
-                            return Some(format!("衣服与动物已更新到 {version}，已生效"));
-                        }
-                    }
+                    self.content = ContentStatus::Updated(version);
+                    self.show_card = true;
                 }
                 News::Summary(msg) => return Some(msg),
             }
@@ -497,6 +578,8 @@ struct Worker {
     content: Option<ContentStore>,
     http: Box<dyn Http>,
     auto: Arc<AtomicBool>,
+    automatic: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
     tell: Sender<News>,
     timing: Timing,
     log: fn(&str),
@@ -526,6 +609,19 @@ impl Worker {
                 asked.recv().map_err(Into::into)
             };
             let manual = match ask {
+                Ok(Ask::Seen(v)) => {
+                    if let Some(store) = &self.content {
+                        let _ = store.mark_notified(v);
+                    }
+                    continue;
+                }
+                Ok(Ask::Download(selected)) => {
+                    if let Some(store) = &self.content {
+                        let http = Gate { http: &*self.http, auto: &self.auto, manual: true };
+                        self.check_content(store, &http, true, selected);
+                    }
+                    continue;
+                }
                 Ok(Ask::Auto) => continue,
                 Ok(Ask::Confirm) => {
                     self.confirm();
@@ -558,7 +654,7 @@ impl Worker {
                 } else if !manual && content_unwritable {
                     ContentStatus::NotWritable
                 } else {
-                    let c = self.check_content(store, &http, manual);
+                    let c = self.check_content(store, &http, manual, None);
                     if c == ContentStatus::NotWritable {
                         content_unwritable = true;
                     }
@@ -567,7 +663,11 @@ impl Worker {
             } else {
                 ContentStatus::Off
             };
-            if manual && self.content.is_some() {
+            if manual
+                && self.content.is_some()
+                && !matches!(ct, ContentStatus::Available(_) | ContentStatus::Updated(_) | ContentStatus::Cancelled)
+                && !matches!(sw, Status::Ready(_))
+            {
                 let _ = self.tell.send(News::Summary(manual_summary(&sw, &ct)));
             }
             let failed = matches!(sw, Status::Failed(_)) || matches!(ct, ContentStatus::Failed(_));
@@ -593,9 +693,51 @@ impl Worker {
         })
     }
 
-    fn check_content(&self, store: &ContentStore, http: &Gate, manual: bool) -> ContentStatus {
+    fn check_content(
+        &self,
+        store: &ContentStore,
+        http: &Gate,
+        manual: bool,
+        approved: Option<Arc<content::Offer>>,
+    ) -> ContentStatus {
         let _ = self.tell.send(News::Content(ContentStatus::Checking, false));
-        match store.refresh(http) {
+        let mut last = None;
+        let mut began = false;
+        let result = store.refresh_with(
+            http,
+            |o| {
+                let auto = self.automatic.load(Ordering::SeqCst) && self.auto.load(Ordering::SeqCst);
+                let accepted = approved.as_deref().map_or(auto, |selected| selected == o);
+                if accepted {
+                    began = true;
+                    self.cancel.store(false, Ordering::SeqCst);
+                    let _ = self.tell.send(News::Offer(Arc::new(o.clone()), false));
+                }
+                accepted
+            },
+            |n, total| {
+                if self.cancel.load(Ordering::SeqCst) || http.closed() {
+                    return false;
+                }
+                let pct = ((100 * n / total).min(99)) as u8;
+                if last != Some(pct) {
+                    last = Some(pct);
+                    let _ = self.tell.send(News::Content(ContentStatus::Downloading(pct), manual));
+                }
+                true
+            },
+        );
+        match result {
+            Ok(content::Status::Available(o)) => {
+                let notify = !store.notified(o.version);
+                let o = Arc::new(o);
+                let _ = self.tell.send(News::Offer(o.clone(), notify));
+                ContentStatus::Available(o)
+            }
+            Err(_) if began && self.cancel.swap(false, Ordering::SeqCst) => {
+                let _ = self.tell.send(News::Content(ContentStatus::Cancelled, manual));
+                ContentStatus::Cancelled
+            }
             Ok(content::Status::NoRelease) => {
                 let _ = self.tell.send(News::Content(ContentStatus::NoRelease, manual));
                 ContentStatus::NoRelease
@@ -611,12 +753,7 @@ impl Worker {
             }
             Ok(content::Status::Installed(catalog)) => {
                 let version = catalog.version;
-                let _ = self.tell.send(News::Catalog {
-                    catalog: Arc::new(catalog),
-                    version,
-                    installed: true,
-                    manual,
-                });
+                let _ = self.tell.send(News::Catalog { catalog: Arc::new(catalog), version });
                 ContentStatus::Updated(version)
             }
             Err(_) if http.closed() => {
@@ -1087,10 +1224,37 @@ mod tests {
         assert!(updates.content_status().row_label().0.contains("先更新软件才能用新内容"));
         assert!(updates.take_catalog().is_none());
 
-        // 发布兼容版本后，手动检查直接安装并在后台传回目录。
+        // 手动检查只取清单。
         publish_content(setup.site.path(), "1.0.0", "0.1.0", &data);
         updates.check();
         let start = Instant::now();
+        while !matches!(updates.content_status(), ContentStatus::Available(_)) {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            updates.poll();
+        }
+        assert!(updates.show_card);
+        assert!(updates.take_catalog().is_none());
+        updates.shown();
+        updates.show_card = false;
+        let before = setup.requests();
+        updates.check();
+        updates.content = ContentStatus::Checking;
+        while !matches!(updates.content_status(), ContentStatus::Available(_)) {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            updates.poll();
+        }
+        assert!(!updates.show_card);
+        assert!(setup.server.requests.lock().unwrap()[before..].iter().all(|r| !r.contains(".paw")));
+        // 已确认后发布了另一个版本，必须重新征求同意。
+        publish_content(setup.site.path(), "2.0.0", "0.1.0", &data);
+        updates.content_action();
+        while !matches!(updates.content_status(), ContentStatus::Available(_)) {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            updates.poll();
+        }
+        assert!(updates.show_card);
+        assert!(updates.take_catalog().is_none());
+        updates.content_action();
         let mut got_catalog = None;
         while got_catalog.is_none() {
             assert!(start.elapsed() < Duration::from_secs(20), "{:?}", updates.info());
@@ -1099,10 +1263,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         let catalog = got_catalog.unwrap();
-        assert_eq!(catalog.version, Version(1, 0, 0));
+        assert_eq!(catalog.version, Version(2, 0, 0));
         assert_eq!(catalog.selected("pack-cat").id, "pack-cat");
         assert!(catalog.wardrobe.get("pack-hat").is_some());
-        assert_eq!(updates.content_version(), Version(1, 0, 0));
+        assert_eq!(updates.content_version(), Version(2, 0, 0));
 
         // 重启后关闭自动更新：后台线程仍自动加载本地已安装的内容快照，且不联网。
         let before = setup.requests();
@@ -1121,11 +1285,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         let loaded = restarted.take_catalog().expect("应收到后台加载的目录");
-        assert_eq!(loaded.version, Version(1, 0, 0));
-        assert_eq!(restarted.content_version(), Version(1, 0, 0));
+        assert_eq!(loaded.version, Version(2, 0, 0));
+        assert_eq!(restarted.content_version(), Version(2, 0, 0));
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(setup.requests(), before, "后台加载本地内容包不应联网");
 
+        publish_content(setup.site.path(), "3.0.0", "0.1.0", &data);
+        restarted.auto_content(true);
+        restarted.set_auto(true);
+        while restarted.content_version() != Version(3, 0, 0) {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            restarted.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(restarted.show_card);
+        assert!(matches!(restarted.content_status(), ContentStatus::Updated(_)));
         // 没有内容包或内容包损坏时，后台首次加载结束后同样通知主循环，避免启动白等超时。
         let empty = Setup::new(Fault::None);
         let empty_store = ContentStore::new(

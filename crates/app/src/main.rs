@@ -6,6 +6,7 @@ mod autostart;
 mod backoff;
 mod fonts;
 mod menu;
+mod notice;
 mod options;
 mod perf;
 mod pet_menu;

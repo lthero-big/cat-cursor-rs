@@ -513,10 +513,80 @@ fn generic_body_parts_content_pack_validates_installs_and_enforces_prim_limits()
             .map(|_| serde_json::json!({ "on": "body", "from": [0, 0, 0], "to": [1, 0, 1], "radii": [1, 1], "mirror": true }))
             .collect(),
     );
-    let err = content::decode(&entry("characters/total.json", over_total.to_string().as_bytes()), Version(1, 0, 0), BUILTIN)
-        .err()
-        .expect("叠加 extras 后穿满超 128 段上限应拒绝");
+    let err =
+        content::decode(&entry("characters/total.json", over_total.to_string().as_bytes()), Version(1, 0, 0), BUILTIN)
+            .err()
+            .expect("叠加 extras 后穿满超 128 段上限应拒绝");
     assert!(matches!(err, Error::BadManifest(ref m) if m.contains("超过上限")), "{err:?}");
+}
+
+#[test]
+fn signed_preview_skips_unknown_and_owned_items_and_cancel_keeps_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let server = Server::start(root, 0, Fault::None).unwrap();
+    let s = store(root, &server.base_url, BUILTIN);
+    let http = client(Duration::from_secs(5));
+    let mut data = entry("characters/new.json", CAT.replace("midnight", "new-cat").as_bytes());
+    publish(root, 1, "deskpaw-content", "0.1.0", &data);
+    assert!(matches!(s.refresh(&*http), Ok(Status::Installed(_))));
+    data.extend(entry("outfits/new.json", HAT.replace("santa-hat", "new-hat").as_bytes()));
+    publish(root, 4, "deskpaw-content", "0.1.0", &data);
+    let path = root.join("content.manifest");
+    let manifest = fs::read_to_string(&path).unwrap();
+    let mut payload: serde_json::Value = serde_json::from_str(manifest.split_once('\n').unwrap().1).unwrap();
+    payload["inventory"] = serde_json::json!([
+ {"kind":"animal","id":"midnight"},{"kind":"animal","id":"new-cat"},
+ {"kind":"future","id":"unknown","icon":"ignored"},
+ {"kind":"outfit","id":"new-hat","icon":"f".repeat(3264)},
+ {"kind":"move","id":"sway"},{"kind":"move","id":"look-around"},
+ {"kind":"set","id":"wizard"},{"kind":"sound","id":"cat"},{"kind":"toy","id":"yarn"},
+ {"kind":"track","id":"shape:cat"},{"kind":"track","id":"surface:snow"}]);
+    let sign = |p: &serde_json::Value| {
+        let json = p.to_string();
+        let sig = common::hex(&key().sign(json.as_bytes()).to_bytes());
+        fs::write(&path, format!("{sig}\n{json}")).unwrap();
+    };
+    sign(&payload);
+    let Status::Available(o) = s.refresh_with(&*http, |_| false, |_, _| panic!()).unwrap() else { panic!() };
+    assert_eq!(o.summary, "新增 1 件衣服、1 个小动作");
+    assert_eq!(o.images[0].len(), 56*56*4);
+    let mut expanded = payload.clone();
+    expanded["inventory"].as_array_mut().unwrap().extend([
+        serde_json::json!({"kind":"animal","id":"other-cat"}),
+        serde_json::json!({"kind":"set","id":"new-set"}),
+        serde_json::json!({"kind":"sound","id":"new-group"}),
+        serde_json::json!({"kind":"toy","id":"new-toy"}),
+        serde_json::json!({"kind":"track","id":"shape:star"}),
+        serde_json::json!({"kind":"track","id":"surface:star"}),
+    ]);
+    sign(&expanded);
+    let Status::Available(all) = s.refresh_with(&*http, |_| false, |_, _| panic!()).unwrap() else { panic!() };
+    assert_eq!(all.total, 8);
+    assert_eq!(all.first_kind, "animal");
+    sign(&payload);
+    assert!(!s.notified(o.version));
+    s.mark_notified(o.version).unwrap();
+    assert!(store(root, &server.base_url, BUILTIN).notified(o.version));
+    assert!(matches!(s.refresh_with(&*http, |_| true, |n, _| n == 0), Err(Error::Interrupted)));
+    assert_eq!(s.load().unwrap().version, Version(1, 0, 0));
+    struct Offline;
+    impl cat_update::Http for Offline {
+        fn get(&self, _: &str, _: &mut dyn FnMut(&[u8]) -> cat_update::Result<()>) -> cat_update::Result<()> {
+            Err(Error::Offline)
+        }
+    }
+    assert!(matches!(s.refresh(&Offline), Err(Error::Offline)));
+    assert_eq!(s.load().unwrap().version,Version(1,0,0));
+    let mut bytes = fs::read(&path).unwrap();
+    let idx = bytes.windows(20).position(|w| w == [b'f'; 20]).unwrap();
+    bytes[idx] = b'0';
+    fs::write(&path, bytes).unwrap();
+    assert!(matches!(s.refresh(&*http), Err(Error::BadSignature)));
+    payload["inventory"][3]["icon"] = serde_json::json!("0".repeat(3265));
+    sign(&payload);
+    assert!(matches!(s.refresh(&*http), Err(Error::Corrupt)));
+    assert_eq!(s.load().unwrap().version, Version(1, 0, 0));
 }
 
 #[test]
