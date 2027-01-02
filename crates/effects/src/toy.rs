@@ -103,12 +103,12 @@ pub fn render_toy(input: &ToyInput, target: RenderTarget) -> RgbaImage {
     let Some(mut pixmap) = Pixmap::new(width, height) else {
         return RgbaImage::transparent(width, height);
     };
-    paint_toy_frame(&mut pixmap, input, target);
+    paint_toy_frame(&mut pixmap, input, target, &mut None);
     pixmap_to_rgba(pixmap)
 }
 
 /// 画到已有的透明画布上。
-pub(crate) fn paint_toy_frame(pixmap: &mut Pixmap, input: &ToyInput, target: RenderTarget) {
+pub(crate) fn paint_toy_frame(pixmap: &mut Pixmap, input: &ToyInput, target: RenderTarget, scratch: &mut Option<Mask>) {
     if !is_toy_visible(input) {
         return;
     }
@@ -118,10 +118,10 @@ pub(crate) fn paint_toy_frame(pixmap: &mut Pixmap, input: &ToyInput, target: Ren
         1.0
     };
     let base_tx = canvas_transform(pixmap.height(), scale, target.offset.x, target.offset.y);
-    draw_toy(pixmap, input, base_tx);
+    draw_toy(pixmap, input, base_tx, scratch);
 }
 
-fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform) {
+fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform, scratch: &mut Option<Mask>) {
     let h = input.heading;
     let k = input.show.clamp(0.0, 1.0);
     if k <= TOY_SHOW_EPSILON {
@@ -192,7 +192,7 @@ fn draw_toy(pixmap: &mut Pixmap, input: &ToyInput, base_tx: Transform) {
         .pre_concat(Transform::from_scale(s * flip_x, s))
         .pre_concat(rotate_ccw(input.turn * rot_sign));
 
-    paint_toy_spec(pixmap, spec, input.elapsed * spec.speed, input.accent, toy_tx);
+    paint_toy_spec(pixmap, spec, input.elapsed * spec.speed, input.accent, toy_tx, scratch);
 }
 
 /// 设置页的静态玩具，不带地面投影和挂绳。保留白边，供高分屏缩放。
@@ -205,7 +205,7 @@ pub fn render_toy_spec_icon(spec: &ToySpec) -> RgbaImage {
     let mut image = Pixmap::new(192, 144).unwrap();
     let s = spec.icon.scale * spec.scale;
     let tx = Transform::from_row(s, 0., 0., -s, spec.icon.x, spec.icon.y);
-    paint_toy_spec(&mut image, spec, 0.0, DEFAULT_TOY_ACCENT, tx);
+    paint_toy_spec(&mut image, spec, 0.0, DEFAULT_TOY_ACCENT, tx, &mut None);
     pixmap_to_rgba(image)
 }
 
@@ -262,7 +262,7 @@ fn build_part_path(part: &ToyPart, t: f32) -> Option<Path> {
     }
 }
 
-fn paint_toy_spec(pixmap: &mut Pixmap, spec: &ToySpec, t: f32, accent: Rgb, tx: Transform) {
+fn paint_toy_spec(pixmap: &mut Pixmap, spec: &ToySpec, t: f32, accent: Rgb, tx: Transform, scratch: &mut Option<Mask>) {
     let mut paths: Vec<Option<Path>> = Vec::with_capacity(spec.parts.len());
     for part in &spec.parts {
         paths.push(build_part_path(part, t));
@@ -278,25 +278,29 @@ fn paint_toy_spec(pixmap: &mut Pixmap, spec: &ToySpec, t: f32, accent: Rgb, tx: 
     }
 
     // 2. 按顺序绘制填色与描边；复用最近一次裁剪遮罩（零 HashMap 分配）
-    let mut cached_mask: Option<(usize, Mask)> = None;
+    // 只跨帧复用内存，裁剪路径随动画变化，每帧重新生成。
+    let mut cached_idx = None;
     for (part, path) in spec.parts.iter().zip(paths.iter()) {
         let Some(p) = path else { continue };
         let clip_idx = part
             .clip_to
             .as_deref()
             .and_then(|target| spec.parts.iter().position(|other| other.id.as_deref() == Some(target)));
-        let mask = match clip_idx {
-            Some(idx) => {
-                if cached_mask.as_ref().is_none_or(|(id, _)| *id != idx) {
-                    cached_mask = paths.get(idx).and_then(Option::as_ref).and_then(|clip_path| {
-                        let mut m = Mask::new(pixmap.width(), pixmap.height())?;
-                        m.fill_path(clip_path, FillRule::Winding, true, tx);
-                        Some((idx, m))
-                    });
-                }
-                cached_mask.as_ref().map(|(_, m)| m)
+        let mask = if let Some(idx) = clip_idx {
+            if cached_idx != Some(idx) {
+                cached_idx = paths[idx].as_ref().and_then(|clip_path| {
+                    if let Some(m) = scratch.as_mut() {
+                        m.clear();
+                    } else {
+                        *scratch = Mask::new(pixmap.width(), pixmap.height());
+                    }
+                    scratch.as_mut()?.fill_path(clip_path, FillRule::Winding, true, tx);
+                    Some(idx)
+                });
             }
-            None => None,
+            cached_idx.and(scratch.as_ref())
+        } else {
+            None
         };
 
         if let Some(fill) = part.fill {

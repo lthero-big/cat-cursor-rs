@@ -11,6 +11,7 @@ use crate::{EffectInput, FontSet, KeyboardInput, RenderTarget, ToyInput};
 #[derive(Default)]
 pub struct Canvas {
     pixmap: Option<Pixmap>,
+    toy_mask: Option<tiny_skia::Mask>,
     painted: Option<[u32; 4]>,
 }
 
@@ -26,27 +27,32 @@ pub struct Painted<'a> {
 impl Canvas {
     /// 与 [`crate::render_effect`] 的画面相同。没有内容时返回 `None`。
     pub fn effect(&mut self, input: &EffectInput<'_>, fonts: &FontSet, target: RenderTarget) -> Option<Painted<'_>> {
-        self.paint(target.resolved_dimensions(), |p| paint_effect(p, input, fonts, target))
+        self.paint(target.resolved_dimensions(), |p, _| paint_effect(p, input, fonts, target))
     }
 
     /// 与 [`crate::render_toy`] 的画面相同。
     pub fn toy(&mut self, input: &ToyInput, target: RenderTarget) -> Option<Painted<'_>> {
-        self.paint(target.resolved_dimensions(), |p| paint_toy_frame(p, input, target))
+        self.paint(target.resolved_dimensions(), |p, mask| paint_toy_frame(p, input, target, mask))
     }
 
     /// 与 [`crate::render_keyboard`] 的画面相同。
     pub fn keyboard(&mut self, input: &KeyboardInput, target: RenderTarget) -> Option<Painted<'_>> {
-        self.paint(target.resolved_dimensions(), |p| paint_keyboard(p, input, target))
+        self.paint(target.resolved_dimensions(), |p, _| paint_keyboard(p, input, target))
     }
 
     /// 与 [`crate::render_food`] 的画面相同。
     pub fn food(&mut self, age: f32, eating: Option<f32>, target: RenderTarget) -> Option<Painted<'_>> {
-        self.paint(target.resolved_dimensions(), |p| paint_food(p, age, eating, target))
+        self.paint(target.resolved_dimensions(), |p, _| paint_food(p, age, eating, target))
     }
 
     /// 在透明的画布上画。新的小图在这里接入。
-    pub(crate) fn paint(&mut self, (width, height): (u32, u32), draw: impl FnOnce(&mut Pixmap)) -> Option<Painted<'_>> {
+    pub(crate) fn paint(
+        &mut self,
+        (width, height): (u32, u32),
+        draw: impl FnOnce(&mut Pixmap, &mut Option<tiny_skia::Mask>),
+    ) -> Option<Painted<'_>> {
         if self.pixmap.as_ref().is_none_or(|p| (p.width(), p.height()) != (width, height)) {
+            self.toy_mask = None;
             self.pixmap = Some(Pixmap::new(width, height)?);
         } else if let Some([_, y, _, h]) = self.painted {
             let row = width as usize * 4;
@@ -54,7 +60,7 @@ impl Canvas {
             pixels[y as usize * row..(y + h) as usize * row].fill(0);
         }
         let pixmap = self.pixmap.as_mut()?;
-        draw(pixmap);
+        draw(pixmap, &mut self.toy_mask);
         self.painted = painted(pixmap.data(), width as usize);
         let rect = self.painted?;
         Some(Painted { data: pixmap.data(), width, rect })
