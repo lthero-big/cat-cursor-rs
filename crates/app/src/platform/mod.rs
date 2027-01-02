@@ -1,21 +1,25 @@
-//! 系统层。每个系统提供 `run` 和 `report`；以后支持 macOS 时在这里加一个目录。
+//! 系统层。每个系统提供 `run` 和 `report`。
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 #[cfg(any(windows, test))]
 mod zones;
+#[cfg(target_os = "macos")]
+pub use self::macos::{report, run};
 #[cfg(windows)]
 pub use self::windows::{report, run};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod other {
     pub fn run(_: crate::options::Command) -> Result<(), Box<dyn std::error::Error>> {
-        Err("目前只支持 Windows 10/11".into())
+        Err("目前支持 Windows 10/11 和 macOS".into())
     }
     pub fn report(message: &str) {
         eprintln!("{message}");
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub use other::{report, run};
 
 pub fn key_name(k: cat_settings::Hotkey) -> String {
