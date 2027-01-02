@@ -18,7 +18,7 @@ fn sample(label: impl std::fmt::Debug, draw: impl Fn(f32) -> Option<RgbaImage>) 
 fn main() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
     let mut fonts = FontSet::new();
-    for file in ["DejaVuSans-Bold.ttf", "NotoSansCJKsc-Bold-subset.otf"] {
+    for file in ["DejaVuSans-Bold-subset.ttf", "NotoSansCJKsc-Bold-subset.otf"] {
         fonts.push(FontData::from_file(path.join(file), 0).unwrap());
     }
     let target = RenderTarget::new(1.5);

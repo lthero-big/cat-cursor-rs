@@ -1,9 +1,5 @@
 //! 特效模块的基础类型定义（独立于 `crates/core`，便于并行开发与对接）。
 
-use std::fmt;
-use std::io;
-use std::path::Path;
-
 /// 画布逻辑尺寸（240 × 220，Y 轴向上），与上游 `Rig.CanvasW / CanvasH` 一致。
 pub const CANVAS: (f32, f32) = (240.0, 220.0);
 
@@ -289,56 +285,5 @@ impl RgbaImage {
             }
         }
         out
-    }
-
-    /// 编码为标准透明 PNG 字节。
-    pub fn encode_png(&self) -> Result<Vec<u8>, PngError> {
-        let mut buf = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut buf, self.width, self.height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header()?;
-            let straight = self.to_straight_rgba();
-            writer.write_image_data(&straight)?;
-        }
-        Ok(buf)
-    }
-
-    /// 保存为 PNG 文件。
-    pub fn save_png<P: AsRef<Path>>(&self, path: P) -> Result<(), PngError> {
-        let bytes = self.encode_png()?;
-        std::fs::write(path, bytes)?;
-        Ok(())
-    }
-}
-
-/// PNG 导出错误。
-#[derive(Debug)]
-pub enum PngError {
-    Io(io::Error),
-    Encode(png::EncodingError),
-}
-
-impl fmt::Display for PngError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "I/O error: {e}"),
-            Self::Encode(e) => write!(f, "PNG encode error: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for PngError {}
-
-impl From<io::Error> for PngError {
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
-impl From<png::EncodingError> for PngError {
-    fn from(err: png::EncodingError) -> Self {
-        Self::Encode(err)
     }
 }

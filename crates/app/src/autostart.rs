@@ -28,7 +28,7 @@ impl Default for AutostartState {
 }
 
 impl AutostartState {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn unsupported() -> Self {
         Self { supported: false, enabled: false, disabled_by_system: false, error: None }
     }
@@ -96,7 +96,7 @@ fn strip_verbatim_prefix(raw: &str) -> String {
 }
 
 /// 按 Windows 规则拆出命令行里的可执行文件路径与参数（支持带空格和中文的引号路径）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn parse_command(command: &str) -> Option<(String, Vec<String>)> {
     let trimmed = command.trim();
     if trimmed.is_empty() {

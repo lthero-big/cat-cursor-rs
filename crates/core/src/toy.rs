@@ -148,18 +148,6 @@ impl Toy {
 }
 
 impl Plaything {
-    pub fn from_id(id: &str) -> Self {
-        match id {
-            "none" => Plaything::None,
-            "any" => Plaything::Any,
-            "yarn" => Plaything::Yarn,
-            "mouse" => Plaything::Mouse,
-            "feather" => Plaything::Feather,
-            "fish" => Plaything::Fish,
-            other => Plaything::Custom(other.to_owned()),
-        }
-    }
-
     pub fn as_id(&self) -> Option<&str> {
         match self {
             Plaything::None | Plaything::Any => None,

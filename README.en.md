@@ -58,13 +58,13 @@ deskpaw.exe --restore      Exit and force-restore the system arrow cursor
 | Directory | Contents |
 |---|---|
 | `crates/core` | Platform-independent core: acts, rig, follower, characters, wardrobe, theme sets, idle moves, toys, and footprints (testable on Linux) |
-| `crates/render` | `wgpu` renderer for textures/PNGs, plus build-time sprite generator `web_sprites` for the website |
+| `crates/render` | `wgpu` renderer for textures/PNGs, plus build-time thumbnail atlas generator `web_thumbs` for the website |
 | `crates/effects` | Vector effects, food, yarn ball, idle toys, and mini-keyboard rendering |
 | `crates/audio` | Audio loading, synthesis, and playback |
 | `crates/settings` | Local settings storage and legacy migration |
 | `crates/app` | Entrypoint and OS layer: transparent window, cursor replacement, input, global hotkeys, tray, settings studio |
 | `crates/update` | Signed app auto-update & Ed25519 content-pack updater (check, download, verify, swap, rollback) |
-| `site` | Landing page using build-time pre-rendered sprite frames (zero runtime WebGL shaders), publishing alongside v1.0 |
+| `site` | Landing page powered by `cat-core` / `cat-render` compiled to WebAssembly + WebGL2 with a build-time thumbnail atlas, publishing alongside v1.0 |
 
 ### Build & Test Commands
 
@@ -72,7 +72,7 @@ deskpaw.exe --restore      Exit and force-restore the system arrow cursor
 cargo test --workspace --locked                         # Render tests require a GPU or mesa-vulkan-drivers on Linux
 cargo run -p cat-render --bin sheet -- sheet.png        # Render an overview sheet of all characters × all acts
 cargo run -p cat-render --bin outfits                   # Render single-garment and mix-and-match overview sheets
-npm --prefix site ci && npm --prefix site run build     # Build the landing page & pre-rendered sprites (requires ffmpeg + Vulkan/software renderer)
+npm --prefix site ci && npm --prefix site run build     # Build the landing page, WebAssembly, and thumbnail atlas (requires wasm-bindgen, ffmpeg + Vulkan/software renderer)
 ```
 
 - Offscreen Settings window screenshots (on Linux with Noto Sans CJK installed): `STUDIO_SHOTS=./studio cargo test --locked -p cat-cursor studio::tests::screenshots`

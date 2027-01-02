@@ -361,18 +361,6 @@ impl Settings {
             }
         }
     }
-    pub fn set_track_seconds_for(&mut self, id: &str, seconds: u8) {
-        let clamped = seconds.clamp(2, 30);
-        match id {
-            "snow" => self.track_seconds[0] = clamped,
-            "wet" => self.track_seconds[1] = clamped,
-            "mud" => self.track_seconds[2] = clamped,
-            other if valid_content_id(other) => {
-                self.custom_track_seconds.insert(other.to_owned(), clamped);
-            }
-            _ => {}
-        }
-    }
     pub fn idle_move_enabled(&self, id: &str) -> bool {
         !self.disabled_idle_moves.iter().any(|x| x == id)
     }

@@ -189,10 +189,12 @@ impl Preview {
         self.pressed_stage || self.orbit_dragging
     }
 
+    #[cfg(test)]
     pub fn has_hover_outfit(&self) -> bool {
         self.hover_outfit.is_some()
     }
 
+    #[cfg(test)]
     pub fn extents(&self) -> Extents {
         self.extents
     }
@@ -202,6 +204,7 @@ impl Preview {
     }
 
     /// 预览当前是否有活跃互动（无互动时不提高刷新率，也不做多余物理模拟）。
+    #[cfg(test)]
     pub fn is_interacting(&self) -> bool {
         self.interacted
             && (self.cursor_in_stage
@@ -1267,7 +1270,7 @@ impl Preview {
         let draw_pet_fn = |dst: &mut Pixmap| {
             if let Ok(skin) = gpu.load(&self.character) {
                 if let Ok(rgba) = gpu.image(&drawing, &skin, render_scale) {
-                    if let Some(pm) = rgba_to_premul_pixmap(rgba) {
+                    if let Some(pm) = super::paint::pixmap(rgba) {
                         let dx = ((px as f32 - 120.0 * pet_scale) * scale).round() as i32 - ox;
                         let dy = ((py as f32 - 162.0 * pet_scale) * scale).round() as i32 - oy;
                         dst.draw_pixmap(dx, dy, pm.as_ref(), &paint_opt, Transform::identity(), mask.as_ref());
@@ -1885,17 +1888,6 @@ fn draw_quick_btn(
     }
 
     draw_text(dst, scale, bold, start_x + icon_w + gap, y + h * 0.5, label, sz, fg, false);
-}
-
-fn rgba_to_premul_pixmap(mut img: image::RgbaImage) -> Option<Pixmap> {
-    for p in img.pixels_mut() {
-        let a = p[3] as u16;
-        for ch in &mut p.0[..3] {
-            *ch = ((*ch as u16 * a) / 255) as u8;
-        }
-    }
-    let size = IntSize::from_wh(img.width(), img.height())?;
-    Pixmap::from_vec(img.into_raw(), size)
 }
 
 fn effects_rgba_to_pixmap(img: cat_effects::RgbaImage) -> Option<Pixmap> {

@@ -58,13 +58,13 @@ deskpaw.exe --restore      退出程序并强制恢复系统指针
 | 目录 | 内容 |
 |---|---|
 | `crates/core` | 共用核心：动作、骨骼、跟随逻辑、角色、服装、套装、闲置小动作、玩具与脚印定义；不依赖操作系统 API，可在 Linux 上测试 |
-| `crates/render` | 用 `wgpu` 把角色画到贴图或 PNG 上，也提供官网构建期预渲染工具 `web_sprites` |
-| `crates/effects` | 矢量特效、食物、毛线球、闲置玩具与小键盘绘制 |
+| `crates/render` | 用 `wgpu` 把角色画到贴图或 PNG 上，也提供官网构建期缩略图生成工具 `web_thumbs` |
+| `crates/effects` | 纯 CPU 矢量特效、气泡文字、食物、毛线球、闲置玩具与小键盘绘制 |
 | `crates/audio` | 音效加载、合成与播放 |
 | `crates/settings` | 本地设置存储与旧版配置迁移 |
 | `crates/app` | 程序入口与系统层：透明窗口、指针替换、输入监听、全局快捷键、托盘、设置窗口 |
-| `crates/update` | 自动更新与 Ed25519 签名内容包：检查、下载、验签、替换与回滚 |
-| `site` | 官网落地页（构建期由 `cat-render` 预渲染动作帧，运行时零 WebGL 着色器），随首个正式版一同公开 |
+| `crates/update` | 软件自动更新与 Ed25519 签名内容包热更新：检查、下载、验签、替换与回滚 |
+| `site` | 官网落地页（基于 `cat-core` / `cat-render` 编译的 WebAssembly + WebGL2 实时渲染与构建期缩略图图集），随首个正式版一同公开 |
 
 ### 构建与测试命令
 
@@ -72,7 +72,7 @@ deskpaw.exe --restore      退出程序并强制恢复系统指针
 cargo test --workspace --locked                         # 渲染测试需要显卡，或 Linux 上的 mesa-vulkan-drivers
 cargo run -p cat-render --bin sheet -- sheet.png        # 输出全部角色 × 全部动作的总览图
 cargo run -p cat-render --bin outfits                   # 输出单件服装和混搭两张总览图
-npm --prefix site ci && npm --prefix site run build     # 构建官网静态资源与预渲染动作帧（需 ffmpeg 与 Vulkan/软件渲染）
+npm --prefix site ci && npm --prefix site run build     # 构建官网静态资源、WebAssembly 与缩略图图集（需 wasm-bindgen、ffmpeg 与 Vulkan/软件渲染）
 ```
 
 - 设置窗口离屏截图（Linux 安装 Noto Sans CJK 后）：`STUDIO_SHOTS=./studio cargo test --locked -p cat-cursor studio::tests::screenshots`

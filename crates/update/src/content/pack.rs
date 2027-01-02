@@ -424,6 +424,40 @@ fn validate_catalog(characters: &[Character], wardrobe: &Wardrobe) -> Result<()>
     Ok(())
 }
 
+/// 打包工具只读登记过的平坦目录，拒绝链接和其他条目。
+pub fn pack(root: &Path) -> Result<Vec<u8>> {
+    let mut paths = BTreeMap::new();
+    for dir in fs::read_dir(root)? {
+        let dir = dir?;
+        let kind = dir.file_name().into_string().map_err(|_| Error::Corrupt)?;
+        if !dir.file_type()?.is_dir() || ContentKind::from_dir(&kind).is_none() {
+            return Err(invalid(kind));
+        }
+        for entry in fs::read_dir(dir.path())? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() || paths.len() >= COUNT {
+                return Err(Error::Corrupt);
+            }
+            let name = format!("{kind}/{}", entry.file_name().to_string_lossy());
+            paths.insert(name, entry.path());
+        }
+    }
+    let mut data = Vec::new();
+    for (name, path) in paths {
+        let (_, limit) = check_name(&name)?;
+        let mut bytes = Vec::new();
+        File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > limit || data.len() + 8 + name.len() + bytes.len() > LIMIT {
+            return Err(invalid(name));
+        }
+        for field in [name.as_bytes(), &bytes] {
+            data.extend((field.len() as u32).to_le_bytes());
+            data.extend(field);
+        }
+    }
+    Ok(data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,38 +496,4 @@ mod tests {
         .expect("超过同部位内置上限的服装应在加载时拒绝");
         assert!(matches!(err, Error::BadManifest(msg) if msg.contains("部位内置上限")));
     }
-}
-
-/// 打包工具只读登记过的平坦目录，拒绝链接和其他条目。
-pub fn pack(root: &Path) -> Result<Vec<u8>> {
-    let mut paths = BTreeMap::new();
-    for dir in fs::read_dir(root)? {
-        let dir = dir?;
-        let kind = dir.file_name().into_string().map_err(|_| Error::Corrupt)?;
-        if !dir.file_type()?.is_dir() || ContentKind::from_dir(&kind).is_none() {
-            return Err(invalid(kind));
-        }
-        for entry in fs::read_dir(dir.path())? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() || paths.len() >= COUNT {
-                return Err(Error::Corrupt);
-            }
-            let name = format!("{kind}/{}", entry.file_name().to_string_lossy());
-            paths.insert(name, entry.path());
-        }
-    }
-    let mut data = Vec::new();
-    for (name, path) in paths {
-        let (_, limit) = check_name(&name)?;
-        let mut bytes = Vec::new();
-        File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > limit || data.len() + 8 + name.len() + bytes.len() > LIMIT {
-            return Err(invalid(name));
-        }
-        for field in [name.as_bytes(), &bytes] {
-            data.extend((field.len() as u32).to_le_bytes());
-            data.extend(field);
-        }
-    }
-    Ok(data)
 }

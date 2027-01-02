@@ -202,19 +202,6 @@ impl Canvas {
         let p = PathBuilder::from_circle(x as f32, y as f32, r as f32).unwrap();
         self.base.fill_path(&p, &paint(c), FillRule::Winding, Transform::from_scale(self.scale, self.scale), None)
     }
-    pub fn fill(&mut self, pts: impl Iterator<Item = (f32, f32)>, c: u32) {
-        let mut p = PathBuilder::new();
-        for (i, (x, y)) in pts.enumerate() {
-            if i == 0 {
-                p.move_to(x, y)
-            } else {
-                p.line_to(x, y)
-            }
-        }
-        p.close();
-        let ts = Transform::from_scale(self.scale, self.scale);
-        self.base.fill_path(&p.finish().unwrap(), &paint(c), FillRule::Winding, ts, None)
-    }
     pub fn line(&mut self, pts: &[(i32, i32)], c: u32) {
         let mut p = PathBuilder::new();
         p.move_to(pts[0].0 as f32, pts[0].1 as f32);
@@ -697,7 +684,7 @@ fn color(c: u32) -> tiny_skia::Color {
     tiny_skia::Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
 }
 /// 预乘透明度，变成 tiny-skia 用的格式。
-fn pixmap(mut img: image::RgbaImage) -> Option<Pixmap> {
+pub(super) fn pixmap(mut img: image::RgbaImage) -> Option<Pixmap> {
     for p in img.pixels_mut() {
         let a = p[3] as u16;
         for ch in &mut p.0[..3] {
@@ -713,4 +700,22 @@ fn blit(dst: &mut Pixmap, p: &Pixmap, at: [f32; 2], size: [f32; 2]) {
     let s = (size[0] / a).min(size[1] / b);
     let tr = Transform::from_row(s, 0., 0., s, at[0] - a * s / 2., at[1] - b * s / 2.);
     dst.draw_pixmap(0, 0, p.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, tr, None)
+}
+
+#[cfg(test)]
+pub(crate) fn save_pixmap_png(p: &Pixmap, path: impl AsRef<std::path::Path>) {
+    let mut straight = vec![0u8; p.data().len()];
+    for (src, dst) in p.data().chunks_exact(4).zip(straight.chunks_exact_mut(4)) {
+        let a = src[3];
+        if a == 255 {
+            dst.copy_from_slice(src);
+        } else if a > 0 {
+            let af = f32::from(a) / 255.0;
+            dst[0] = (f32::from(src[0]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[1] = (f32::from(src[1]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[2] = (f32::from(src[2]) / af).round().clamp(0.0, 255.0) as u8;
+            dst[3] = a;
+        }
+    }
+    image::RgbaImage::from_raw(p.width(), p.height(), straight).unwrap().save(path).unwrap();
 }

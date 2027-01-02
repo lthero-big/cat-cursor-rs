@@ -21,11 +21,11 @@ mod files {
 /// 当前动作数据格式版本。
 pub const SCHEMA_VERSION: u64 = 1;
 /// 单个动作允许的时长范围（秒）。
-pub const MIN_DURATION: f32 = 0.2;
-pub const MAX_DURATION: f32 = 12.0;
+const MIN_DURATION: f32 = 0.2;
+const MAX_DURATION: f32 = 12.0;
 /// 单个动作允许的随机权重范围。
-pub const MIN_WEIGHT: f64 = 0.05;
-pub const MAX_WEIGHT: f64 = 20.0;
+const MIN_WEIGHT: f64 = 0.05;
+const MAX_WEIGHT: f64 = 20.0;
 /// 单个动作内命名信号、单体型轨道、总曲线与单条关键帧曲线的上限。
 pub const MAX_SIGNALS: usize = 16;
 pub const MAX_TRACKS_PER_RIG: usize = 64;
@@ -118,10 +118,6 @@ impl IdleMoveSet {
 
     pub fn is_empty_for(&self, library: &MoveLibrary) -> bool {
         library.items().iter().all(|m| !self.contains(m.id()))
-    }
-
-    pub fn enabled_count(&self, library: &MoveLibrary) -> usize {
-        library.items().iter().filter(|m| self.contains(m.id())).count()
     }
 }
 

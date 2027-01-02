@@ -64,6 +64,7 @@ impl Rect {
     pub fn contains(self, x: i32, y: i32) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
+    #[cfg(test)]
     pub fn intersects(self, other: Self) -> bool {
         self.x < other.right() && self.right() > other.x && self.y < other.bottom() && self.bottom() > other.y
     }
@@ -390,14 +391,17 @@ impl PetMenu {
         self.shadow_px
     }
 
+    #[cfg(test)]
     pub fn items(&self) -> &[ItemLayout] {
         &self.items
     }
 
+    #[cfg(test)]
     pub fn hovered(&self) -> Option<usize> {
         self.hovered
     }
 
+    #[cfg(test)]
     pub fn set_hovered(&mut self, idx: Option<usize>) -> bool {
         let next = idx.filter(|&i| self.items.get(i).is_some_and(|item| item.active));
         if self.hovered != next {
@@ -1066,7 +1070,7 @@ mod tests {
                 ui.set_hovered(hov);
                 let px = ui.render();
                 let shot = composite_on_backdrop(&px, (16.0 * scale).round() as u32, 0xeae5df);
-                shot.save_png(dir.join(format!("pet-menu-{slug}-{pct}.png"))).unwrap();
+                crate::studio::save_pixmap_png(&shot, dir.join(format!("pet-menu-{slug}-{pct}.png")));
                 rendered.push((title, px));
             }
 
@@ -1094,7 +1098,7 @@ mod tests {
                 }
                 sheet.draw_pixmap(x, header as i32, px.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
             }
-            sheet.save_png(dir.join(format!("pet-menu-states-{pct}.png"))).unwrap();
+            crate::studio::save_pixmap_png(&sheet, dir.join(format!("pet-menu-states-{pct}.png")));
         }
 
         // 贴屏幕边缘定位示意（100% 和 200%）：使用真实 place_menu() 与真实宠物占位框
@@ -1196,7 +1200,7 @@ mod tests {
                     None,
                 );
             }
-            board.save_png(dir.join(format!("pet-menu-edges-{pct}.png"))).unwrap();
+            crate::studio::save_pixmap_png(&board, dir.join(format!("pet-menu-edges-{pct}.png")));
         }
     }
 }

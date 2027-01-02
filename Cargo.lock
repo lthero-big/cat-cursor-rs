@@ -218,7 +218,6 @@ dependencies = [
  "cat-update",
  "ed25519-dalek",
  "image",
- "pollster 0.4.0",
  "raw-window-handle",
  "serde_json",
  "sha2",
@@ -234,7 +233,7 @@ version = "0.1.0"
 dependencies = [
  "cat-core",
  "libm",
- "png 0.17.16",
+ "png",
  "tiny-skia",
  "ttf-parser",
 ]
@@ -247,7 +246,7 @@ dependencies = [
  "cat-core",
  "cat-effects",
  "image",
- "pollster 1.0.3",
+ "pollster",
  "wgpu",
 ]
 
@@ -748,7 +747,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
- "png 0.18.1",
+ "png",
 ]
 
 [[package]]
@@ -1271,19 +1270,6 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "png"
-version = "0.17.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
-dependencies = [
- "bitflags 1.3.2",
- "crc32fast",
- "fdeflate",
- "flate2",
- "miniz_oxide 0.8.9",
-]
-
-[[package]]
-name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
@@ -1294,12 +1280,6 @@ dependencies = [
  "flate2",
  "miniz_oxide 0.8.9",
 ]
-
-[[package]]
-name = "pollster"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
 
 [[package]]
 name = "pollster"
@@ -1743,7 +1723,6 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
- "png 0.17.16",
  "tiny-skia-path",
 ]
 

@@ -3,7 +3,6 @@
 //! 现有全部内置脚印与内容包共享同一套数据格式和校验规则。
 
 use crate::reader::{self, LoadError, Obj};
-use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 
 mod files {
@@ -301,7 +300,3 @@ pub fn sole_shape_for_footwear(garment_id: &str) -> &'static str {
         _ => "sole-boots",
     }
 }
-
-/// 帮助检查 JSON 值是否为非空数组（仅内部测试使用）。
-#[allow(dead_code)]
-fn _keep_value_import(_: &Value) {}

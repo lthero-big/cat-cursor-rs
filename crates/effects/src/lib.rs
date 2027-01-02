@@ -24,7 +24,7 @@ pub use toy::{
     TOY_SHOW_EPSILON,
 };
 pub use types::{
-    Anchors, EffectInput, EffectKind, PngError, RenderTarget, Rgb, RgbaImage, Vec2, CANVAS,
+    Anchors, EffectInput, EffectKind, RenderTarget, Rgb, RgbaImage, Vec2, CANVAS,
     DEFAULT_ACCENT, HALO_WHITE, ORIGIN,
 };
 pub use yarn::{
