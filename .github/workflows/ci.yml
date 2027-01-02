@@ -69,6 +69,14 @@ jobs:
           assert sum(len(i.get('icon', '')) == 3264 for i in items) == 4
           PYTHON
           test -s "$work/site/deskpaw-content-1.0.0.paw"
+      - name: Package repository content/ with a temporary key
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          openssl genpkey -algorithm ed25519 -out "$work/key.pem"
+          scripts/package-content.sh ./content 1.0.0 0.1.0 "$work/key.pem" "$work/site"
+          test -s "$work/site/content.manifest"
+          test -s "$work/site/deskpaw-content-1.0.0.paw"
       - run: cargo test --workspace --locked
         env:
           STUDIO_SHOTS: ${{ github.workspace }}/studio
