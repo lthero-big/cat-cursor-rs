@@ -210,6 +210,7 @@ dependencies = [
 name = "cat-cursor"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "cat-audio",
  "cat-core",
  "cat-effects",
@@ -218,6 +219,12 @@ dependencies = [
  "cat-update",
  "ed25519-dalek",
  "image",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-quartz-core",
  "raw-window-handle",
  "serde_json",
  "sha2",
@@ -1110,6 +1117,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8"
 dependencies = [
  "objc2-encode",
+]
+
+[[package]]
+name = "objc2-app-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
+dependencies = [
+ "bitflags 2.13.4",
+ "block2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-quartz-core",
 ]
 
 [[package]]

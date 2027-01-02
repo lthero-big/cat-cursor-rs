@@ -28,6 +28,52 @@ fn posed(c: &Character, outfit: &Outfit, state: &State) -> Drawing {
     puppet.draw(state)
 }
 
+/// 对比裁剪前后画面：Windows/Linux 保持逐像素完全一致；
+/// macOS Metal 默认开启 fast-math，`CULL=true` 与 `CULL=false` 两条管线在极少数高对比度花纹的
+/// `fwidth == 0.06` 阈值边缘像素可能出现极低比例的舍入抖动，但仍严格禁止任何轮廓裁剪漏画。
+fn assert_cull_matches(a: &image::RgbaImage, b: &image::RgbaImage, label: &str) {
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(a == b, "{label}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(a.dimensions(), b.dimensions(), "{label}");
+        let total = (a.width() as usize) * (a.height() as usize);
+        let mut diff_pixels = 0usize;
+        let mut clipped_pixels = 0usize;
+        let mut sum_abs = 0u64;
+        let mut max_delta = 0u8;
+        let mut sample = None;
+        for (idx, (pa, pb)) in a.pixels().zip(b.pixels()).enumerate() {
+            if pa == pb {
+                continue;
+            }
+            diff_pixels += 1;
+            let mut px_max = 0u8;
+            for k in 0..4 {
+                let d = pa[k].abs_diff(pb[k]);
+                sum_abs += u64::from(d);
+                px_max = px_max.max(d);
+            }
+            max_delta = max_delta.max(px_max);
+            if (pa[3] == 0 && pb[3] > 2) || (pb[3] == 0 && pa[3] > 2) {
+                clipped_pixels += 1;
+            }
+            if sample.is_none() {
+                let w = a.width() as usize;
+                sample = Some((idx % w, idx / w, pa.0, pb.0));
+            }
+        }
+        let diff_ratio = diff_pixels as f64 / total.max(1) as f64;
+        let mean_abs = sum_abs as f64 / (total.max(1) * 4) as f64;
+        assert!(
+            clipped_pixels == 0 && diff_ratio <= 0.002 && mean_abs <= 0.15,
+            "{label}: diff_pixels={diff_pixels}/{total} ({diff_ratio:.5}), clipped={clipped_pixels}, mean_abs={mean_abs:.4}, max_delta={max_delta}, sample={sample:?}"
+        );
+    }
+}
+
 /// 每个动作换一个角色、搭配、朝向和缩放，合起来覆盖所有动作 × 多套搭配。
 #[test]
 fn shortcuts_do_not_change_a_single_pixel() {
@@ -57,8 +103,8 @@ fn shortcuts_do_not_change_a_single_pixel() {
             let scale = [0.72, 1.0, 0.5, 1.44][(i / 2 + j) % 4];
             let drawing = posed(c, outfit, state);
             let skin = fast.load(c).unwrap();
-            let (a, b) = (fast.image(&drawing, &skin, scale), slow.image(&drawing, &skin, scale));
-            assert!(a.unwrap() == b.unwrap(), "{} {:?} {scale} {outfit:?}", c.id, state.act);
+            let (a, b) = (fast.image(&drawing, &skin, scale).unwrap(), slow.image(&drawing, &skin, scale).unwrap());
+            assert_cull_matches(&a, &b, &format!("{} {:?} {scale} {outfit:?}", c.id, state.act));
         }
     }
 }

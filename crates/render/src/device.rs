@@ -1,12 +1,14 @@
 //! 打开显卡。桌面上的角色和设置窗口都用这里，两边才不会选到不同的显卡接口。
 use std::sync::{Arc, Mutex};
 
-/// Windows 上只用 DX12：透明窗口需要它，也避免同一个程序里再载入别的显卡驱动。
+/// Windows 上只用 DX12、macOS 上只用 Metal：透明窗口需要原生后端，也避免同一程序再载入其他显卡驱动。
 pub fn instance() -> wgpu::Instance {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     if cfg!(windows) {
         descriptor.backends = wgpu::Backends::DX12;
         descriptor.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+    } else if cfg!(target_os = "macos") {
+        descriptor.backends = wgpu::Backends::METAL;
     }
     wgpu::Instance::new(descriptor)
 }
