@@ -94,10 +94,15 @@ impl Drop for Tray {
 
 // TrackPopupMenu 会运行嵌套消息循环。菜单和它的临时所有者必须在同一线程创建，
 // 让主窗口继续处理输入、绘制动画。关闭后只传回命令编号。
-pub fn popup(at: POINT, menu: Menu) -> windows::core::Result<usize> {
+pub fn popup(at: POINT, menu: Menu, content: Option<&str>) -> windows::core::Result<usize> {
     unsafe {
         let root = Popup(CreatePopupMenu()?);
         for (id, label, on, active) in menu.items() {
+            if id == EXIT {
+                if let Some(title) = content {
+                    AppendMenuW(root.0, MF_STRING, CONTENT, &HSTRING::from(title))?;
+                }
+            }
             let flags = if !active {
                 MF_GRAYED
             } else if on {

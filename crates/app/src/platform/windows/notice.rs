@@ -1,0 +1,112 @@
+use super::{desktop, present::Picture, scale_at, Overlay, Result};
+use crate::update::{ContentStatus, Updates};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use windows::Win32::{
+    Foundation::{POINT, RECT},
+    Graphics::Gdi::*,
+    UI::WindowsAndMessaging::*,
+};
+
+pub fn fullscreen() -> bool {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() {
+            return false;
+        }
+        let mut r = RECT::default();
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetWindowRect(hwnd, &mut r).is_ok()
+            && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m).as_bool()
+            && r.left <= m.rcMonitor.left
+            && r.top <= m.rcMonitor.top
+            && r.bottom >= m.rcMonitor.bottom
+            && r.right >= m.rcMonitor.right
+            && (!IsZoomed(hwnd).as_bool() || GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 == 0)
+    }
+}
+
+// 百分比的变化不能让用户点不到取消。其余切换必须等新按钮可见。
+fn same_action(a: &ContentStatus, b: &ContentStatus) -> bool {
+    a == b || matches!((a, b), (ContentStatus::Downloading(_), ContentStatus::Downloading(_)))
+}
+
+pub struct Card {
+    window: Overlay,
+    at: POINT,
+    scale: f32,
+    request: Sender<(ContentStatus, Option<std::sync::Arc<cat_update::content::Offer>>)>,
+    frames: Receiver<(ContentStatus, tiny_skia::Pixmap)>,
+    requested: Option<ContentStatus>,
+    visible: Option<ContentStatus>,
+}
+impl Card {
+    pub fn new(at: POINT) -> Result<Self> {
+        let window = Overlay::notice()?;
+        let work = desktop::work_area(at)?;
+        let scale = (scale_at(at) as f32)
+            .min((work.right - work.left) as f32 / 384.)
+            .min((work.bottom - work.top) as f32 / 278.);
+        let at =
+            POINT { x: work.right - (384. * scale).round() as i32, y: work.bottom - (278. * scale).round() as i32 };
+        let (request, rx) = channel::<(ContentStatus, Option<std::sync::Arc<cat_update::content::Offer>>)>();
+        let (tx, frames) = channel();
+        std::thread::Builder::new().name("content-notice".into()).spawn(move || {
+            let mut fonts = None;
+            while let Ok(mut job) = rx.recv() {
+                for next in rx.try_iter() {
+                    job = next;
+                }
+                // 只在连续进度帧之间保留字体。
+                let Some(painter) = fonts.take().or_else(|| crate::notice::Painter::new().ok()) else { return };
+                let mut image = painter.draw(scale, &job.0, job.1.as_deref());
+                if matches!(job.0, ContentStatus::Downloading(_)) {
+                    fonts = Some(painter);
+                }
+                for b in image.data_mut().chunks_exact_mut(4) {
+                    b.swap(0, 2);
+                }
+                if tx.send((job.0, image)).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { window, at, scale, request, frames, requested: None, visible: None })
+    }
+    pub fn tick(&mut self, updates: &mut Updates, click: Option<(i32, i32)>) -> Result<bool> {
+        let status = updates.content_status();
+        if let Some((x, y)) = click {
+            if (x, y) == (-1, -1) {
+                updates.show_card = false;
+                return Ok(false);
+            }
+            let x = x as f32 / self.scale;
+            let y = y as f32 / self.scale;
+            if (214.0..250.).contains(&y) {
+                if (28.0..186.).contains(&x) {
+                    updates.show_card = false;
+                    return Ok(false);
+                }
+                if (198.0..356.).contains(&x) && self.visible.as_ref().is_some_and(|v| same_action(v, status)) {
+                    return Ok(true);
+                }
+            }
+        }
+        if self.requested.as_ref() != Some(status) {
+            self.request.send((status.clone(), updates.offer.clone()))?;
+            self.requested = Some(status.clone());
+        }
+        while let Ok((state, image)) = self.frames.try_recv() {
+            if !same_action(&state, updates.content_status()) {
+                continue;
+            }
+            let size = (image.width(), image.height());
+            let mut picture = Picture::new(size)?;
+            picture.fill(&mut image.data().chunks_exact(size.0 as usize * 4));
+            picture.put(&self.window, self.at)?;
+            self.window.show(true);
+            self.visible = Some(state);
+            updates.shown();
+        }
+        Ok(false)
+    }
+}

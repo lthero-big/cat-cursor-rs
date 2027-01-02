@@ -56,7 +56,18 @@ jobs:
           sed -e 's/"snow"/"sample-sand"/g' -e 's/"雪地"/"沙地"/g' crates/core/footprints/surface-01-snow.json > "$work/input/footprints/surface-sample.json"
           sed 's/"cat"/"sample-paw"/g' crates/core/footprints/shape-01-cat.json > "$work/input/footprints/shape-sample.json"
           scripts/package-content.sh "$work/input" 1.0.0 0.1.0 "$work/key.pem" "$work/site"
-          test -s "$work/site/content.manifest"
+          python3 - "$work/site/content.manifest" <<'PYTHON'
+          import json, pathlib, sys
+          data = pathlib.Path(sys.argv[1]).read_bytes()
+          items = json.loads(data.split(b'\n', 1)[1])['inventory']
+          assert len(data) <= 16384 and len(items) == 8
+          assert {(i['kind'], i['id']) for i in items} == {
+              ('animal', 'sample-cat'), ('outfit', 'sample-hat'), ('move', 'sample-sway'),
+              ('set', 'sample-set'), ('sound', 'sample-chirp'), ('toy', 'sample-bell'),
+              ('track', 'shape:sample-paw'), ('track', 'surface:sample-sand'),
+          }
+          assert sum(len(i.get('icon', '')) == 3264 for i in items) == 4
+          PYTHON
           test -s "$work/site/deskpaw-content-1.0.0.paw"
       - run: cargo test --workspace --locked
         env:
@@ -316,9 +327,9 @@ jobs:
             ]
           }
           EOF
-          target/release/examples/package_content.exe "$pack_in" 1.0.0 0.1.0 "$RUNNER_TEMP/content.paw"
+          target/release/examples/package_content.exe "$pack_in" 1.0.0 0.1.0 "$RUNNER_TEMP/content.paw" "$RUNNER_TEMP/items.json"
           scripts/package-update.sh --app deskpaw-content --version 1.0.0 --minimum 0.1.0 \
-            --exe "$RUNNER_TEMP/content.paw" --key "$key" --out target/trial/content
+            --inventory "$RUNNER_TEMP/items.json" --exe "$RUNNER_TEMP/content.paw" --key "$key" --out target/trial/content
           rm -rf "$key" "$pack_in" "$RUNNER_TEMP/content.paw"
           mkdir -p dist/server/files
           cp target/trial/old/deskpaw.exe trial/update/* dist/

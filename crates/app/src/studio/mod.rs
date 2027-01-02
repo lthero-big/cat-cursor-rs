@@ -3,7 +3,9 @@ mod actions;
 pub mod input;
 mod pages;
 mod paint;
+mod preview;
 mod wardrobe;
+pub use preview::PreviewAction;
 use cat_core::{Character, Garment, Look, Outfit, Slot, Wardrobe, Worn};
 use cat_settings::{Plaything, Settings};
 pub use input::Key;
@@ -125,6 +127,8 @@ pub enum Field {
     Tracks,
     TrackTime,
     AutoUpdate,
+    AutoContent,
+    ContentRow,
     Version,
     Bat,
     IdleMoves,
@@ -174,6 +178,7 @@ pub enum Action {
     Limit(usize),
     CheckUpdate,
     InstallUpdate,
+    ContentAction,
     ToyPick(usize),
     TrackPick(usize),
     /// 换装页切换部位（0..7 为部位，7 为套装）。
@@ -202,6 +207,8 @@ pub enum Action {
     Cancel,
     /// 点在弹窗的空白处，什么也不做。
     Hold,
+    /// 左侧实时预览与放大弹层内互动（仅在设置窗口内发生，不影响桌面宠物）。
+    Preview(PreviewAction),
     Close,
 }
 use Action::*;
@@ -213,9 +220,9 @@ impl Action {
             Record(_) | Bind(..) | Page(_) | Pick(_) | CategoryFilter(_) | CoatTab(_) | CoatColor(..)
             | CoatPalette(_) | CoatReset | SelectIdleMove(_) | ToggleIdleMove(_) | TryIdleMove(_) | Follow(_)
             | Toggle(_) | Slide(_) | EditNumber(_) | SetNumber(_) | Step(..) | Limit(_) | CheckUpdate
-            | InstallUpdate | ToyPick(_) | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_)
+            | ContentAction | InstallUpdate | ToyPick(_) | TrackPick(_) | Tab(_) | HeadGroup(_) | Palette(..) | OutlineColorPick(_)
             | OutlinePalette | Shade | Hue | FocusColorInput | CopyColor | Save | ConfirmSave(_) | Delete(_)
-            | ConfirmDelete(_) | Cancel | Hold | Close => false,
+            | ConfirmDelete(_) | Cancel | Hold | Preview(_) | Close => false,
         }
     }
 }
@@ -308,6 +315,7 @@ pub fn edit(s: &mut Settings, cat: CatalogView<'_>, a: Action, value: f64, seed:
             }
         }
         Toggle(ClickSound) if s.sounds => s.click_sound = !s.click_sound,
+        Toggle(AutoContent) => s.auto_content = !s.auto_content,
         Toggle(AutoUpdate) => s.auto_update = !s.auto_update,
         Toggle(Startup) => s.open_settings_on_start = !s.open_settings_on_start,
         Toggle(Bat) => s.bat_cursor = !s.bat_cursor,
@@ -453,6 +461,10 @@ pub struct Studio {
     move_anim_start: Option<f32>,
     move_stage: Option<(String, paint::Rect, i32)>,
     move_cards: Vec<(paint::Rect, String)>,
+    /// 换装页当前可见的可悬停试穿卡片，以及当前悬停试穿中的卡片。
+    wardrobe_cards: Vec<(paint::Rect, Action, String)>,
+    hovered_wardrobe: Option<Action>,
+    preview: preview::Preview,
     popup: Option<Action>,
     /// 正在拖动的控件和它的范围。
     drag: Option<(Action, paint::Rect)>,
@@ -478,13 +490,21 @@ pub struct Studio {
 }
 impl Studio {
     pub fn new(settings: Settings, scale: f32, gpu: cat_render::Offscreen) -> Result<Self, String> {
+        let all = cat_core::builtins();
+        let wardrobe = Wardrobe::builtin().clone();
+        let idx = selected(&settings, &all);
+        let c0 = &all[idx];
+        let o0 = outfit_with(&settings, c0, &wardrobe);
+        let coat0: Vec<_> = settings.coat_colors(&c0.id).into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        let outline0 = (settings.outline_width as f32, settings.outline_rgb());
+        let preview = preview::Preview::new(c0, o0, &wardrobe, coat0, outline0);
         Ok(Self {
             settings,
             shortcuts: Shortcuts::default(),
             update: crate::update::UpdateInfo::off(),
             autostart: crate::autostart::AutostartState::off(),
-            all: cat_core::builtins(),
-            wardrobe: Wardrobe::builtin().clone(),
+            all,
+            wardrobe,
             sets: cat_core::SetLibrary::builtin().clone(),
             moves: cat_core::MoveLibrary::builtin().clone(),
             toys: cat_core::ToyLibrary::builtin().clone(),
@@ -500,6 +520,9 @@ impl Studio {
             move_anim_start: None,
             move_stage: None,
             move_cards: Vec::new(),
+            wardrobe_cards: Vec::new(),
+            hovered_wardrobe: None,
+            preview,
             popup: None,
             drag: None,
             hsv: [0.; 3],
@@ -517,6 +540,63 @@ impl Studio {
                 as u64,
         })
     }
+    /// 当前是否处于活跃预览互动中（用于按需驱动刷新，无互动时不提高刷新率）。
+    pub fn is_interacting(&self) -> bool {
+        self.preview.is_interacting()
+    }
+    /// 窗口刷新间隔：无互动时保持原 33ms（30Hz），绝不提高无互动刷新率。
+    pub fn frame_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(33)
+    }
+    /// 放大预览弹层是否已打开。
+    pub fn preview_zoomed(&self) -> bool {
+        self.preview.zoomed()
+    }
+    fn synced_move(&self) -> Option<cat_core::IdleMove> {
+        self.hovered_move
+            .as_deref()
+            .or_else(|| self.move_play.as_ref().map(MovePlay::id))
+            .and_then(|id| self.moves.get(id).cloned())
+    }
+    fn sync_preview_appearance(&mut self) {
+        let idx = selected(&self.settings, &self.all);
+        let c = &self.all[idx];
+        let o = outfit_with(&self.settings, c, &self.wardrobe);
+        let coat: Vec<_> = self.settings.coat_colors(&c.id).into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        let outline = (self.settings.outline_width as f32, self.settings.outline_rgb());
+        self.preview.sync_appearance(c, o, &self.wardrobe, coat, outline);
+    }
+    fn clear_wardrobe_hover(&mut self) {
+        if self.hovered_wardrobe.take().is_some() {
+            self.dirty = true;
+        }
+        if self.preview.clear_hover_outfit(&self.wardrobe) {
+            self.dirty = true;
+        }
+    }
+    fn hover_outfit_for(&self, action: Action) -> Option<Outfit> {
+        let c = &self.all[selected(&self.settings, &self.all)];
+        if matches!(c.look, Look::Picture(_)) {
+            return None;
+        }
+        match action {
+            Wear(slot, idx) => {
+                let mut o = outfit_with(&self.settings, c, &self.wardrobe);
+                let worn = idx
+                    .and_then(|j| self.wardrobe.items().get(j))
+                    .filter(|g| g.slot == slot)
+                    .map(|g| Worn::new(&g.id));
+                if idx.is_none() || worn.is_some() {
+                    o.wear_slot(slot, worn, &self.wardrobe);
+                    Some(o)
+                } else {
+                    None
+                }
+            }
+            LoadSet(i) => self.sets.available(&self.wardrobe).get(i).map(|set| set.outfit.clone()),
+            _ => None,
+        }
+    }
     pub fn gpu(&self) -> &cat_render::Offscreen {
         self.canvas.gpu()
     }
@@ -532,6 +612,13 @@ impl Studio {
     pub fn update_status(&mut self, status: crate::update::Status) {
         self.update.software = status;
         self.dirty = true;
+    }
+    pub fn jump_to(&mut self, page: usize) {
+        self.page = page;
+        self.scroll = 0;
+        self.popup = None;
+        self.dirty = true;
+        self.expose();
     }
     pub fn update_info(&mut self, info: crate::update::UpdateInfo) {
         self.update = info;
@@ -585,6 +672,11 @@ impl Studio {
             }
         }
         self.coat_slot = 0;
+        self.clear_wardrobe_hover();
+        self.preview.set_moves(catalog.moves.clone());
+        let mv = self.synced_move();
+        self.preview.set_action_sync(mv);
+        self.sync_preview_appearance();
         self.dirty = true;
     }
     pub fn sync(&mut self, s: Settings) {
@@ -599,12 +691,21 @@ impl Studio {
         self.move_anim_start = None;
         self.numeric_edit = None;
         self.color_edit = None;
+        self.clear_wardrobe_hover();
+        self.preview.set_action_sync(None);
+        self.sync_preview_appearance();
         self.dirty = true;
     }
     pub fn leave(&mut self) {
         self.hover_suppressed = None;
         if self.hovered_move.take().is_some() {
             self.move_anim_start = None;
+            let mv = self.synced_move();
+            self.preview.set_action_sync(mv);
+            self.dirty = true;
+        }
+        self.clear_wardrobe_hover();
+        if self.preview.leave() {
             self.dirty = true;
         }
     }
@@ -653,6 +754,13 @@ impl Studio {
         if self.popup.is_some() {
             return;
         }
+        if self.preview.zoomed() {
+            if self.preview.step_zoom_wheel(delta) {
+                self.dirty = true;
+            }
+            return;
+        }
+        self.clear_wardrobe_hover();
         if let Some(e) = self.commit_numeric() {
             self.queued.push_back(e);
         }
@@ -664,8 +772,13 @@ impl Studio {
         };
         self.dirty = true;
     }
-    pub fn release(&mut self) {
+    pub fn release(&mut self) -> bool {
         self.drag = None;
+        let changed = self.preview.release();
+        if changed {
+            self.dirty = true;
+        }
+        changed
     }
     fn is_color_popup(&self) -> bool {
         matches!(self.popup, Some(Palette(..) | OutlinePalette | CoatPalette(..)))
@@ -685,6 +798,10 @@ impl Studio {
     /// 设置窗口失去焦点或开始拖动标题栏时，提交当前正在编辑的数值。
     pub fn blur(&mut self) -> Option<Edit> {
         self.cancel_record();
+        self.clear_wardrobe_hover();
+        if self.preview.leave() {
+            self.dirty = true;
+        }
         if let Some(ce) = &mut self.color_edit {
             ce.focused = false;
             self.dirty = true;
@@ -775,12 +892,18 @@ impl Studio {
             }
             let committed = self.commit_numeric();
             let open = self.popup.take();
+            self.clear_wardrobe_hover();
             self.dirty = true;
             let Some((r, a)) = hit else {
                 self.color_edit = None;
                 return committed;
             };
             match a {
+                Preview(pa) => {
+                    self.color_edit = None;
+                    self.preview.trigger(pa, x, y);
+                    return committed;
+                }
                 Record(i) => {
                     self.shortcuts.recording = Some(i);
                     return committed;
@@ -796,6 +919,7 @@ impl Studio {
                     self.hover_suppressed = None;
                     if i != PAGE_ACTIONS {
                         self.move_play = None;
+                        self.preview.set_action_sync(None);
                     }
                     self.move_anim_start = None;
                     self.color_edit = None;
@@ -816,6 +940,8 @@ impl Studio {
                         } else {
                             Some(MovePlay::Loop(id))
                         };
+                        let mv = self.synced_move();
+                        self.preview.set_action_sync(mv);
                     }
                     self.move_anim_start = None;
                     return committed;
@@ -823,9 +949,11 @@ impl Studio {
                 TryIdleMove(idx) => {
                     self.color_edit = None;
                     self.hovered_move = None;
-                    if let Some(id) = self.moves.items().get(idx).map(|m| m.id().to_owned()) {
+                    if let Some(mv) = self.moves.items().get(idx).cloned() {
+                        let id = mv.id().to_owned();
                         self.hover_suppressed = Some(id.clone());
                         self.move_play = Some(MovePlay::Once(id));
+                        self.preview.set_action_sync(Some(mv));
                         self.move_anim_start = None;
                         self.seed = self.seed.wrapping_add(1);
                         let next = Some((TryIdleMove(idx), 0., self.seed));
@@ -977,7 +1105,31 @@ impl Studio {
             }
         }
         if self.drag.is_none() {
-            if self.page == PAGE_ACTIONS && self.popup.is_none() {
+            if self.popup.is_none() {
+                let hovered_hit = self.canvas.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a);
+                if self.preview.pointer_move(x, y, hovered_hit) {
+                    self.dirty = true;
+                }
+            }
+            if self.page == PAGE_WARDROBE && self.popup.is_none() && !self.preview.zoomed() && !self.preview.is_dragging() {
+                let hit_card = self
+                    .wardrobe_cards
+                    .iter()
+                    .rev()
+                    .find(|(r, _, _)| r.contains(x, y))
+                    .map(|(_, a, name)| (*a, name.clone()));
+                let next_act = hit_card.as_ref().map(|(a, _)| *a);
+                if next_act != self.hovered_wardrobe {
+                    self.hovered_wardrobe = next_act;
+                    let next_preview = hit_card
+                        .and_then(|(a, name)| self.hover_outfit_for(a).map(|o| (name, o)));
+                    self.preview.set_hover_outfit(next_preview, &self.wardrobe);
+                    self.dirty = true;
+                }
+            } else if self.hovered_wardrobe.is_some() {
+                self.clear_wardrobe_hover();
+            }
+            if self.page == PAGE_ACTIONS && self.popup.is_none() && !self.preview.zoomed() {
                 let raw = self.move_cards.iter().find(|(r, _)| r.contains(x, y)).map(|(_, id)| id.clone());
                 if raw != self.hover_suppressed {
                     self.hover_suppressed = None;
@@ -986,6 +1138,8 @@ impl Studio {
                 if next != self.hovered_move {
                     self.hovered_move = next;
                     self.move_anim_start = None;
+                    let mv = self.synced_move();
+                    self.preview.set_action_sync(mv);
                     self.dirty = true;
                 }
             }
@@ -1159,6 +1313,10 @@ impl Studio {
             self.dirty = true;
             return None;
         }
+        if key == Key::Escape && self.preview.set_zoomed(false) {
+            self.dirty = true;
+            return None;
+        }
         if self.popup == Some(Save) {
             self.dirty = true;
             match key {
@@ -1311,6 +1469,10 @@ impl Studio {
         if matches!(a, ConfirmSave(_)) {
             self.scroll = i32::MAX / 2 // 滚到底，让新的搭配露出来
         }
+        if matches!(a, Random) {
+            self.preview.flash_random();
+        }
+        self.sync_preview_appearance();
         self.dirty = true;
         Some((a, v, self.seed))
     }
@@ -1324,6 +1486,7 @@ impl Studio {
     pub fn window_patches(&mut self, time: f32) -> Patches<'_> {
         if self.canvas.gpu().renderer().poll_extras_ready() {
             self.canvas.clear_icons();
+            let _ = self.preview.on_extras_ready();
             self.dirty = true;
             self.full = true;
         }
@@ -1346,12 +1509,21 @@ impl Studio {
                 if done {
                     self.move_play = None;
                     self.move_anim_start = None;
+                    self.preview.set_action_sync(None);
                     self.dirty = true;
                 }
             }
         }
         let i = selected(&self.settings, &self.all);
         let o = outfit_with(&self.settings, &self.all[i], &self.wardrobe);
+        let outline = (self.settings.outline_width as f32, self.settings.outline_rgb());
+        let coat_owned: Vec<_> =
+            self.settings.coat_colors(&self.all[i].id).into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        self.preview.sync_appearance(&self.all[i], o.clone(), &self.wardrobe, coat_owned, outline);
+        self.preview.step(time);
+        if self.preview.take_chrome_dirty() {
+            self.dirty = true;
+        }
         if self.dirty {
             self.paint(i, &o);
             self.dirty = false;
@@ -1359,8 +1531,7 @@ impl Studio {
         }
         let full = std::mem::take(&mut self.full);
         let coat = self.settings.coat_colors(&self.all[i].id);
-        let outline = (self.settings.outline_width as f32, self.settings.outline_rgb());
-        let active_move = if self.page == PAGE_ACTIONS && self.popup.is_none() {
+        let active_move = if self.page == PAGE_ACTIONS && self.popup.is_none() && !self.preview.zoomed() {
             self.move_stage.as_ref().and_then(|(id, rect, top_r)| {
                 let mv = self.moves.get(id)?;
                 let start = *self.move_anim_start.get_or_insert(time);
@@ -1373,7 +1544,7 @@ impl Studio {
         } else {
             None
         };
-        self.canvas.animate(&self.all[i], &o, &self.wardrobe, &coat, outline, time, active_move, full)
+        self.canvas.animate_preview(&mut self.preview, &self.all[i], &o, &self.wardrobe, &coat, outline, active_move, full)
     }
     /// 要更新的主区域图片和位置（像素）。界面没变时为左侧预览，整窗刷新时为整个窗口。
     pub fn frame(&mut self, time: f32) -> (i32, i32, &Pixmap) {
@@ -1526,6 +1697,27 @@ mod tests {
             Err(e) if e.contains("字体") && std::env::var_os("STUDIO_SHOTS").is_none() => None,
             Err(e) => panic!("{e}"),
         }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "手动测量设置窗口首次绘制、预览耗时及峰值内存"]
+    fn update_bench() {
+        let _guard = alone();
+        let now = std::time::Instant::now();
+        let mut ui = studio(100, "marmalade").unwrap();
+        let startup = now.elapsed();
+        press(&mut ui, Page(PAGE_SETTINGS));
+        ui.wheel(100);
+        ui.frame(0.6);
+        let start = std::time::Instant::now();
+        for i in 0..100 {
+            ui.frame(1. + i as f32 / 30.);
+        }
+        println!(
+            "startup {startup:?} frame {:?} {}",
+            start.elapsed() / 100,
+            std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with("VmHWM")).unwrap()
+        );
     }
     /// 软件显卡驱动同时开几个设备会崩溃，用到画面的测试要排队。
     fn alone() -> std::sync::MutexGuard<'static, ()> {
@@ -1696,7 +1888,7 @@ mod tests {
             .canvas
             .hits
             .iter()
-            .all(|(r, a)| r.y >= wardrobe::TOP || matches!(a, Page(_) | Close | Clear | Random)));
+            .all(|(r, a)| r.y >= wardrobe::TOP || matches!(a, Page(_) | Preview(_) | Close | Clear | Random)));
         press(&mut ui, Random);
         ui.wheel(-100);
         ui.frame(0.6);
@@ -1736,7 +1928,7 @@ mod tests {
         ui.frame(0.6);
         press(&mut ui, Pick(pic_idx));
         press(&mut ui, Page(PAGE_WARDROBE));
-        assert!(ui.canvas.hits.iter().all(|(_, a)| matches!(a, Page(_) | Close)));
+        assert!(ui.canvas.hits.iter().all(|(_, a)| matches!(a, Page(_) | Preview(_) | Close)));
     }
     #[test]
     fn character_category_filter() {
@@ -2155,6 +2347,9 @@ mod tests {
         press(&mut ui, Page(PAGE_SETTINGS));
         ui.wheel(100);
         ui.frame(0.6);
+        assert!(!ui.settings.auto_content);
+        press(&mut ui, Toggle(AutoContent));
+        assert!(ui.settings.auto_content);
         let auto = ui.settings.auto_update;
         press(&mut ui, Toggle(AutoUpdate));
         assert_ne!(auto, ui.settings.auto_update);
@@ -2473,6 +2668,53 @@ mod tests {
             }
         }
         assert_eq!(recovered, 1);
+    }
+    #[test]
+    fn update_screenshots() {
+        let Some(dir) = std::env::var_os("UPDATE_SHOTS") else { return };
+        let _guard = alone();
+        let dir = std::path::PathBuf::from(dir);
+        let painter = crate::notice::Painter::new().unwrap();
+        use crate::update::{ContentStatus as C, Status, UpdateInfo};
+        use cat_update::{content::Offer, Version};
+        let items: Vec<cat_update::content::Item> =
+            serde_json::from_slice(&std::fs::read(dir.join("items.json")).unwrap()).unwrap();
+        let images = items
+            .iter()
+            .filter(|i| !i.icon.is_empty())
+            .map(|i| i.pixels().unwrap())
+            .collect();
+        let v = Version(1, 1, 0);
+        let o = std::sync::Arc::new(Offer {
+            summary: "新增 2 个动物、5 件衣服".into(),
+            total: 7,
+            version: v,
+            size: 307200,
+            images,
+            first_kind: "animal".into(),
+        });
+        for z in [100, 150] {
+            let mut ui = studio(z, "marmalade").unwrap();
+            press(&mut ui, Page(PAGE_SETTINGS));
+            ui.wheel(100);
+            let available = C::Available(o.clone());
+            ui.update_info(UpdateInfo {
+                software: Status::Ready(v),
+                content: available.clone(),
+                content_version: Version(1, 0, 0),
+            });
+            ui.expose();
+            ui.frame(0.6).2.save_png(dir.join(format!("settings-{z}.png"))).unwrap();
+            for (name, c) in [
+                ("notice", available),
+                ("progress", C::Downloading(62)),
+                ("cancelled", C::Cancelled),
+                ("retry", C::Failed("无法连接更新服务器".into())),
+                ("done", C::Updated(v)),
+            ] {
+                painter.draw(z as f32 / 100., &c, Some(&o)).save_png(dir.join(format!("{name}-{z}.png"))).unwrap();
+            }
+        }
     }
     #[test]
     fn shortcut_recording() {
@@ -2962,6 +3204,275 @@ mod tests {
     }
 
     #[test]
+    fn interactive_preview_hover_try_on_and_never_saves_accidentally() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, HeadGroup(3)); // 主题帽饰：巫师帽、海盗帽等
+        let baseline_settings = ui.settings.outfits.clone();
+        let before_pixels = ui.frame(0.6).2.data().to_vec();
+
+        let wiz_idx = ui.wardrobe.items().iter().position(|g| g.id == "wizard-hat").unwrap();
+        let wiz_rect = ui
+            .canvas
+            .hits
+            .iter()
+            .rev()
+            .find(|(_, a)| *a == Wear(Slot::Head, Some(wiz_idx)))
+            .map(|(r, _)| *r)
+            .expect("wizard hat card visible");
+
+        // 1. 悬停试穿：预览立即变样，但不修改 Settings、不向桌面发送 Edit
+        assert_eq!(ui.input(wiz_rect.x + 54, wiz_rect.y + 64, false), None);
+        assert!(ui.preview.has_hover_outfit());
+        assert_eq!(ui.settings.outfits, baseline_settings);
+        let hover_pixels = ui.frame(0.6).2.data().to_vec();
+        assert_ne!(before_pixels, hover_pixels, "悬停服饰卡片时左侧预览应立即试穿");
+
+        // 2. 移开鼠标：立刻恢复原装
+        assert_eq!(ui.input(680, 110, false), None);
+        assert!(!ui.preview.has_hover_outfit());
+        assert_eq!(ui.settings.outfits, baseline_settings);
+
+        // 3. 悬停途中切页：清除试穿且绝不误保存
+        assert_eq!(ui.input(wiz_rect.x + 54, wiz_rect.y + 64, false), None);
+        assert!(ui.preview.has_hover_outfit());
+        press(&mut ui, Page(PAGE_CHARACTERS));
+        assert!(!ui.preview.has_hover_outfit());
+        assert_eq!(ui.settings.outfits, baseline_settings);
+
+        // 4. 悬停途中 leave / blur / 关闭窗口：均绝不误保存
+        press(&mut ui, Page(PAGE_WARDROBE));
+        press(&mut ui, HeadGroup(3));
+        assert_eq!(ui.input(wiz_rect.x + 54, wiz_rect.y + 64, false), None);
+        assert!(ui.preview.has_hover_outfit());
+        ui.leave();
+        assert!(!ui.preview.has_hover_outfit());
+        assert_eq!(ui.settings.outfits, baseline_settings);
+
+        assert_eq!(ui.input(wiz_rect.x + 54, wiz_rect.y + 64, false), None);
+        assert!(ui.preview.has_hover_outfit());
+        assert_eq!(ui.blur(), None);
+        assert!(!ui.preview.has_hover_outfit());
+        assert_eq!(ui.settings.outfits, baseline_settings);
+
+        // 5. 点击才真正换上并保存
+        let edit = ui.input(wiz_rect.x + 54, wiz_rect.y + 64, true);
+        ui.release();
+        assert!(matches!(edit, Some((Wear(Slot::Head, Some(i)), _, _)) if i == wiz_idx));
+        assert_ne!(ui.settings.outfits, baseline_settings);
+        assert!(!ui.preview.has_hover_outfit());
+
+        // 6. 悬停套装期间直接丢弃窗口（模拟关闭）：Settings 保持已保存状态，不被悬停覆盖
+        press(&mut ui, Tab(wardrobe::SETS_TAB));
+        let after_wiz = ui.settings.outfits.clone();
+        let set_rect = ui
+            .canvas
+            .hits
+            .iter()
+            .rev()
+            .find(|(_, a)| matches!(a, LoadSet(_)))
+            .map(|(r, _)| *r)
+            .expect("theme set card visible");
+        assert_eq!(ui.input(set_rect.x + 50, set_rect.y + 40, false), None);
+        assert!(ui.preview.has_hover_outfit());
+        assert_eq!(ui.settings.outfits, after_wiz);
+        drop(ui);
+    }
+
+    #[test]
+    fn interactive_preview_drag_orbit_click_reset_and_close_mid_drag() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        let baseline = ui.settings.clone();
+        ui.frame(0.0);
+
+        // 1. 按住拖动预览旋转 360°：平滑转身且不影响桌面（不产生 Edit）
+        let h0 = ui.preview.follower.state.heading;
+        assert_eq!(ui.input(120, 320, true), None);
+        assert!(ui.preview.is_dragging());
+        for step in 1..=12 {
+            assert_eq!(ui.input(120 + step * 12, 320, false), None);
+            ui.frame(step as f32 * 0.033);
+        }
+        let h_turned = ui.preview.follower.state.heading;
+        assert!((h_turned - h0).abs() > 1.0, "拖拽预览应明显转身：{h0} -> {h_turned}");
+        assert_eq!(ui.settings.selected, baseline.selected);
+        assert_eq!(ui.settings.outfits, baseline.outfits);
+
+        // 2. 拖动途中直接关闭窗口（blur / leave / drop）：无 panic、无误保存
+        assert_eq!(ui.blur(), None);
+        ui.leave();
+        assert!(!ui.preview.is_dragging());
+        drop(ui);
+
+        // 3. 新窗口内短按点击触发开心反应，点「回到正面」平滑复位，且均不向桌面发 Edit
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        ui.frame(0.0);
+        assert_eq!(ui.input(168, 340, true), None);
+        ui.release();
+        ui.frame(0.05);
+        assert_eq!(ui.preview.follower.state.act, cat_core::Act::Purr);
+
+        // 喂食、毛线球、放大与回到正面全部只在预览内生效
+        for act in [
+            Preview(PreviewAction::Feed),
+            Preview(PreviewAction::Yarn),
+            Preview(PreviewAction::Zoom),
+            Preview(PreviewAction::ZoomLevel(2)),
+            Preview(PreviewAction::Reset),
+            Preview(PreviewAction::CloseZoom),
+        ] {
+            let r = ui.canvas.hits.iter().rev().find(|(_, a)| *a == act).map(|(r, _)| *r);
+            if let Some(r) = r {
+                assert_eq!(ui.input(r.x + r.w / 2, r.y + r.h / 2, true), None);
+                ui.release();
+                ui.frame(0.12);
+            }
+        }
+        assert_eq!(ui.take_edit(), None);
+        assert!(!ui.preview_zoomed());
+    }
+
+    #[test]
+    fn interactive_preview_bounds_keep_pet_and_cloak_inside_stage_at_all_zooms() {
+        let _alone = alone();
+        let Some(mut ui) = studio(100, "marmalade") else { return };
+        let w = Wardrobe::builtin();
+        let mut heavy = Outfit::default();
+        heavy.wear_slot(Slot::Head, Some(Worn::new("wizard-hat")), w);
+        heavy.wear_slot(Slot::Back, Some(Worn::new("grand-cloak")), w);
+
+        for cid in ["marmalade", "bunny", "corgi", "duck", "sleepy-duck"] {
+            let idx = ui.all.iter().position(|c| c.id == cid).unwrap();
+            ui.settings.selected = cid.into();
+            ui.settings.outfits.insert(cid.into(), heavy.to_json());
+            ui.dirty = true;
+            ui.frame(0.0);
+
+            // 检查标准舞台与放大舞台 1× / 1.5× / 2×：左右追光标、抛球、跳跃全部不越界
+            for &(zoomed, z_idx) in &[(false, 1u8), (true, 0), (true, 1), (true, 2)] {
+                ui.preview.set_zoomed(zoomed);
+                ui.preview.set_zoom_index(z_idx);
+                let layout = ui.preview.layout();
+                let st = layout.stage;
+                let s = layout.pet_scale;
+                let ext = ui.preview.extents();
+                let stage_w = st[2];
+                let stage_h = st[3];
+                assert!(
+                    (ext.left + ext.right) * s <= stage_w,
+                    "{cid} zoomed={zoomed} z={z_idx}: width {} > stage_w {stage_w}",
+                    (ext.left + ext.right) * s
+                );
+                assert!(
+                    (ext.jump_top + ext.bottom) * s <= stage_h,
+                    "{cid} zoomed={zoomed} z={z_idx}: jump height {} > stage_h {stage_h}",
+                    (ext.jump_top + ext.bottom) * s
+                );
+                assert!(layout.walk.left >= f64::from(st[0]) && layout.walk.right <= f64::from(st[0] + st[2]));
+                assert!(layout.walk.top >= f64::from(st[1]) && layout.walk.bottom <= f64::from(st[1] + st[3]));
+
+                // 模拟鼠标移到最右侧与最左侧，推进 15 帧并检查实际位置不越过安全区
+                for &(tx, ty) in &[(st[0] + st[2] - 2.0, st[1] + st[3] - 40.0), (st[0] + 2.0, st[1] + st[3] - 40.0)] {
+                    ui.input(tx as i32, ty as i32, false);
+                    for k in 1..=15 {
+                        ui.frame(k as f32 * 0.033);
+                    }
+                    let px = ui.preview.follower.pos.x;
+                    let py = -ui.preview.follower.pos.y;
+                    assert!(
+                        px >= layout.walk.left - 0.5 && px <= layout.walk.right + 0.5,
+                        "{cid} zoomed={zoomed} z={z_idx} px={px:.1} outside [{:.1}, {:.1}]",
+                        layout.walk.left,
+                        layout.walk.right
+                    );
+                    assert!(
+                        py >= layout.walk.top - 0.5 && py <= layout.walk.bottom + 0.5,
+                        "{cid} zoomed={zoomed} z={z_idx} py={py:.1} outside [{:.1}, {:.1}]",
+                        layout.walk.top,
+                        layout.walk.bottom
+                    );
+                }
+            }
+            ui.preview.set_zoomed(false);
+            let _ = idx;
+        }
+    }
+
+    #[test]
+    fn interactive_preview_rapid_switching_and_async_extras_never_blank() {
+        let _alone = alone();
+        let mut gpu = match cat_render::Offscreen::new() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        gpu.set_sync_extras(false);
+        let mut s = Settings::default();
+        s.selected = "marmalade".into();
+        let mut ui = match Studio::new(s, 1.0, gpu) {
+            Ok(u) => u,
+            Err(e) if e.contains("字体") => return,
+            Err(e) => panic!("{e}"),
+        };
+        ui.frame(0.0);
+        // 无互动时状态冷静且保持原 33ms 刷新间隔
+        assert!(!ui.is_interacting());
+        assert_eq!(ui.frame_interval(), std::time::Duration::from_millis(33));
+
+        // 1. 首次穿扩展服饰（大披风）时，即使扩展着色器尚未就绪，预览也不能空白或卡死
+        let cloak_idx = ui.wardrobe.items().iter().position(|g| g.id == "grand-cloak").unwrap();
+        let mut cloak_o = Outfit::default();
+        cloak_o.wear_slot(Slot::Back, Some(Worn::new("grand-cloak")), &ui.wardrobe);
+        ui.preview.set_hover_outfit(Some(("大披风".into(), cloak_o)), &ui.wardrobe);
+        let patch = ui.window_patches(0.1).main.2;
+        // 舞台内不能退化成单一纯色空白（必须包含角色不同颜色的像素）
+        let first_px = &patch.data()[..4];
+        let varied = patch.data().chunks_exact(4).filter(|p| *p != first_px).count();
+        assert!(varied > 800, "首次穿扩展服饰时预览不应空白（varied={varied}）");
+        ui.preview.clear_hover_outfit(&ui.wardrobe);
+
+        // 2. 连续快速切换角色、服装、动作与预览操作压力测试（不依赖圣诞猫）
+        let chars: Vec<usize> = ui
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.id != "santa")
+            .take(8)
+            .map(|(i, _)| i)
+            .collect();
+        let mut t = 0.2f32;
+        for round in 0..24 {
+            let cid = chars[round % chars.len()];
+            ui.apply(Pick(cid), 0.0);
+            if round % 2 == 0 {
+                ui.apply(Wear(Slot::Back, Some(cloak_idx)), 0.0);
+            } else {
+                ui.apply(Random, 0.0);
+            }
+            let mv = ui.moves.items()[round % ui.moves.items().len()].clone();
+            ui.preview.set_action_sync(Some(mv));
+            t += 0.033;
+            let _ = ui.window_patches(t);
+            ui.preview.set_action_sync(None);
+            ui.preview.trigger(PreviewAction::Feed, 100, 520);
+            t += 0.033;
+            let _ = ui.window_patches(t);
+            ui.preview.trigger(PreviewAction::Yarn, 220, 520);
+            t += 0.033;
+            let _ = ui.window_patches(t);
+            ui.preview.trigger(PreviewAction::Reset, 220, 570);
+        }
+        // 确认动作页点卡片同步左侧大预览
+        press(&mut ui, Page(PAGE_ACTIONS));
+        let hop_idx = ui.moves.items().iter().position(|m| m.id() == "hop").unwrap();
+        press(&mut ui, SelectIdleMove(hop_idx));
+        t += 0.033;
+        let _ = ui.window_patches(t);
+        assert!(ui.is_interacting(), "动作页播放卡片时左侧预览应同步互动");
+    }
+
+    #[test]
     fn content_pack_moves_hot_reload_toggle_try_and_remove() {
         let _alone = alone();
         let Some(mut ui) = studio(100, "marmalade") else { return };
@@ -3034,8 +3545,24 @@ mod tests {
         ui.frame(0.6);
         let playing = ui.frame_patches(1.1);
         assert!(playing.extra.is_some(), "新动作播放中应渲染卡片局部预览");
+        assert_eq!(
+            ui.preview.status_badge(),
+            preview::StatusBadge::ActionSync("左右张望".into()),
+            "内容包热更新新增小动作在「试一下」时应同步到左侧实时预览"
+        );
+        assert_eq!(
+            ui.preview.follower.state.idle_move.as_ref().map(cat_core::IdleMove::id),
+            Some("pack-look"),
+            "左侧实时预览的 Follower 应正在播放热更新小动作"
+        );
 
-        // 正在播放新动作时，内容包移除该动作：界面不崩溃，自动回到静止并保留其他设置
+        // 点击新动作卡片选中循环播放，左侧大预览同样同步播放
+        press(&mut ui, SelectIdleMove(pack_idx));
+        ui.frame_patches(1.15);
+        assert_eq!(ui.preview.status_badge(), preview::StatusBadge::ActionSync("左右张望".into()));
+        assert!(ui.is_interacting());
+
+        // 正在播放新动作时，内容包移除该动作：界面不崩溃，左侧预览与卡片自动回到静止并保留其他设置
         press(&mut ui, ToggleIdleMove(pack_idx));
         assert!(!ui.settings.idle_move_enabled("pack-look"));
         let catalog_v2 = Catalog {
@@ -3046,6 +3573,7 @@ mod tests {
         let after = ui.frame_patches(1.3);
         assert!(after.extra.is_none());
         assert_eq!(ui.move_play, None);
+        assert_eq!(ui.preview.status_badge(), preview::StatusBadge::Live);
         assert!(!ui.settings.idle_move_enabled("pack-look"), "已保存的开关 id 应保留");
     }
 
@@ -3109,16 +3637,23 @@ mod tests {
         };
         ui.set_catalog(&v1);
 
-        // 1. 套装页：缺少衣服的 missing-set 不显示，完整 pack-set 在 (439, 545) 可一键穿齐
+        // 1. 套装页：缺少衣服的 missing-set 不显示，完整 pack-set 在 (439, 545) 支持悬停试穿并可一键穿齐
         assert_eq!(ui.sets.available(&ui.wardrobe).len(), 7);
         press(&mut ui, Page(PAGE_WARDROBE));
         ui.input(856, 218, true);
         ui.release();
         ui.frame(0.6);
         assert_eq!(ui.slot, wardrobe::SETS_TAB);
+        // 悬停内容包新套装：左侧预览试穿，不误保存
+        assert_eq!(ui.input(439, 545, false), None);
+        assert!(ui.preview.has_hover_outfit());
+        assert_eq!(ui.preview.status_badge(), preview::StatusBadge::HoverTryOn("星光装".into()));
+        assert_eq!(current(&ui).get(Slot::Head), None);
+        // 点击才真正穿齐并保存
         ui.input(439, 545, true);
         ui.release();
         ui.frame(0.6);
+        assert!(!ui.preview.has_hover_outfit());
         let worn = current(&ui);
         assert_eq!(worn.get(Slot::Head).map(|w| w.item.as_str()), Some("pack-hat"));
         assert_eq!(worn.get(Slot::Back).map(|w| w.item.as_str()), Some("cape"));

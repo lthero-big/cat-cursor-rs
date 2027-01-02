@@ -55,6 +55,7 @@ fn recording(hwnd: HWND, on: bool) {
     }
 }
 enum Request {
+    Jump(usize),
     Keys(cat_settings::Hotkeys, [bool; 6], Option<usize>),
     Info(UpdateInfo),
     Catalog(Arc<Catalog>),
@@ -105,6 +106,11 @@ impl Host {
         });
         if let Err(e) = thread {
             step(&format!("线程无法启动（{e}）"));
+        }
+    }
+    pub fn jump(&self, page: usize) {
+        if let Some(session) = &self.session {
+            let _ = session.send.send(Request::Jump(page));
         }
     }
     pub fn info(&mut self, info: &UpdateInfo) {
@@ -402,6 +408,7 @@ fn run(
                             let _ = SetForegroundWindow(hwnd);
                             ui.set_autostart(super::autostart::read_state());
                         }
+                        Request::Jump(page) => ui.jump_to(page),
                         Request::Info(info) => ui.update_info(info),
                         Request::Catalog(catalog) => ui.set_catalog(&catalog),
                         Request::Sync(s) => ui.sync(s),
@@ -440,7 +447,11 @@ fn run(
                         }
                     }
                     RECORDED => {}
-                    WM_CAPTURECHANGED | WM_CANCELMODE => ui.release(),
+                    WM_CAPTURECHANGED | WM_CANCELMODE => {
+                        if ui.release() {
+                            dirty = true;
+                        }
+                    }
                     WM_QUIT | WM_CLOSE => return Ok(()),
                     WM_MOUSEWHEEL => {
                         // 触摸板一次只滚一小段，攒够一格再动
@@ -542,7 +553,9 @@ fn run(
                         dirty = true;
                     }
                     WM_LBUTTONUP => {
-                        ui.release();
+                        if ui.release() {
+                            dirty = true;
+                        }
                         let _ = ReleaseCapture();
                     }
                     WM_LBUTTONDOWN | WM_MOUSEMOVE => {
@@ -603,7 +616,7 @@ fn run(
             if !dirty && Instant::now() < next {
                 continue;
             }
-            next = (next + Duration::from_millis(33)).max(Instant::now());
+            next = (next + ui.frame_interval()).max(Instant::now());
             dirty = false;
             if IsIconic(hwnd).as_bool() {
                 ui.expose();

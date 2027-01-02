@@ -638,7 +638,7 @@ impl PetMenu {
     }
 }
 
-fn rgb_paint(c: u32) -> Paint<'static> {
+pub(crate) fn rgb_paint(c: u32) -> Paint<'static> {
     rgba_paint(c, 255)
 }
 
@@ -648,7 +648,7 @@ fn rgba_paint(c: u32, a: u8) -> Paint<'static> {
     p
 }
 
-fn rounded_rect([l, t, w, h]: [f32; 4], radius: f32) -> Path {
+pub(crate) fn rounded_rect([l, t, w, h]: [f32; 4], radius: f32) -> Path {
     let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
     let (right, bottom) = (l + w, t + h);
     let mut pb = PathBuilder::new();

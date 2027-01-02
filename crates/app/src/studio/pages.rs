@@ -39,7 +39,10 @@ const GROUPS: &[(&str, &[(Field, &str)])] = &[
         ],
     ),
     ("启动", &[(Autostart, "开机自动启动"), (Startup, "启动时打开设置")]),
-    ("更新", &[(AutoUpdate, "自动更新"), (Version, "版本与状态")]),
+    (
+        "更新",
+        &[(AutoUpdate, "自动更新"), (AutoContent, "自动下载新内容"), (ContentRow, "内容更新"), (Version, "软件更新")],
+    ),
 ];
 fn track_rows(footprints: &cat_core::FootprintLibrary) -> i32 {
     (1 + footprints.surfaces().len()).div_ceil(6).max(1) as i32
@@ -47,7 +50,7 @@ fn track_rows(footprints: &cat_core::FootprintLibrary) -> i32 {
 fn row_span(f: Field, footprints: &cat_core::FootprintLibrary) -> i32 {
     match f {
         Tracks => 2 * track_rows(footprints),
-        Version => 2,
+        ContentRow | Version => 2,
         _ => 1,
     }
 }
@@ -68,6 +71,7 @@ pub fn field_enabled(
     let dressable = !matches!(c.look, Look::Picture(_));
     match f {
         AutoUpdate => info.enabled(),
+        AutoContent => info.enabled() && s.auto_update,
         Dot => s.hide_pointer,
         TrackTime => s.track != cat_settings::Track::Off && footprints.has_surface(s.track.as_str()),
         Volume | ClickSound => s.sounds,
@@ -219,6 +223,7 @@ impl Studio {
         p.hits.clear();
         self.move_stage = None;
         self.move_cards.clear();
+        self.wardrobe_cards.clear();
         p.rect(0, 0, 960, 640, 0, PAPER);
         let dressable = !matches!(c.look, Look::Picture(_));
         let char_filter = active_category(s, &self.all);
@@ -254,7 +259,19 @@ impl Studio {
             wardrobe::bar(p, 292, 616 - 292, self.scroll, max);
         } else if self.page == PAGE_WARDROBE && dressable {
             // 滚动的内容先画，再用标题栏盖住
-            let max = wardrobe::paint(p, c, &self.wardrobe, &self.sets, s, o, self.slot, self.head_group, &mut self.scroll);
+            let max = wardrobe::paint(
+                p,
+                c,
+                &self.wardrobe,
+                &self.sets,
+                s,
+                o,
+                self.slot,
+                self.head_group,
+                self.hovered_wardrobe,
+                &mut self.wardrobe_cards,
+                &mut self.scroll,
+            );
             p.cover(320, wardrobe::TOP);
             wardrobe::bar(p, wardrobe::TOP, 616 - wardrobe::TOP, self.scroll, max);
         } else if self.page == PAGE_ACTIONS {
@@ -345,7 +362,7 @@ impl Studio {
         }
         p.text(-921, 34, "×", 24, INK, false);
         p.hit(896, 8, 52, 52, Close);
-        preview(p, c, s.follow_cursor);
+        self.preview.paint_panel(p, s.follow_cursor);
         p.text(344, 113, ["选择角色", "我的衣柜", "动作", "设置"][self.page], 23, INK, true);
         match self.page {
             PAGE_CHARACTERS => {
@@ -417,6 +434,7 @@ impl Studio {
             ),
             None => (),
         }
+        self.preview.paint_zoom_overlay(p);
     }
 }
 pub fn logo(p: &mut Canvas, x: i32, y: i32) {
@@ -424,49 +442,6 @@ pub fn logo(p: &mut Canvas, x: i32, y: i32) {
     for (a, b, r) in PAW {
         p.dot(x + a, y + b, r, WHITE)
     }
-}
-fn preview(p: &mut Canvas, c: &Character, follow: bool) {
-    p.rect(24, 92, 288, 524, 22, 0xffe9d7);
-    for (x, y) in [(65, 195), (245, 242), (216, 173)] {
-        for (a, b, r) in [(0, 0, 11), (13, -5, 13), (26, 1, 9)] {
-            p.dot(x + a, y + b, r, 0xfff8ed)
-        }
-        p.rect(x - 5, y, 36, 10, 5, 0xfff8ed)
-    }
-    for (x, y, r) in [(78, 260, 8), (244, 307, 6), (117, 167, 5), (201, 216, 7), (54, 324, 4)] {
-        let [x, y, r] = [x, y, r].map(|v| v as f32);
-        let star = |i: usize| {
-            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-            let r = if i % 2 == 0 { r } else { r * 0.3 };
-            (x + r * c, y + r * s)
-        };
-        p.fill((0..8).map(star), 0xe99452)
-    }
-    for (top, middle, flat, color) in [(359, 130, 750, 0xfad5b7), (378, 188, 950, 0xfff3df)] {
-        let hill = (24..=312).map(|x| (x as f32, top as f32 + ((x - middle) * (x - middle)) as f32 / flat as f32));
-        p.fill(hill.chain([(312., 470.), (24., 470.)]), color)
-    }
-    p.rect(24, 415, 288, 201, 22, 0xfff3df);
-    let ground = (0..64).map(|i| (i as f32 * std::f32::consts::TAU / 64.).sin_cos());
-    // 图片角色自带影子
-    if !matches!(c.look, Look::Picture(_)) {
-        p.fill(ground.map(|(s, c)| (168. + 80. * c, 399. + 10. * s)), 0xeed1ac);
-    }
-    for (x, y) in [(57, 410), (262, 421), (278, 396), (88, 436)] {
-        for (a, b) in [(0, 4), (0, -4), (-4, 0), (4, 0)] {
-            p.dot(x + a, y + b, 3, WHITE)
-        }
-        p.dot(x, y, 2, 0xedac48)
-    }
-    p.rect(44, 112, 86, 28, 14, 0xfffaf3);
-    p.dot(59, 126, 4, 0x488b70);
-    p.text(70, 126, "实时预览", 12, MUTED, true);
-    p.text(-168, 485, name(c), 24, INK, true);
-    p.rect(108, 549, 120, 36, 18, 0xffe3c8);
-    let brown = 0x994c2c;
-    let pointer = [(126, 559), (129, 575), (133, 570), (137, 576), (140, 574), (136, 568), (142, 566), (126, 559)];
-    p.line(&pointer, brown);
-    p.text(-180, 567, if follow { "跟随光标" } else { "桌面宠物" }, 14, brown, true)
 }
 #[allow(clippy::too_many_arguments)]
 fn preferences(
@@ -494,8 +469,23 @@ fn preferences(
     let mut row = -scroll;
     for &(group, fields) in GROUPS {
         if (0..10).contains(&row) {
-            p.text(348, 172 + 46 * row, group, 16, INK, true);
-            if group == "快捷键" {
+            let y = 172 + 46 * row;
+            p.text(348, y, group, 16, INK, true);
+            if group == "更新" {
+                let active = info.button().1 && !matches!(info.content, crate::update::ContentStatus::Downloading(_));
+                let label = "检查更新";
+                p.text(
+                    916 - p.measure(label, 14, true).ceil() as i32,
+                    y,
+                    label,
+                    14,
+                    if active { RED } else { MUTED },
+                    true,
+                );
+                if active {
+                    p.hit(816, y - 18, 100, 36, CheckUpdate);
+                }
+            } else if group == "快捷键" {
                 p.text(
                     438,
                     172 + 46 * row,
@@ -528,7 +518,7 @@ fn preferences(
             let card_h = span * 46 - 2;
             let label_y = if tall { y + 23 } else { y };
             p.rect(344, y - 22, 592, card_h, 10, WHITE);
-            if f != Version {
+            if !matches!(f, Version | ContentRow) {
                 p.text(365, label_y, label, 15, col, false);
             }
             match f {
@@ -659,7 +649,7 @@ fn preferences(
                         p.hit(x, cy, 72, 78, TrackPick(i));
                     }
                 }
-                Version => {
+                Version | ContentRow => {
                     use crate::update::Tone;
                     let tone_color = |tone: Tone| match tone {
                         Tone::Muted => MUTED,
@@ -667,30 +657,54 @@ fn preferences(
                         Tone::Ok => input::OK_GREEN,
                         Tone::Error => input::ERROR,
                     };
-                    let (sw_text, sw_tone) = info.software.row_label();
-                    let (ct_text, ct_tone) = info.content.row_label();
-                    let content_ver = info.content_version.to_string();
-                    p.text(365, y + 2, "软件", 15, INK, false);
-                    p.text(456, y + 2, crate::update::VERSION, 14, MUTED, false);
-                    p.text_fit(510, y + 2, 234, &sw_text, 13, tone_color(sw_tone), false);
-                    p.rect(365, y + 23, 378, 1, 0, EDGE);
-                    p.text(365, y + 44, "衣服与动物", 15, INK, false);
-                    p.text(456, y + 44, &content_ver, 14, MUTED, false);
-                    p.text_fit(510, y + 44, 234, &ct_text, 13, tone_color(ct_tone), false);
-                    let (btn_text, active, is_install) = info.button();
-                    if active {
-                        let action = if is_install { InstallUpdate } else { CheckUpdate };
-                        p.button(758, y + 6, 160, &btn_text, action, true);
+                    use crate::update::{ContentStatus as C, Status};
+                    let ct = f == ContentRow;
+                    let (text, tone) = if ct { info.content.row_label() } else { info.software.row_label() };
+                    let version = if ct { info.content_version.to_string() } else { crate::update::VERSION.into() };
+                    p.text(365, y + 2, label, 15, INK, true);
+                    p.text(455, y + 2, &version, 13, MUTED, false);
+                    p.text_fit(365, y + 43, 420, &text, 14, tone_color(tone), false);
+                    if ct {
+                        if let Some(button) = info.content.action() {
+                            p.button(804, y + 6, 112, button, ContentAction, true);
+                        }
+                        if let C::Downloading(pct) = info.content {
+                            p.rect(365, y + 58, 400, 4, 2, EDGE);
+                            if pct > 0 {
+                                p.rect(365, y + 58, 4 * pct as i32, 4, 2, RED);
+                            }
+                        }
                     } else {
-                        p.rect(758, y + 6, 160, 34, 11, TILE);
-                        p.text(-838, y + 23, &btn_text, 13, MUTED, false);
+                        let hint = if s.auto_update { "自动下载，下次启动时生效" } else { "手动检查后可重启更新" };
+                        p.text(540, y + 2, hint, 13, MUTED, false);
+                        if matches!(info.software, Status::Ready(_)) {
+                            p.button(804, y + 6, 112, "重启更新", InstallUpdate, false);
+                        }
+                        if matches!(info.software, Status::Manual(_)) {
+                            p.button(804, y + 6, 112, "手动下载", CheckUpdate, false);
+                        }
                     }
                 }
                 _ => {
                     if f == Keys {
                         p.text(565, y, "只看大致区域，不记录按了什么键。", 14, MUTED, false);
                     } else if f == AutoUpdate {
-                        p.text(565, y, "同时检查软件与衣服和动物", 14, MUTED, false);
+                        p.text(565, y, "自动检查软件和新内容", 14, MUTED, false);
+                    } else if f == AutoContent {
+                        p.text(
+                            565,
+                            y,
+                            if !s.auto_update {
+                                "已关闭自动检查"
+                            } else if s.auto_content {
+                                "自动下载并生效，完成后提醒"
+                            } else {
+                                "先提醒，点击更新后再下载"
+                            },
+                            14,
+                            MUTED,
+                            false,
+                        );
                     } else if f == Autostart {
                         if let Some(err) = &autostart.error {
                             p.text_fit(565, y, 292, err, 13, input::ERROR, false);
@@ -704,6 +718,7 @@ fn preferences(
                     }
                     let on = match f {
                         AutoUpdate => s.auto_update,
+                        AutoContent => s.auto_content,
                         Nap => s.naps,
                         Hide => s.hide_pointer,
                         Dot => s.show_dot,

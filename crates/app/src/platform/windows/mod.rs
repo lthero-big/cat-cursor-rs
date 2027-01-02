@@ -1,5 +1,6 @@
 //! Windows 系统层：主循环，以及启动、退出和互相接替。
 mod guard;
+mod notice;
 mod hotkeys;
 mod pointer;
 mod present;
@@ -550,6 +551,9 @@ fn follow_mouse(
             pending_notices.push(msg);
         }
     }
+    updates.auto_content(store.settings().auto_content);
+    let mut card = None;
+    let mut balloon = None;
     let mut unconfirmed = (*entry == update::Entry::Updated).then(Instant::now);
     let short_nap = std::env::var_os("DESKPAW_TRIAL_NAP").is_some();
     loop {
@@ -585,7 +589,34 @@ fn follow_mouse(
             unconfirmed = None;
         }
         if let Some(text) = updates.poll() {
-            tray.notify(&text);
+            balloon = Some(text);
+        }
+        let mut content_click = false;
+        if news.display_changed || !updates.show_card || notice::fullscreen() {
+            card = None;
+        } else {
+            if card.is_none() {
+                card = notice::Card::new(at).ok();
+            }
+            if let Some(active) = &mut card {
+                match active.tick(&mut updates, news.notice) {
+                    Ok(clicked) => content_click = clicked,
+                    Err(_) => {
+                        updates.show_card = false;
+                        card = None;
+                    }
+                }
+            } else {
+                updates.show_card = false;
+            }
+        }
+        if balloon.is_some()
+            && !updates.show_card
+            && !notice::fullscreen()
+            && !matches!(updates.content_status(), crate::update::ContentStatus::Checking)
+            && (updates.content_status() != &crate::update::ContentStatus::Idle || !store.settings().auto_update)
+        {
+            tray.notify(&balloon.take().unwrap());
         }
         if let Some(next_catalog) = updates.take_catalog() {
             log(&format!(
@@ -673,10 +704,10 @@ fn follow_mouse(
                     .inspect_err(|e| log(&format!("无法启动宠物菜单：{e}")))
                     .ok();
                 if popup.is_none() {
-                    popup = spawn_native_popup(anchor, menu);
+                    popup = spawn_native_popup(anchor, menu, updates.content_status().action());
                 }
             } else {
-                popup = spawn_native_popup(anchor, menu);
+                popup = spawn_native_popup(anchor, menu, updates.content_status().action());
             }
         }
         suppress |= popup.is_some();
@@ -708,6 +739,10 @@ fn follow_mouse(
         };
         while let Some((action, value, random)) = studio.next() {
             use crate::studio::Action::*;
+            if action == ContentAction {
+                content_click = true;
+                continue;
+            }
             if let Bind(i, k) = action {
                 let current = store.settings().hotkeys;
                 let unchanged = current[i] == k && !keys.busy[i];
@@ -740,6 +775,15 @@ fn follow_mouse(
             if action == Toggle(crate::studio::Field::AutoUpdate) {
                 updates.set_auto(store.settings().auto_update);
             }
+            if action == Toggle(crate::studio::Field::AutoContent) {
+                updates.auto_content(store.settings().auto_content);
+                if store.settings().auto_content
+                    && store.settings().auto_update
+                    && matches!(updates.content_status(), crate::update::ContentStatus::Available(_))
+                {
+                    updates.content_action();
+                }
+            }
             if matches!(action, Step(crate::studio::Field::Speed, _) | SetNumber(crate::studio::Field::Speed)) {
                 options.follow = store.settings().follow_speed;
                 options.follow_dragging = store.settings().drag_speed();
@@ -754,6 +798,20 @@ fn follow_mouse(
             }
             if !jump && !s.follow_cursor {
                 desktop::fit(&mut scene, &mut store)?;
+            }
+        }
+        if content_click || cmd == tray::CONTENT {
+            if matches!(updates.content_status(), crate::update::ContentStatus::Updated(_)) {
+                updates.show_card = false;
+                studio.open(store.settings(), at, tray.icon());
+                studio.jump(match updates.offer.as_ref().map(|o| o.first_kind.as_str()) {
+                    Some("outfit" | "set") => crate::studio::PAGE_WARDROBE,
+                    Some("move" | "toy") => crate::studio::PAGE_ACTIONS,
+                    Some("track" | "sound") => crate::studio::PAGE_SETTINGS,
+                    _ => crate::studio::PAGE_CHARACTERS,
+                });
+            } else {
+                updates.content_action();
             }
         }
         if check || install || cmd == tray::UPDATE || news.balloon {
@@ -1059,11 +1117,11 @@ impl ActiveMenu {
     }
 }
 
-fn spawn_native_popup(anchor: POINT, menu: tray::Menu) -> Option<ActiveMenu> {
+fn spawn_native_popup(anchor: POINT, menu: tray::Menu, content: Option<&'static str>) -> Option<ActiveMenu> {
     std::thread::Builder::new()
         .name("popup".into())
         .spawn(move || {
-            tray::popup(anchor, menu).unwrap_or_else(|e| {
+            tray::popup(anchor, menu, content).unwrap_or_else(|e| {
                 log(&format!("无法打开菜单：{e}"));
                 0
             })
