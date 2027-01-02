@@ -13,7 +13,9 @@ fn defaults_and_limits() -> io::Result<()> {
     let s = store.settings();
     assert_eq!(s.selected, "midnight");
     assert_eq!(s.toy, Plaything::Yarn);
-    assert!(s.enabled && s.hide_pointer && s.show_dot && s.hide_typing && s.naps && s.sounds);
+    assert!(
+        s.enabled && s.hide_pointer == !cfg!(target_os = "macos") && s.show_dot && s.hide_typing && s.naps && s.sounds
+    );
     assert_eq!(
         (
             s.size,

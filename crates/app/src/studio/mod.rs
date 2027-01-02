@@ -744,7 +744,12 @@ impl Studio {
             return None;
         }
         if !k.valid() {
-            self.shortcuts.error = Some((i, "请加 Ctrl、Alt 或 Win，或单按 F1–F12".into()));
+            let msg = if cfg!(target_os = "macos") {
+                "请加 Ctrl、Option 或 Cmd，或单按 F1–F12"
+            } else {
+                "请加 Ctrl、Alt 或 Win，或单按 F1–F12"
+            };
+            self.shortcuts.error = Some((i, msg.into()));
             return None;
         }
         self.bind(i, Some(k))
@@ -1634,6 +1639,8 @@ mod tests {
         let moves = cat_core::MoveLibrary::builtin();
         let dir = std::env::temp_dir().join(format!("studio-test-{}", std::process::id()));
         let mut store = Store::open(&dir).unwrap();
+        // macOS 上 hide_pointer 默认关闭；测试中先开启以覆盖 Dot + Hide 联动切换。
+        store.update(|s| s.hide_pointer = true).unwrap();
         let mut live = crate::scene::Scene::new(&all[1], 1, store.settings());
         let mut apply = |a, v| store.update(|s| edit(s, CatalogView::builtin(&all), a, v, 7)).unwrap();
         let spin_idx = moves.items().iter().position(|m| m.id() == "spin").unwrap();
@@ -3052,6 +3059,10 @@ mod tests {
             });
             ui.wheel(-100);
             ui.frame(0.6);
+            if !ui.settings.hide_pointer {
+                press(&mut ui, Toggle(Hide));
+                assert!(ui.settings.hide_pointer);
+            }
             press(&mut ui, Toggle(Hide));
             assert!(!ui.settings.hide_pointer);
             let click = |ui: &mut Studio, x, y| {

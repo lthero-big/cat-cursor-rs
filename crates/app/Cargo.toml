@@ -56,7 +56,30 @@ wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl"
 block2 = "0.6"
 libc = "0.2"
 objc2 = "0.6"
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFArray",
+    "CFCGTypes",
+    "CFData",
+    "CFDictionary",
+    "CFMachPort",
+    "CFNumber",
+    "CFRunLoop",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "bitflags",
+    "CGColorSpace",
+    "CGDataProvider",
+    "CGDirectDisplay",
+    "CGError",
+    "CGEvent",
+    "CGEventTypes",
+    "CGImage",
+    "CGWindow",
+    "CGWindowLevel",
+] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
@@ -69,11 +92,13 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSRunLoop",
     "NSString",
     "NSTimer",
+    "NSURL",
 ] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "std",
     "CALayer",
     "CAMetalLayer",
+    "CATransaction",
     "objc2-core-foundation",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
@@ -87,6 +112,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSCell",
     "NSColor",
     "NSControl",
+    "NSCursor",
     "NSEvent",
     "NSGraphics",
     "NSGraphicsContext",
@@ -94,14 +120,17 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSMenu",
     "NSMenuItem",
     "NSPanel",
+    "NSPasteboard",
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSTrackingArea",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 
 [target.'cfg(all(not(windows), not(target_os = "macos")))'.dependencies]
