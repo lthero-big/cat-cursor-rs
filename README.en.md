@@ -4,7 +4,7 @@
 
 A lightweight desktop pet that runs alongside your mouse cursor by default, or sits anywhere on your desktop to lounge, dress up, eat dried fish, and chase a yarn ball. Targets Windows 10/11 first, with shared core logic separated from Windows code for future macOS support.
 
-> The official website and first Windows v1.0 release are in final preparation. Website and download links will be published together with v1.0.
+> **Live Website & Playground**: [https://lthero.cat/](https://lthero.cat/) · **Download Windows v1.0.0**: [GitHub Releases](https://github.com/lthero-big/deskpaw/releases/latest) (Windows 10/11 x64, unzip and run)
 
 ![DeskPaw live rendering preview: built-in animals, mix-and-match outfits, and idle animations](docs/assets/deskpaw-preview.gif)
 
@@ -23,7 +23,7 @@ A lightweight desktop pet that runs alongside your mouse cursor by default, or s
 
 ### Quick Controls
 
-- **Launch & Settings**: Double-click `deskpaw.exe` to start; the settings window opens automatically (can be disabled under "Startup" on the Settings page; silent after an auto-update restart). Double-clicking while running brings up Settings instead of starting a second instance. You can also double-click or right-click the tray paw icon.
+- **Launch & Settings**: Download and unzip the Windows 10/11 x64 release archive from [GitHub Releases](https://github.com/lthero-big/deskpaw/releases/latest), then double-click `deskpaw.exe` to start; the settings window opens automatically (can be disabled under "Startup" on the Settings page; silent after an auto-update restart). Double-clicking while running brings up Settings instead of starting a second instance. You can also double-click or right-click the tray paw icon.
 - **Launch at Startup**: Off by default. Toggle it under "Startup" on the Settings page—turning it off removes the startup entry immediately. It registers only for the current user (no administrator privileges required) and starts the pet quietly in the background without opening Settings. If disabled in Windows Task Manager's Startup Apps, Settings reflects it as off and toggling it back on restores it.
 - **Global Hotkeys**: In Settings → Hotkeys, click any binding to record a new shortcut (saved and registered immediately; press `Esc` or switch windows to cancel, or clear/reset individually). Show/Hide Pet defaults to `Ctrl+Alt+Shift+C`; Open Settings, Toggle Follow, Feed, Toss Yarn Ball, and Random Outfit start unbound. Supports `Ctrl`/`Alt`/`Win` + key (optionally with `Shift`) or bare `F1–F12`; conflicts keep the previous binding. Shortcuts are registered with Windows and recording captures only keys delivered to the Settings window.
 - **Desktop Pet Mode**: Uncheck "Follow Cursor" in the tray menu, then drag your pet anywhere on screen (position persists across restarts). Right-click the pet for the quick menu: Feed, Toss/Stow Yarn Ball, Random Outfit, Follow Cursor, or Settings.
@@ -64,7 +64,7 @@ deskpaw.exe --restore      Exit and force-restore the system arrow cursor
 | `crates/settings` | Local settings storage and legacy migration |
 | `crates/app` | Entrypoint and OS layer: transparent window, cursor replacement, input, global hotkeys, tray, settings studio |
 | `crates/update` | Signed app auto-update & Ed25519 content-pack updater (check, download, verify, swap, rollback) |
-| `site` | Landing page powered by `cat-core` / `cat-render` compiled to WebAssembly + WebGL2 with a build-time thumbnail atlas, publishing alongside v1.0 |
+| `site` | Landing page powered by `cat-core` / `cat-render` compiled to WebAssembly + WebGL2 with a build-time thumbnail atlas, live at [lthero.cat](https://lthero.cat/) |
 
 ### Build & Test Commands
 
