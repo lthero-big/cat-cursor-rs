@@ -71,6 +71,10 @@ pub struct Character {
     pub category: Category,
     /// 说话时气泡里的字。
     pub word: String,
+    /// 说话/叫声使用的声音组 ID；省略时该角色叫声不发声。
+    pub voice: Option<String>,
+    /// 抚摸呼噜使用的声音组 ID；省略时该角色呼噜不发声。
+    pub purr: Option<String>,
     /// 爱心、星星等特效的颜色。
     pub accent: Rgb,
     pub anchor: Anchor,
@@ -137,6 +141,8 @@ impl Character {
                 name: o.text("name"),
                 category,
                 word: o.text("word"),
+                voice: o.maybe_id("voice"),
+                purr: o.maybe_id("purr"),
                 accent: o.color("accent"),
                 anchor: o
                     .group("anchor", |o| Anchor { reach: o.num("reach", 0.0, 100.0), scale: o.num("scale", 0.2, 3.0) }),
@@ -216,6 +222,12 @@ impl Character {
             "accent": hex(self.accent),
             "anchor": { "reach": number(self.anchor.reach), "scale": number(self.anchor.scale) },
         });
+        if let Some(voice) = &self.voice {
+            v["voice"] = voice.clone().into();
+        }
+        if let Some(purr) = &self.purr {
+            v["purr"] = purr.clone().into();
+        }
         if !self.outfit.is_empty() {
             v["outfit"] = self.outfit.slots_json().into();
         }
@@ -267,19 +279,9 @@ fn name_of<T: PartialEq>(names: &[(&'static str, T)], value: T) -> &'static str 
     names.iter().find(|n| n.1 == value).expect("每个选项都有名字").0
 }
 
-const FOOTPRINTS: &[(&str, Footprint)] = &[
-    ("cat", Footprint::Cat),
-    ("dog", Footprint::Dog),
-    ("fox", Footprint::Fox),
-    ("rabbit", Footprint::Rabbit),
-    ("bear", Footprint::Bear),
-    ("hamster", Footprint::Hamster),
-    ("web", Footprint::Web),
-    ("dot", Footprint::Dot),
-];
 fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
     v["kind"] = "quadruped".into();
-    v["footprint"] = name_of(FOOTPRINTS, s.footprint).into();
+    v["footprint"] = s.footprint.clone().into();
     let mut body = json!({ "chub": number(s.chub), "head": number(s.head) });
     if (s.body_length - 1.0).abs() > 1e-6 {
         body["body_length"] = number(s.body_length);
@@ -421,7 +423,7 @@ fn quadruped_json(s: &QuadrupedSpec, v: &mut Value) {
 
 fn biped_json(s: &BipedSpec, v: &mut Value) {
     v["kind"] = "biped".into();
-    v["footprint"] = name_of(&FOOTPRINTS, s.footprint).into();
+    v["footprint"] = s.footprint.clone().into();
     let mut body = json!({ "chub": number(s.chub), "head": number(s.head) });
     if (s.belly - 1.0).abs() > 1e-6 {
         body["belly"] = number(s.belly);
@@ -429,23 +431,37 @@ fn biped_json(s: &BipedSpec, v: &mut Value) {
     if (s.head_width - 1.0).abs() > 1e-6 {
         body["head_width"] = number(s.head_width);
     }
+    if (s.neck_length - 1.0).abs() > 1e-6 {
+        body["neck_length"] = number(s.neck_length);
+    }
+    if (s.leg_slim - 1.0).abs() > 1e-6 {
+        body["leg_slim"] = number(s.leg_slim);
+    }
     if (s.eye_sep - 0.43).abs() > 1e-6 {
         body["eye_sep"] = number(s.eye_sep);
     }
     v["body"] = body;
-    v["coat"] = json!({
+    let mut coat = json!({
         "pattern": name_of(&PATTERNS, s.coat.pattern),
         "fur": hex(s.coat.fur),
         "fur2": hex(s.coat.fur2),
         "socks": s.coat.socks.map(hex),
         "blaze": s.coat.blaze,
     });
-    v["eyes"] = json!({
+    if let Some(mark) = s.mark_color {
+        coat["mark"] = hex(mark).into();
+    }
+    v["coat"] = coat;
+    let mut eyes = json!({
         "color": hex(s.eyes.color),
         "pupil": hex(s.eyes.pupil),
         "pupil_size": number(s.eyes.pupil_size),
         "size": number(s.eyes.size),
     });
+    if s.eyelid > 1e-6 {
+        eyes["eyelid"] = number(s.eyelid);
+    }
+    v["eyes"] = eyes;
     if let Some(e) = &s.ears {
         v["ears"] = json!({
             "shape": name_of(&EAR_SHAPES, e.shape),
@@ -510,6 +526,9 @@ fn biped_json(s: &BipedSpec, v: &mut Value) {
         BipedTail::Tuft { size, lift } => json!({ "shape": "tuft", "size": number(size), "lift": number(lift) }),
         BipedTail::Puff { size, white } => json!({ "shape": "puff", "size": number(size), "white": white }),
     };
+    if s.drowsy {
+        v["drowsy"] = true.into();
+    }
     v["outline"] = json!({ "color": hex(s.outline), "width": number(s.outline_width) });
 }
 
@@ -531,7 +550,7 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
     });
     let (outline, outline_width) = o.group("outline", |o| (o.color("color"), o.num("width", 0.0, 4.0)));
     Look::Quadruped(Box::new(QuadrupedSpec {
-        footprint: o.choice_or("footprint", FOOTPRINTS),
+        footprint: o.maybe_id("footprint").unwrap_or_else(|| "cat".into()),
         chub,
         head,
         body_length,
@@ -641,12 +660,14 @@ fn quadruped(o: &Obj, _: ImageSource) -> Look {
 }
 
 fn biped(o: &Obj, _: ImageSource) -> Look {
-    let (chub, belly, head, head_width, eye_sep) = o.group("body", |o| {
+    let (chub, belly, head, head_width, neck_length, leg_slim, eye_sep) = o.group("body", |o| {
         (
             o.num("chub", 0.5, 2.0),
             o.num_or("belly", 0.6, 1.6, 1.0),
             o.num("head", 0.5, 2.0),
             o.num_or("head_width", 0.7, 1.5, 1.0),
+            o.num_or("neck_length", 0.7, 1.6, 1.0),
+            o.num_or("leg_slim", 0.45, 1.2, 1.0),
             o.num_or("eye_sep", 0.35, 0.72, 0.43),
         )
     });
@@ -661,27 +682,45 @@ fn biped(o: &Obj, _: ImageSource) -> Look {
             }
         }
     });
-    let footprint = o.choice_or("footprint", FOOTPRINTS);
+    let footprint = o.maybe_id("footprint").unwrap_or_else(|| "cat".into());
+    let (coat, mark_color) = o.group("coat", |o| {
+        (
+            Coat {
+                pattern: o.choice("pattern", &PATTERNS),
+                fur: o.color("fur"),
+                fur2: o.color("fur2"),
+                socks: o.maybe_color("socks"),
+                blaze: o.flag("blaze"),
+            },
+            o.maybe_color("mark"),
+        )
+    });
+    let (eyes, eyelid) = o.group("eyes", |o| {
+        (
+            EyeSpec {
+                color: o.color("color"),
+                pupil: o.color("pupil"),
+                pupil_size: o.num("pupil_size", 0.0, 1.0),
+                size: o.num("size", 0.3, 2.0),
+            },
+            o.num_or("eyelid", 0.0, 0.85, 0.0),
+        )
+    });
+    let drowsy = o.flag("drowsy");
     Look::Biped(Box::new(BipedSpec {
         footprint,
         chub,
         belly,
         head,
         head_width,
+        neck_length,
+        leg_slim,
         eye_sep,
-        coat: o.group("coat", |o| Coat {
-            pattern: o.choice("pattern", &PATTERNS),
-            fur: o.color("fur"),
-            fur2: o.color("fur2"),
-            socks: o.maybe_color("socks"),
-            blaze: o.flag("blaze"),
-        }),
-        eyes: o.group("eyes", |o| EyeSpec {
-            color: o.color("color"),
-            pupil: o.color("pupil"),
-            pupil_size: o.num("pupil_size", 0.0, 1.0),
-            size: o.num("size", 0.3, 2.0),
-        }),
+        eyelid,
+        mark_color,
+        drowsy,
+        coat,
+        eyes,
         ears: o.maybe_group("ears", |o| Ears {
             shape: o.choice("shape", &EAR_SHAPES),
             size: o.num("size", 0.2, 2.0),

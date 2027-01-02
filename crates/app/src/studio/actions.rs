@@ -1,13 +1,12 @@
 //! 动作页：闲置行为开关、按分类展示的闲置小动作卡片与闲置玩具选择。
 use super::{paint::*, *};
-use cat_core::{IdleGroup, MoveLibrary};
+use cat_core::{IdleGroup, MoveLibrary, ToyLibrary};
 
 /// 滚动内容从这里开始，上面是固定的标题栏与页面标题。
 pub const TOP: i32 = 138;
 pub const CARD_W: i32 = 188;
 pub const CARD_H: i32 = 170;
 pub const STAGE_H: i32 = 98;
-const TOYS: [&str; 6] = ["不玩", "随机", "毛线球", "发条老鼠", "羽毛", "毛绒小鱼"];
 
 /// 画出动作页全部可滚动内容，返回 `(max_scroll, active_stage, visible_cards)`。
 #[allow(clippy::too_many_arguments)]
@@ -16,6 +15,7 @@ pub fn paint(
     c: &Character,
     w: &Wardrobe,
     moves: &MoveLibrary,
+    toys: &ToyLibrary,
     s: &Settings,
     o: &Outfit,
     coat: &[(&str, [f32; 3])],
@@ -42,7 +42,10 @@ pub fn paint(
     }
     let toy_header_y = y_cursor + 10;
     let toy_card_y = toy_header_y + 18;
-    let content_bottom = toy_card_y + 92 + 16;
+    let toy_total = 2 + toys.items().len();
+    let toy_rows = toy_total.div_ceil(6) as i32;
+    let toy_box_h = 14 + toy_rows * 78 + (toy_rows - 1).max(0) * 10;
+    let content_bottom = toy_card_y + toy_box_h + 16;
     let max = (content_bottom - 640).max(0);
     *scroll = (*scroll).clamp(0, max);
 
@@ -178,33 +181,48 @@ pub fn paint(
         }
     }
 
-    // 3. 闲置玩具（从设置页移入，保留图形卡片与原有设置值）
+    // 3. 闲置玩具（完全数据驱动：不玩、随机 + ToyLibrary 全部玩具，每行 6 个自动换行）
     let th_y = toy_header_y - *scroll;
     if th_y + 14 > TOP && th_y - 14 < 640 {
         p.text(348, th_y, "闲置玩具", 16, INK, true);
     }
     let tc_y = toy_card_y - *scroll;
-    if tc_y + 92 > TOP && tc_y < 640 {
-        p.rect(344, tc_y, 592, 92, 10, WHITE);
-        for (i, t) in TOYS.iter().enumerate() {
-            let x = 356 + 96 * i as i32;
-            let on = Plaything::ALL[i] == s.toy;
-            p.panel(x, tc_y + 7, 88, 78, on);
+    if tc_y + toy_box_h > TOP && tc_y < 640 {
+        p.rect(344, tc_y, 592, toy_box_h, 10, WHITE);
+        for i in 0..toy_total {
+            let col = (i % 6) as i32;
+            let row = (i / 6) as i32;
+            let x = 356 + 96 * col;
+            let y = tc_y + 7 + row * 88;
+            if y + 78 <= TOP || y >= 640 {
+                continue;
+            }
+            let (label, on) = match i {
+                0 => ("不玩", s.toy == Plaything::None),
+                1 => ("随机", s.toy == Plaything::Any),
+                _ => {
+                    let spec = &toys.items()[i - 2];
+                    (spec.name(), s.toy.as_str() == spec.id())
+                }
+            };
+            p.panel(x, y, 88, 78, on);
             match i {
-                0 => p.none(x + 44, tc_y + 34, 14),
+                0 => p.none(x + 44, y + 27, 14),
                 1 => {
-                    p.rect(x + 29, tc_y + 19, 30, 30, 7, RED);
-                    for (a, b) in [(37, 27), (51, 27), (44, 34), (37, 41), (51, 41)] {
-                        p.dot(x + a, tc_y + b, 2, WHITE);
+                    p.rect(x + 29, y + 12, 30, 30, 7, RED);
+                    for (a, b) in [(37, 20), (51, 20), (44, 27), (37, 34), (51, 34)] {
+                        p.dot(x + a, y + b, 2, WHITE);
                     }
                 }
-                _ => p.toy(i - 2, x + 44, tc_y + 34),
+                _ => p.toy(&toys.items()[i - 2], x + 44, y + 27),
             }
-            p.text(-x - 44, tc_y + 68, t, 13, if on { RED } else { INK }, on);
+            let wide = p.measure(label, 13, on);
+            let font_size = if wide > 78. { ((13. * 78. / wide).floor() as i32).max(10) } else { 13 };
+            p.text(-x - 44, y + 61, label, font_size, if on { RED } else { INK }, on);
             if on {
-                p.check(x + 79, tc_y + 16);
+                p.check(x + 79, y + 9);
             }
-            p.hit(x, tc_y + 7, 88, 78, ToyPick(i));
+            p.hit(x, y, 88, 78, ToyPick(i));
         }
     }
 

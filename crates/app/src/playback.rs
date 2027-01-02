@@ -90,7 +90,7 @@ impl Playback {
             "玩玩具" => {
                 if let Some(n) = beat(1.6) {
                     let toy = if n == 0 { Plaything::Yarn } else { Plaything::Feather };
-                    (scene.cat.toy, scene.cat.state.toys) = (toy, toy);
+                    (scene.cat.toy, scene.cat.state.toys) = (toy.clone(), toy);
                     // 直接当作已经安静了足够久，不用真的等。
                     scene.cat.calm = 14.2;
                     scene.cat.state.play(Act::Play, true);

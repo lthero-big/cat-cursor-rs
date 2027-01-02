@@ -1,6 +1,6 @@
 //! 角色动作、声音事件及特效使用同一帧状态。
 use crate::options::Options;
-use cat_audio::Sound;
+use cat_audio::SoundBank;
 use cat_core::{
     math::{p2, P2},
     Act, Ball, Character, Drawing, Follower, MouseSample, Outfit, Plaything, Puppet, Screen, State, Toy, Wardrobe,
@@ -36,12 +36,17 @@ enum FadePhase {
     In,
 }
 
-/// 用户的当前存档是否引用了内置列表里没有的角色或正在穿戴的服装。
+/// 用户的当前存档是否引用了内置列表里没有的角色、服装、玩具或脚印地面。
 /// 只用内置内容时返回 `false`，启动首帧不等待后台内容包加载。
 pub fn needs_content_pack(settings: &cat_settings::Settings, builtins: &[Character]) -> bool {
     let Some(ch) = builtins.iter().find(|c| c.id == settings.selected) else {
         return true;
     };
+    if matches!(settings.toy, cat_settings::Plaything::Custom(_))
+        || matches!(settings.track, cat_settings::Track::Custom(_))
+    {
+        return true;
+    }
     let outfit = crate::studio::outfit_raw(settings, ch);
     let wardrobe = Wardrobe::builtin();
     cat_core::Slot::ALL.into_iter().any(|slot| {
@@ -89,6 +94,7 @@ impl Scene {
     ) -> Self {
         let mut cat = Follower::new(character.anchor, seed);
         cat.set_moves(catalog.as_deref().map_or_else(|| cat_core::MoveLibrary::builtin().clone(), |c| c.moves.clone()));
+        cat.set_toys(catalog.as_deref().map_or_else(|| cat_core::ToyLibrary::builtin().clone(), |c| c.toys.clone()));
         Self::configure(&mut cat, settings);
         Self::from_state(character.clone(), catalog, cat, 1., settings)
     }
@@ -135,6 +141,7 @@ impl Scene {
         let outfit = crate::studio::outfit_with(settings, &next, &catalog.wardrobe);
         self.character = next;
         self.cat.set_moves(catalog.moves.clone());
+        self.cat.set_toys(catalog.toys.clone());
         self.catalog = Some(catalog);
         self.cat.anchor = self.character.anchor;
         self.skin_id = next_skin_id();
@@ -180,6 +187,7 @@ impl Scene {
     /// 当前角色外观发生变化时，经短暂淡出淡入再替换外形并保留姿势连续性，不跳回目标姿势。
     pub fn reload(&mut self, catalog: Arc<cat_update::content::Catalog>, settings: &cat_settings::Settings) {
         self.cat.set_moves(catalog.moves.clone());
+        self.cat.set_toys(catalog.toys.clone());
         let next = catalog.selected(&settings.selected);
         let next_outfit = crate::studio::outfit_with(settings, next, &catalog.wardrobe);
         if !matches!(self.transition, Some(Transition { phase: FadePhase::Out { .. }, .. }))
@@ -271,13 +279,14 @@ impl Scene {
         cat.allow_sleep = settings.naps;
         cat.keyboard_interact = settings.keyboard_interact;
         use cat_settings::Plaything as Setting;
-        cat.toy = match settings.toy {
+        cat.toy = match &settings.toy {
             Setting::None => Plaything::None,
             Setting::Any => Plaything::Any,
             Setting::Yarn => Plaything::Yarn,
             Setting::Mouse => Plaything::Mouse,
             Setting::Feather => Plaything::Feather,
             Setting::Fish => Plaything::Fish,
+            Setting::Custom(id) => Plaything::Custom(id.clone()),
         };
         cat.sleep_wait = settings.sleep_wait;
         cat.fall_wait = settings.fall_wait;
@@ -436,6 +445,7 @@ impl Scene {
                 Toy::Fish => ToyKind::Fish,
                 Toy::Feather => ToyKind::Feather,
             },
+            spec: Some(state.toy_spec.clone()),
             pos: [spot.p.x, spot.p.y, spot.p.z],
             turn: spot.turn,
             back: spot.back,
@@ -446,7 +456,7 @@ impl Scene {
         })
     }
 
-    pub fn step(&mut self, dt: f64, m: &MouseSample, options: Options) -> Option<Sound> {
+    pub fn step(&mut self, dt: f64, m: &MouseSample, options: Options) -> Option<String> {
         let old = self.cat.pos;
         self.cat.step(dt, m, &mut self.body);
         // 醒来后由核心限速，普通跟随才把 11/22 换算成用户设置的速率。
@@ -458,22 +468,12 @@ impl Scene {
         }
         self.advance_transition(dt);
         let sound = match self.cat.cue? {
-            Act::LeftPaw | Act::BothPaws => Sound::Click,
-            Act::RightPaw => Sound::RightClick,
-            Act::Roll => Sound::Scroll,
-            Act::Purr => Sound::Purr,
-            Act::Fall => Sound::Fall,
-            Act::Meow => match self.character.id.as_str() {
-                "fox" => Sound::Fox,
-                "bunny" => Sound::Rabbit,
-                "hamster" => Sound::Hamster,
-                "bear" => Sound::Bear,
-                "puppy" | "shiba" | "corgi" | "frenchie" | "poodle" => Sound::SmallDog,
-                "golden" | "husky" | "border-collie" | "samoyed" => Sound::LargeDog,
-                "duck" => Sound::Duck,
-                _ if matches!(self.character.look, cat_core::Look::Picture(_)) => return None,
-                _ => Sound::Cat,
-            },
+            Act::LeftPaw | Act::BothPaws => cat_audio::CLICK.to_owned(),
+            Act::RightPaw => cat_audio::RIGHT_CLICK.to_owned(),
+            Act::Roll => cat_audio::SCROLL.to_owned(),
+            Act::Fall => cat_audio::FALL.to_owned(),
+            Act::Purr => self.character.purr.clone()?,
+            Act::Meow => self.character.voice.clone()?,
             _ => return None,
         };
         Some(sound)
@@ -521,8 +521,8 @@ impl Scene {
 }
 
 /// 点击声要单独打开。
-pub fn audible(s: &cat_settings::Settings, sound: Sound) -> bool {
-    s.sounds && (s.click_sound || !sound.is_click())
+pub fn audible(s: &cat_settings::Settings, bank: &SoundBank, sound_id: &str) -> bool {
+    s.sounds && (s.click_sound || !bank.is_click(sound_id))
 }
 
 #[cfg(test)]
@@ -541,7 +541,7 @@ mod tests {
             version: BUILTIN,
             characters: all.clone(),
             wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         };
         let mut hat = catalog.wardrobe.in_slot(Slot::Head).next().unwrap().clone();
         hat.id = "new-hat".into();
@@ -558,7 +558,7 @@ mod tests {
             version: BUILTIN,
             characters: all.clone(),
             wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
         scene.reload(removed, &settings);
         assert_eq!(scene.wear(&outfit).len(), 1);
@@ -591,7 +591,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: updated_chars,
             wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
         let skin_before = scene.skin_id;
         scene.reload(next, &settings);
@@ -628,7 +628,7 @@ mod tests {
             version: BUILTIN,
             characters: all.clone(),
             wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
         scene.reload(fallback, &settings);
         for _ in 0..30 {
@@ -671,7 +671,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: updated_chars,
             wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
         scene.reload(updated_catalog, &settings);
         for _ in 0..30 {
@@ -700,7 +700,7 @@ mod tests {
             version: cat_update::Version(1, 1, 0),
             characters: with_pack,
             wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
         scene.reload(with_pack_cat, &settings);
         for _ in 0..30 {
@@ -713,7 +713,7 @@ mod tests {
             version: BUILTIN,
             characters: all.clone(),
             wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
         scene.reload(removed_cat, &settings);
         for _ in 0..30 {
@@ -812,7 +812,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: chars,
             wardrobe,
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
         settings.outfits.insert("pack-cat".into(), ext_outfit.to_json());
         let mut scene = Scene::new(&builtins[0], 1, &settings);
@@ -855,7 +855,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: chars,
             wardrobe,
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
 
         scene.reload(catalog, &settings);
@@ -883,7 +883,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: builtins.clone(),
             wardrobe: w_v1,
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
 
         // 存档里穿着 pack-dress（body）+ 内置 maid-apron（back，requires body）
@@ -907,7 +907,7 @@ mod tests {
             version: cat_update::Version(2, 0, 0),
             characters: builtins.clone(),
             wardrobe: Wardrobe::builtin().clone(),
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
         scene.reload(v2.clone(), &settings);
         let _ = scene.draw();
@@ -918,11 +918,12 @@ mod tests {
     #[test]
     fn clicks_are_silent_by_default() {
         let mut s = cat_settings::Settings::default();
-        let heard = |s: &_| Sound::ALL.iter().filter(|v| audible(s, **v)).count();
-        assert!(!audible(&s, Sound::Click) && !audible(&s, Sound::RightClick));
-        assert_eq!(heard(&s), Sound::ALL.len() - 2);
+        let bank = SoundBank::builtin();
+        let heard = |s: &_| bank.groups().iter().filter(|g| audible(s, bank, &g.id)).count();
+        assert!(!audible(&s, bank, cat_audio::CLICK) && !audible(&s, bank, cat_audio::RIGHT_CLICK));
+        assert_eq!(heard(&s), bank.groups().len() - 2);
         s.click_sound = true;
-        assert_eq!(heard(&s), Sound::ALL.len());
+        assert_eq!(heard(&s), bank.groups().len());
         s.sounds = false;
         assert_eq!(heard(&s), 0);
     }
@@ -967,7 +968,7 @@ mod tests {
     #[test]
     fn cues_are_edges_for_every_character() {
         let all = cat_core::builtins();
-        assert_eq!(all.len(), 20);
+        assert_eq!(all.len(), 21);
         let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
         for c in &all {
             for input in [
@@ -981,11 +982,11 @@ mod tests {
                 assert!(cue.is_some(), "{}", c.id);
                 if input.volume.is_some() {
                     if matches!(c.id.as_str(), "golden" | "husky" | "border-collie" | "samoyed") {
-                        assert_eq!(cue, Some(Sound::LargeDog), "{} 应使用大狗叫声", c.id);
+                        assert_eq!(cue.as_deref(), Some("dog-large"), "{} 应使用大狗叫声", c.id);
                     } else if matches!(c.id.as_str(), "puppy" | "shiba" | "corgi" | "frenchie" | "poodle") {
-                        assert_eq!(cue, Some(Sound::SmallDog), "{} 应使用小狗叫声", c.id);
-                    } else if c.id == "duck" {
-                        assert_eq!(cue, Some(Sound::Duck), "柯尔鸭应使用鸭子叫声");
+                        assert_eq!(cue.as_deref(), Some("dog-small"), "{} 应使用小狗叫声", c.id);
+                    } else if matches!(c.id.as_str(), "duck" | "sleepy-duck") {
+                        assert_eq!(cue.as_deref(), Some("duck"), "{} 应使用鸭子叫声", c.id);
                     }
                 }
                 for _ in 0..10 {
@@ -1170,7 +1171,7 @@ mod tests {
             Clear,
             Load(0),
         ]) {
-            edit(&mut settings, &all, Wardrobe::builtin(), cat_core::MoveLibrary::builtin(), action, 0., 42);
+            edit(&mut settings, crate::studio::CatalogView::builtin(&all), action, 0., 42);
             scene.apply(&settings, action.changes_outfit());
             let actual = rig(&scene);
             let saved = rig(&Scene::new(cat, 7, &settings));
@@ -1205,7 +1206,7 @@ mod tests {
             version: cat_update::Version(1, 0, 0),
             characters: chars,
             wardrobe,
-            moves: cat_core::MoveLibrary::builtin().clone(),
+            ..Catalog::builtin()
         });
 
         let pack_hat_idx = catalog.wardrobe.items().iter().position(|g| g.id == "pack-hat").unwrap();
@@ -1229,7 +1230,7 @@ mod tests {
                 Clear,
                 Load(0),
             ]) {
-                edit(&mut settings, &catalog.characters, &catalog.wardrobe, &catalog.moves, action, 0., 42);
+                edit(&mut settings, crate::studio::CatalogView::from_catalog(&catalog), action, 0., 42);
                 let rebuilt = scene.sync_settings(
                     &catalog.characters,
                     Some(catalog.clone()),
@@ -1395,6 +1396,8 @@ mod tests {
             name: "Sticker".into(),
             category: cat_core::Category::Custom,
             word: "POP!".into(),
+            voice: None,
+            purr: None,
             accent: [0.9, 0.7, 0.2],
             anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
             look: cat_core::Look::Picture(cat_core::PictureSpec {
@@ -1539,7 +1542,7 @@ fn reload_content_pack_while_using_call_duck_keeps_duck_without_flicker_and_disp
         version: cat_update::Version(1, 0, 0),
         characters: chars,
         wardrobe,
-        moves: cat_core::MoveLibrary::builtin().clone(),
+        ..Catalog::builtin()
     });
     scene.reload(Arc::clone(&catalog), &settings);
     assert_eq!(scene.character.id, "duck", "安装内容包后不应切换当前正在使用的柯尔鸭");
@@ -1577,7 +1580,7 @@ fn reload_content_pack_while_using_call_duck_keeps_duck_without_flicker_and_disp
         version: cat_update::Version(1, 1, 0),
         characters: updated_chars,
         wardrobe: Wardrobe::builtin().clone(),
-        moves: cat_core::MoveLibrary::builtin().clone(),
+        ..Catalog::builtin()
     });
     scene.reload(updated_catalog, &settings);
     assert_eq!(scene.skin_id, skin_before, "刚触发更新时应先淡出再替换");
@@ -1624,6 +1627,7 @@ fn reload_moves_plays_new_move_and_smoothly_finishes_removed_move() {
         characters: all.clone(),
         wardrobe: Wardrobe::builtin().clone(),
         moves: moves_v1,
+        ..Catalog::builtin()
     });
     scene.reload(v1, &settings);
     assert_eq!(scene.alpha, 255, "仅新增动作不应触发角色淡出闪烁");
@@ -1640,7 +1644,7 @@ fn reload_moves_plays_new_move_and_smoothly_finishes_removed_move() {
         version: cat_update::Version(2, 0, 0),
         characters: all,
         wardrobe: Wardrobe::builtin().clone(),
-        moves: cat_core::MoveLibrary::builtin().clone(),
+        ..Catalog::builtin()
     });
     scene.reload(v2, &settings);
     assert_eq!(scene.cat.state.idle_move, None, "移除正在播放的动作应立即进入平滑收尾");
@@ -1648,4 +1652,78 @@ fn reload_moves_plays_new_move_and_smoothly_finishes_removed_move() {
         scene.step(1. / 60., &MouseSample::default(), options);
         let _ = scene.draw();
     }
+}
+
+#[test]
+fn character_voice_and_purr_are_data_driven_with_silent_default() {
+    let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+    let mut silent = cat_core::builtins()[0].clone();
+    silent.id = "silent-pet".into();
+    silent.voice = None;
+    silent.purr = None;
+
+    // 没写 voice 时叫声不发声，不用猫叫代替
+    let mut s = Scene::new(&silent, 1, &Default::default());
+    s.cat.jump(p2(0., 0.));
+    let meow_cue = s.step(0.016, &MouseSample { volume: Some(0.5), ..Default::default() }, options);
+    assert_eq!(s.cat.state.act, Act::Meow);
+    assert_eq!(meow_cue, None, "未配置 voice 的角色叫声应静音");
+
+    // 没写 purr 时呼噜不发声，不用猫呼噜代替
+    let mut s2 = Scene::new(&silent, 1, &Default::default());
+    s2.cat.jump(p2(0., 0.));
+    let mut purred = false;
+    for x in [36, 0, 36, 0, 36, 0] {
+        let cue = s2.step(0.02, &MouseSample { p: p2(x as f64, 0.), ..Default::default() }, options);
+        if s2.cat.state.act == Act::Purr {
+            purred = true;
+            assert_eq!(cue, None, "未配置 purr 的角色呼噜应静音");
+        }
+    }
+    assert!(purred);
+
+    // 写了自定义 voice（如内容包声音）时原样返回该声音组 ID
+    let mut custom = silent.clone();
+    custom.voice = Some("pack-chirp".into());
+    custom.purr = Some("purr".into());
+    let mut s3 = Scene::new(&custom, 1, &Default::default());
+    s3.cat.jump(p2(0., 0.));
+    assert_eq!(
+        s3.step(0.016, &MouseSample { volume: Some(0.6), ..Default::default() }, options).as_deref(),
+        Some("pack-chirp")
+    );
+}
+
+#[test]
+fn reload_toys_plays_custom_toy_and_stops_cleanly_when_removed() {
+    use cat_update::content::Catalog;
+    let options = Options { display: crate::options::Display::Wgpu, follow: 24., follow_dragging: 40. };
+    let bell_json = r#"{
+      "schema_version": 1, "id": "pack-bell", "name": "小铃铛", "behavior": "bat", "speed": 1.1,
+      "parts": [{ "type": "oval", "center": [0, 0], "radii": [8, 8], "halo": true, "fill": "F2C53D", "outline": true }]
+    }"#;
+    let bell = cat_core::ToySpec::parse("pack-bell.json", bell_json.as_bytes()).unwrap();
+    let mut toys_v1 = cat_core::ToyLibrary::builtin().clone();
+    toys_v1.overlay(bell, true);
+    let v1 = Arc::new(Catalog { version: cat_update::Version(1, 0, 0), toys: toys_v1, ..Catalog::builtin() });
+
+    let mut settings = cat_settings::Settings::default();
+    settings.toy = cat_settings::Plaything::parse("pack-bell");
+    assert!(needs_content_pack(&settings, &cat_core::builtins()));
+
+    let mut scene = Scene::with_catalog(&cat_core::builtins()[0], Some(v1), 1, &settings);
+    scene.cat.jump(p2(0., 0.));
+    for _ in 0..320 {
+        scene.step(0.05, &MouseSample::default(), options);
+    }
+    assert_eq!(scene.cat.state.act, Act::Play);
+    assert_eq!(scene.cat.state.toy_spec.id(), "pack-bell");
+    let toy_in = scene.toy().expect("应渲染新玩具");
+    assert!(cat_effects::render_toy(&toy_in, cat_effects::RenderTarget::new(1.0)).non_empty_pixel_count() > 0);
+
+    // 内容包移除 pack-bell 后热更新：立即平滑停玩，不崩溃，且保留存档值
+    let v2 = Arc::new(Catalog { version: cat_update::Version(2, 0, 0), ..Catalog::builtin() });
+    scene.reload(v2, &settings);
+    assert_ne!(scene.cat.state.act, Act::Play);
+    assert_eq!(settings.toy, cat_settings::Plaything::Custom("pack-bell".into()));
 }

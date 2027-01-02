@@ -67,6 +67,8 @@ fn run_disabled_trace(char_id: &str, desktop: bool, frames: usize) -> (u64, u32,
             name: "Picture".into(),
             category: Category::Custom,
             word: "POP!".into(),
+            voice: None,
+            purr: None,
             accent: [0.9, 0.7, 0.2],
             anchor: Anchor { reach: 33.0, scale: 1.0 },
             look: Look::Picture(PictureSpec {
@@ -442,7 +444,7 @@ fn desktop_pet_mode_types_in_place_and_wakes_from_sleep() {
 #[test]
 fn all_characters_and_dressed_outfits_support_typing_without_overflow() {
     let all = builtins();
-    assert_eq!(all.len(), 20);
+    assert_eq!(all.len(), 21);
     let w = Wardrobe::builtin();
     let mut full = Outfit::default();
     for s in Slot::ALL {

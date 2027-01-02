@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "bear",
+  "gap_ms": 4000,
+  "click": false,
+  "clips": ["bear-1.wav", "bear-2.wav", "bear-3.wav", "bear-4.wav", "bear-5.wav"],
+  "sources": [
+    {
+      "clips": ["bear-1.wav", "bear-2.wav", "bear-3.wav", "bear-4.wav", "bear-5.wav"],
+      "license": "public-domain",
+      "author": "NPS",
+      "origin": "https://www.nps.gov/subjects/sound/sounds-bearcubs.htm",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

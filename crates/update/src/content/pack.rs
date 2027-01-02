@@ -1,21 +1,30 @@
 //! 长度前缀的只读记录，不解压、不把包里的路径交给文件系统。
-//! 各类内容通过 [`ContentKind`] 分发读取与校验，便于后续扩展新目录（套装、声音、玩具、脚印等）。
+//! 各类内容通过 [`ContentKind`] 分发读取与校验：角色、服装、套装、闲置小动作、声音、玩具、脚印。
 use super::*;
-use cat_core::{Character, Garment, IdleMove, MoveLibrary, Wardrobe};
+use cat_audio::{ClipBytes, SoundBank, SoundGroup, MAX_CLIP_BYTES, MAX_PACK_AUDIO_BYTES};
+use cat_core::{
+    Character, FootprintItem, FootprintLibrary, Garment, IdleMove, MoveLibrary, OutfitSet, SetLibrary, ToyLibrary,
+    ToySpec, Wardrobe,
+};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
+use std::sync::Arc;
 
 pub(super) const LIMIT: usize = 8 << 20;
 const COUNT: usize = 256;
 const IMAGE: usize = 1 << 20;
 const JSON: usize = 64 << 10;
 
-/// 内容包支持的顶层目录类型；后续新增内容类型只需在这里登记目录、扩展名和对应加载函数。
+/// 内容包支持的顶层目录类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ContentKind {
     Characters,
     Outfits,
+    Sets,
     Moves,
+    Sounds,
+    Toys,
+    Footprints,
 }
 
 impl ContentKind {
@@ -23,15 +32,29 @@ impl ContentKind {
         match dir {
             "characters" => Some(Self::Characters),
             "outfits" => Some(Self::Outfits),
+            "sets" => Some(Self::Sets),
             "moves" => Some(Self::Moves),
+            "sounds" => Some(Self::Sounds),
+            "toys" => Some(Self::Toys),
+            "footprints" => Some(Self::Footprints),
             _ => None,
         }
     }
 
     fn file_limit(self, ext: &str) -> Option<usize> {
         match (self, ext) {
-            (Self::Characters | Self::Outfits | Self::Moves, "json") => Some(JSON),
+            (
+                Self::Characters
+                | Self::Outfits
+                | Self::Sets
+                | Self::Moves
+                | Self::Sounds
+                | Self::Toys
+                | Self::Footprints,
+                "json",
+            ) => Some(JSON),
             (Self::Characters, "png") => Some(IMAGE),
+            (Self::Sounds, "wav") => Some(MAX_CLIP_BYTES),
             _ => None,
         }
     }
@@ -41,10 +64,28 @@ pub struct Catalog {
     pub version: Version,
     pub characters: Vec<Character>,
     pub wardrobe: Wardrobe,
+    pub sets: SetLibrary,
     pub moves: MoveLibrary,
+    pub sounds: Arc<SoundBank>,
+    pub toys: ToyLibrary,
+    pub footprints: FootprintLibrary,
 }
 
 impl Catalog {
+    /// 纯内置目录（用于测试或基线对比）。
+    pub fn builtin() -> Self {
+        Self {
+            version: BUILTIN,
+            characters: cat_core::builtins(),
+            wardrobe: Wardrobe::builtin().clone(),
+            sets: SetLibrary::builtin().clone(),
+            moves: MoveLibrary::builtin().clone(),
+            sounds: Arc::new(SoundBank::builtin().clone()),
+            toys: ToyLibrary::builtin().clone(),
+            footprints: FootprintLibrary::builtin().clone(),
+        }
+    }
+
     /// 存档中的角色已移除时临时显示第一个内置角色，不改存档。
     pub fn selected(&self, id: &str) -> &Character {
         self.characters.iter().find(|c| c.id == id).unwrap_or(&self.characters[0])
@@ -79,19 +120,33 @@ fn check_name(name: &str) -> Result<(ContentKind, usize)> {
 }
 
 pub fn decode(data: &[u8], version: Version, builtin: Version) -> Result<Catalog> {
-    decode_with_base(data, version, builtin, cat_core::builtins(), Wardrobe::builtin(), MoveLibrary::builtin())
+    decode_with_base(
+        data,
+        version,
+        builtin,
+        cat_core::builtins(),
+        Wardrobe::builtin(),
+        SetLibrary::builtin(),
+        MoveLibrary::builtin(),
+        SoundBank::builtin(),
+        ToyLibrary::builtin(),
+        FootprintLibrary::builtin(),
+    )
 }
 
 /// 校验并合并到给定的内置目录。
-/// - 包内每件服装不得重于同部位最复杂的内置服装，且合并后任意角色穿满全套都不能超过渲染图元上限 `MAX_PRIMS`。
-/// - 包内每个闲置小动作经 `IdleMove::parse` 校验版本、字段、时长、曲线与物理边界，并按 id 合并。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn decode_with_base(
     mut data: &[u8],
     version: Version,
     builtin: Version,
     mut characters: Vec<Character>,
     base_wardrobe: &Wardrobe,
+    base_sets: &SetLibrary,
     base_moves: &MoveLibrary,
+    base_sounds: &SoundBank,
+    base_toys: &ToyLibrary,
+    base_footprints: &FootprintLibrary,
 ) -> Result<Catalog> {
     if data.is_empty() || data.len() > LIMIT {
         return Err(Error::Corrupt);
@@ -110,11 +165,18 @@ pub(super) fn decode_with_base(
 
     let replace = version > builtin;
     let mut wardrobe = base_wardrobe.clone();
+    let mut sets = base_sets.clone();
     let mut moves = base_moves.clone();
+    let mut sounds = base_sounds.clone();
+    let mut toys = base_toys.clone();
+    let mut footprints = base_footprints.clone();
     let mut consumed = 0usize;
 
     if let Some(entries) = by_kind.get(&ContentKind::Outfits) {
         consumed += load_outfits(entries, base_wardrobe, replace, &mut wardrobe)?;
+    }
+    if let Some(entries) = by_kind.get(&ContentKind::Sets) {
+        consumed += load_sets(entries, replace, &mut sets)?;
     }
     if let Some(entries) = by_kind.get(&ContentKind::Characters) {
         consumed += load_characters(entries, replace, &mut characters)?;
@@ -122,13 +184,31 @@ pub(super) fn decode_with_base(
     if let Some(entries) = by_kind.get(&ContentKind::Moves) {
         consumed += load_moves(entries, replace, &mut moves)?;
     }
+    if let Some(entries) = by_kind.get(&ContentKind::Sounds) {
+        consumed += load_sounds(entries, replace, &mut sounds)?;
+    }
+    if let Some(entries) = by_kind.get(&ContentKind::Toys) {
+        consumed += load_toys(entries, replace, &mut toys)?;
+    }
+    if let Some(entries) = by_kind.get(&ContentKind::Footprints) {
+        consumed += load_footprints(entries, replace, &mut footprints)?;
+    }
 
     if consumed != total_entries {
         return Err(invalid("存在未引用文件"));
     }
 
     validate_catalog(&characters, &wardrobe)?;
-    Ok(Catalog { characters, wardrobe, moves, version })
+    Ok(Catalog {
+        version,
+        characters,
+        wardrobe,
+        sets,
+        moves,
+        sounds: Arc::new(sounds),
+        toys,
+        footprints,
+    })
 }
 
 fn load_outfits(
@@ -163,6 +243,18 @@ fn load_outfits(
             return Err(invalid(g.id));
         }
         wardrobe.overlay(g, replace);
+    }
+    Ok(ids.len())
+}
+
+fn load_sets(entries: &BTreeMap<&str, &[u8]>, replace: bool, sets: &mut SetLibrary) -> Result<usize> {
+    let mut ids = HashSet::new();
+    for (&path, &bytes) in entries {
+        let set = OutfitSet::parse(path, bytes).map_err(invalid)?;
+        if !ids.insert(set.id.clone()) {
+            return Err(invalid(set.id));
+        }
+        sets.overlay(set, replace);
     }
     Ok(ids.len())
 }
@@ -223,6 +315,79 @@ fn load_moves(entries: &BTreeMap<&str, &[u8]>, replace: bool, moves: &mut MoveLi
         moves.overlay(mv, replace);
     }
     Ok(ids.len())
+}
+
+fn load_sounds(entries: &BTreeMap<&str, &[u8]>, replace: bool, sounds: &mut SoundBank) -> Result<usize> {
+    let mut ids = HashSet::new();
+    let mut used_wavs = HashSet::new();
+    let mut audio_bytes = 0usize;
+    for (&path, &bytes) in entries {
+        if path.ends_with(".wav") {
+            continue;
+        }
+        let group = SoundGroup::parse(path, bytes, |file| {
+            let key = format!("sounds/{file}");
+            let wav = entries
+                .get(key.as_str())
+                .filter(|_| file.ends_with(".wav"))
+                .ok_or_else(|| "缺失 WAV".to_owned())?;
+            audio_bytes += wav.len();
+            if audio_bytes > MAX_PACK_AUDIO_BYTES {
+                return Err(format!("包内音频总量超过上限 {MAX_PACK_AUDIO_BYTES} 字节"));
+            }
+            used_wavs.insert(key);
+            Ok(ClipBytes::Owned(Arc::from(*wav)))
+        })
+        .map_err(invalid)?;
+        if !ids.insert(group.id.clone()) {
+            return Err(invalid(group.id));
+        }
+        sounds.overlay(group, replace);
+    }
+    if entries.len() != ids.len() + used_wavs.len() {
+        return Err(invalid("存在未引用音频"));
+    }
+    Ok(ids.len() + used_wavs.len())
+}
+
+fn load_toys(entries: &BTreeMap<&str, &[u8]>, replace: bool, toys: &mut ToyLibrary) -> Result<usize> {
+    let mut ids = HashSet::new();
+    for (&path, &bytes) in entries {
+        let toy = ToySpec::parse(path, bytes).map_err(invalid)?;
+        if !ids.insert(toy.id().to_owned()) {
+            return Err(invalid(toy.id()));
+        }
+        toys.overlay(toy, replace);
+    }
+    Ok(ids.len())
+}
+
+fn load_footprints(
+    entries: &BTreeMap<&str, &[u8]>,
+    replace: bool,
+    footprints: &mut FootprintLibrary,
+) -> Result<usize> {
+    let mut shape_ids = HashSet::new();
+    let mut surface_ids = HashSet::new();
+    let mut count = 0usize;
+    for (&path, &bytes) in entries {
+        let item = FootprintItem::parse(path, bytes).map_err(invalid)?;
+        match &item {
+            FootprintItem::Shape(s) => {
+                if !shape_ids.insert(s.id.clone()) {
+                    return Err(invalid(s.id.clone()));
+                }
+            }
+            FootprintItem::Surface(s) => {
+                if !surface_ids.insert(s.id.clone()) {
+                    return Err(invalid(s.id.clone()));
+                }
+            }
+        }
+        footprints.overlay(item, replace);
+        count += 1;
+    }
+    Ok(count)
 }
 
 fn validate_catalog(characters: &[Character], wardrobe: &Wardrobe) -> Result<()> {
@@ -287,7 +452,11 @@ mod tests {
             BUILTIN,
             cat_core::builtins(),
             &base,
+            SetLibrary::builtin(),
             MoveLibrary::builtin(),
+            SoundBank::builtin(),
+            ToyLibrary::builtin(),
+            FootprintLibrary::builtin(),
         )
         .err()
         .expect("超过同部位内置上限的服装应在加载时拒绝");

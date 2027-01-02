@@ -58,6 +58,8 @@ pub struct Canvas {
     icons: HashMap<(String, bool, String), (Vec<(String, u32)>, Pixmap)>,
     /// 动作卡片静止态缩略图缓存（仅在角色、服装、毛色、描边或缩放变化时重新生成）。
     pub move_thumbs: HashMap<(String, String, u32, Option<u32>, String), (Vec<(String, u32)>, Pixmap)>,
+    /// 玩具卡片静态图标缓存（内容包更新后自动清空重绘）。
+    toy_icons: HashMap<String, Pixmap>,
     doll: Character,
     /// 每件服装在图片里的位置：中心和高度，单位是角色画布。
     crops: HashMap<String, [f32; 3]>,
@@ -125,6 +127,7 @@ impl Canvas {
             gpu,
             icons: HashMap::new(),
             move_thumbs: HashMap::new(),
+            toy_icons: HashMap::new(),
             doll: doll(),
             crops: HashMap::new(),
             garments: HashMap::new(),
@@ -151,10 +154,11 @@ impl Canvas {
         self.gpu = gpu;
         self.clear_catalog_cache();
     }
-    /// 内容包更新后清空角色和服装缩略图缓存。
+    /// 内容包更新后清空角色、服装、动作和玩具缩略图缓存。
     pub fn clear_catalog_cache(&mut self) {
         self.icons.clear();
         self.move_thumbs.clear();
+        self.toy_icons.clear();
         self.crops.clear();
         self.garments.clear();
     }
@@ -439,13 +443,21 @@ impl Canvas {
         }
         pixmap(image::imageops::crop_imm(&img, l, u, r - l + 1, b - u + 1).to_image())
     }
-    pub fn track(&mut self, style: cat_settings::Track, x: i32, y: i32) {
+    pub fn track(
+        &mut self,
+        surface: &std::sync::Arc<cat_core::TrackSurface>,
+        footprints: &cat_core::FootprintLibrary,
+        x: i32,
+        y: i32,
+    ) {
         use crate::prints::*;
         let k = self.scale;
+        let (shape_id, paw) = footprints.paw_for("cat", false);
         let image = Stamp {
             seconds: 1,
-            shape: Shape::Cat,
-            style,
+            shape_id,
+            paw,
+            surface: surface.clone(),
             scale: 2. * k,
             angle: 0.,
             at: [0; 2],
@@ -455,11 +467,9 @@ impl Canvas {
         .bitmap(0);
         blit(&mut self.base, &image, [x as f32 * k, y as f32 * k], [52. * k, 52. * k]);
     }
-    pub fn toy(&mut self, index: usize, x: i32, y: i32) {
-        use cat_effects::{render_toy_icon, ToyKind};
-        static TOYS: [std::sync::OnceLock<Pixmap>; 4] = [const { std::sync::OnceLock::new() }; 4];
-        let image = TOYS[index].get_or_init(|| {
-            let img = render_toy_icon(ToyKind::ALL[index]);
+    pub fn toy(&mut self, spec: &cat_core::ToySpec, x: i32, y: i32) {
+        let image = self.toy_icons.entry(spec.id().to_owned()).or_insert_with(|| {
+            let img = cat_effects::render_toy_spec_icon(spec);
             let size = tiny_skia::IntSize::from_wh(img.width, img.height).unwrap();
             Pixmap::from_vec(img.data, size).unwrap()
         });

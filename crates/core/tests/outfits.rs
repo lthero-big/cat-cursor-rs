@@ -152,6 +152,8 @@ fn test_picture() -> Character {
         name: "Sticker".into(),
         category: Category::Custom,
         word: "POP!".into(),
+        voice: None,
+        purr: None,
         accent: [230.0 / 255.0, 179.0 / 255.0, 51.0 / 255.0],
         anchor: Anchor { reach: 33.0, scale: 1.0 },
         look: Look::Picture(PictureSpec {
@@ -514,7 +516,8 @@ fn sneakers_follow_the_paw_batting_the_dot() {
 #[test]
 fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
     const HEAD: f32 = 2.0;
-    let duck = builtins().into_iter().find(|c| c.id == "duck").expect("内置应有柯尔鸭");
+    for duck_id in ["duck", "sleepy-duck"] {
+        let duck = builtins().into_iter().find(|c| c.id == duck_id).unwrap_or_else(|| panic!("内置应有 {duck_id}"));
 
     // 1. 方案 A：两只脚鞋子在全部动作下各 2 只，且鸭蹼收拢在鞋腔内不穿模（含第二批女仆小皮鞋）
     let bare_count = frame(&duck, &Outfit::default(), &State::default()).prims.len();
@@ -701,15 +704,16 @@ fn biped_duck_two_foot_shoes_glasses_and_headphones_fit() {
                 seg.a[2] + (seg.b[2] - seg.a[2]) * t,
             ];
             let dh = heads.iter().map(|h| capsule_sdf(pt, h.a, h.b)).fold(f32::INFINITY, f32::min);
-            assert!(dh > -0.5, "柯尔鸭头戴式耳机头梁埋入头部: {dh:.2}");
+            assert!(dh > -0.5, "{duck_id} 头戴式耳机头梁埋入头部: {dh:.2}");
         }
+    }
     }
 }
 
 #[test]
 fn builtin_sets_are_complete_and_valid() {
     let sets = builtin_sets();
-    let ids: Vec<_> = sets.iter().map(|s| s.id).collect();
+    let ids: Vec<_> = sets.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["maid", "wizard", "pirate", "musketeer", "knight", "merchant"]);
     let w = Wardrobe::builtin();
     for set in sets {
@@ -958,9 +962,14 @@ fn garment_requires_enforced_across_wear_random_presets_and_dress() {
     let mut solo = Outfit::parse("old.json", json!({"schema_version": 1, "back": {"item": "maid-apron"}}).to_string().as_bytes()).unwrap();
     let problems = Puppet::new(&animals()[0]).wear(&solo, w);
     assert!(!problems.is_empty() && problems[0].contains("body"), "单穿围裙应被 dress 拒绝：{problems:?}");
-    let duck = builtins().into_iter().find(|c| c.id == "duck").expect("内置应有柯尔鸭");
-    let duck_problems = Puppet::new(&duck).wear(&solo, w);
-    assert!(!duck_problems.is_empty() && duck_problems[0].contains("body"), "鸭子单穿围裙也应被拒绝：{duck_problems:?}");
+    for duck_id in ["duck", "sleepy-duck"] {
+        let duck = builtins().into_iter().find(|c| c.id == duck_id).unwrap();
+        let duck_problems = Puppet::new(&duck).wear(&solo, w);
+        assert!(
+            !duck_problems.is_empty() && duck_problems[0].contains("body"),
+            "{duck_id} 单穿围裙也应被拒绝：{duck_problems:?}"
+        );
+    }
     assert!(solo.sanitize(w));
     assert!(solo.is_empty());
 }

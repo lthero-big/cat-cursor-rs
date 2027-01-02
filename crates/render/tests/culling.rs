@@ -78,6 +78,8 @@ fn picture_characters_skip_the_empty_part() {
         name: "Sticker".into(),
         category: cat_core::Category::Custom,
         word: "POP!".into(),
+        voice: None,
+        purr: None,
         accent: [0.9, 0.7, 0.2],
         anchor: cat_core::Anchor { reach: 33.0, scale: 1.0 },
         look: Look::Picture(cat_core::PictureSpec {
@@ -119,7 +121,7 @@ fn characters_stay_within_budget() {
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
                 // 只画一部分角色，其余的面积规律相同
-                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck", "sleepy-duck"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);
@@ -132,7 +134,7 @@ fn characters_stay_within_budget() {
                 let drawing = posed(&c, &outfit, &s);
                 let Drawing::Rig(rig) = &drawing else { unreachable!() };
                 *most = rig.prims.len().max(*most);
-                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck"].contains(&c.id.as_str()) {
+                if ["midnight", "bunny", "fox", "corgi", "frenchie", "samoyed", "duck", "sleepy-duck"].contains(&c.id.as_str()) {
                     gpu.renderer().counts();
                     gpu.image(&drawing, &skin, 1.0).unwrap();
                     areas.push(gpu.renderer().counts().shaded as f64 / whole);
@@ -239,13 +241,17 @@ fn base_outfits_never_create_extras_pipeline() {
     let skin = gpu.load(&cat).unwrap();
     let st = State::still(Act::Idle, 0.6, -0.8, 1.6);
 
-    // 1. 裸身绘制不创建扩展管线（四足与两足柯尔鸭）
+    // 1. 裸身绘制不创建扩展管线（四足与两足柯尔鸭、困困鸭）
     let duck = animals().into_iter().find(|c| c.id == "duck").unwrap();
     let duck_skin = gpu.load(&duck).unwrap();
+    let sleepy = animals().into_iter().find(|c| c.id == "sleepy-duck").unwrap();
+    let sleepy_skin = gpu.load(&sleepy).unwrap();
     let bare = posed(&cat, &Outfit::default(), &st);
     gpu.image(&bare, &skin, 1.0).unwrap();
     let duck_bare = posed(&duck, &Outfit::default(), &st);
     gpu.image(&duck_bare, &duck_skin, 1.0).unwrap();
+    let sleepy_bare = posed(&sleepy, &Outfit::default(), &st);
+    gpu.image(&sleepy_bare, &sleepy_skin, 1.0).unwrap();
     assert!(!gpu.renderer().extras_pipeline_created(), "裸身绘制创建了扩展管线");
 
     // 2. 全部旧服装（不含 Hood/Coat/Drape）逐件绘制都不创建扩展管线（四足与两足柯尔鸭）
@@ -297,7 +303,18 @@ fn base_and_extras_pipelines_match_pixel_for_pixel() {
         State::still(Act::Roll, 0.45, -0.5, 1.6),
     ];
     let breeds = [
-        "marmalade", "tuxedo", "calico", "siamese", "corgi", "husky", "frenchie", "samoyed", "bunny", "hamster", "duck",
+        "marmalade",
+        "tuxedo",
+        "calico",
+        "siamese",
+        "corgi",
+        "husky",
+        "frenchie",
+        "samoyed",
+        "bunny",
+        "hamster",
+        "duck",
+        "sleepy-duck",
     ];
     for (i, pid) in breeds.iter().enumerate() {
         let ch = all.iter().find(|c| c.id == *pid).unwrap();

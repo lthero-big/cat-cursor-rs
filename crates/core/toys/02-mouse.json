@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "mouse",
+  "name": "发条老鼠",
+  "behavior": "pounce",
+  "shadow_width": 19.0,
+  "icon": { "x": 114.0, "y": 84.0, "scale": 4.0 },
+  "parts": [
+    {
+      "type": "cubic",
+      "a": [-10.0, -2.0],
+      "b": [-15.0, -5.0],
+      "c": [-18.0, { "base": 5.0, "wave": "sin", "freq": 14.0, "amp": -3.0 }],
+      "d": [-23.0, { "base": 1.0, "wave": "sin", "freq": 14.0, "amp": 3.0 }],
+      "halo": true,
+      "stroke": { "color": "E58B98", "width": 1.8, "alpha": 1.0 }
+    },
+    {
+      "type": "line",
+      "from": [-3.0, 6.0],
+      "to": [-3.0, 10.0],
+      "halo": true,
+      "stroke": { "color": "D9A02B", "width": 1.7, "alpha": 1.0 }
+    },
+    {
+      "type": "oval_rect",
+      "x": { "base": -4.2, "wave": "abs_cos", "freq": 9.0, "amp": -3.4 },
+      "y": 10.0,
+      "w": { "base": 1.2, "wave": "abs_cos", "freq": 9.0, "amp": 3.4 },
+      "h": 4.4,
+      "halo": true,
+      "stroke": { "color": "D9A02B", "width": 1.7, "alpha": 1.0 }
+    },
+    {
+      "type": "oval_rect",
+      "x": -3.0,
+      "y": 10.0,
+      "w": { "base": 1.2, "wave": "abs_cos", "freq": 9.0, "amp": 3.4 },
+      "h": 4.4,
+      "halo": true,
+      "stroke": { "color": "D9A02B", "width": 1.7, "alpha": 1.0 }
+    },
+    {
+      "type": "path",
+      "commands": [
+        { "op": "move", "to": [13.0, -2.0] },
+        { "op": "cubic", "c1": [8.0, 11.0], "c2": [-11.0, 12.0], "to": [-11.0, -4.0] },
+        { "op": "cubic", "c1": [-9.0, -6.0], "c2": [10.0, -6.0], "to": [13.0, -2.0] },
+        { "op": "close" }
+      ],
+      "halo": true,
+      "fill": "9AA6B5",
+      "outline": true
+    },
+    {
+      "type": "oval",
+      "center": [3.5, 6.0],
+      "radii": [3.6, 3.8],
+      "halo": true,
+      "fill": "B9C3CF",
+      "outline": true
+    },
+    {
+      "type": "oval",
+      "center": [3.7, 5.8],
+      "radii": [2.0, 2.2],
+      "fill": "F0A9B4",
+      "outline": true
+    },
+    {
+      "type": "oval",
+      "center": [8.0, 1.6],
+      "radii": [1.2, 1.4],
+      "fill": "1D1D1F",
+      "outline": true
+    },
+    {
+      "type": "oval",
+      "center": [13.0, -1.6],
+      "radii": [1.4, 1.3],
+      "fill": "E58B98",
+      "outline": true
+    }
+  ]
+}

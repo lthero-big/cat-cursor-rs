@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "click",
+  "gap_ms": 60,
+  "click": true,
+  "clips": ["tap-left-1.wav", "tap-left-2.wav", "tap-left-3.wav", "tap-left-4.wav"],
+  "sources": [
+    {
+      "clips": ["tap-left-1.wav", "tap-left-2.wav", "tap-left-3.wav", "tap-left-4.wav"],
+      "license": "self-made",
+      "author": "DeskPaw",
+      "origin": "crates/audio/scripts/make_sounds.py",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

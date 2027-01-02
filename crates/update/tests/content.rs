@@ -392,6 +392,30 @@ fn biped_character_in_content_pack_packs_validates_installs_and_draws() {
         loaded_ch.max_prims(&reloaded.wardrobe)
     );
     assert!(heavy_frame.prims.len() <= cat_core::quadruped::MAX_PRIMS);
+
+    // 4. 内容包图元上限与参数解析校验同样覆盖困困鸭（Biped + drowsy/eyelid/leg_slim/mark）
+    let sleepy_src = include_str!("../../core/characters/23-sleepy-duck.json");
+    let mut pack_sleepy: serde_json::Value = serde_json::from_str(sleepy_src).unwrap();
+    pack_sleepy["id"] = "pack-sleepy-duck".into();
+    pack_sleepy["name"] = "测试困困鸭".into();
+    let sleepy_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(sleepy_dir.path().join("characters")).unwrap();
+    fs::write(sleepy_dir.path().join("characters/pack-sleepy-duck.json"), pack_sleepy.to_string()).unwrap();
+    let packed_sleepy = content::pack(sleepy_dir.path()).unwrap();
+    let decoded_sleepy = content::decode(&packed_sleepy, Version(1, 0, 0), BUILTIN).unwrap();
+    let s_ch = decoded_sleepy.selected("pack-sleepy-duck");
+    assert_eq!(s_ch.category, cat_core::Category::Duck);
+    let cat_core::Look::Biped(s_spec) = &s_ch.look else { panic!("应解析为 Look::Biped") };
+    assert!(s_ch.max_prims(&decoded_sleepy.wardrobe) <= cat_core::quadruped::MAX_PRIMS);
+    let mut s_puppet = cat_core::Puppet::with_wardrobe(s_ch, &decoded_sleepy.wardrobe);
+    s_puppet.snap(&st);
+    let cat_core::Drawing::Rig(s_bare) = s_puppet.draw(&st) else { unreachable!() };
+    assert_eq!(s_bare.prims.len(), s_spec.bare_prims(), "困困鸭 bare_prims 应与实际绘制图元数一致");
+    s_puppet.wear(&heavy, &decoded_sleepy.wardrobe);
+    s_puppet.snap(&st);
+    let cat_core::Drawing::Rig(s_heavy) = s_puppet.draw(&st) else { unreachable!() };
+    assert!(s_heavy.prims.len() <= s_ch.max_prims(&decoded_sleepy.wardrobe));
+    assert!(s_heavy.prims.len() <= cat_core::quadruped::MAX_PRIMS);
 }
 
 #[test]
@@ -565,4 +589,438 @@ fn moves_pack_adds_revises_rejects_invalid_and_recovers_on_removal() {
     let Status::Installed(v2) = s.refresh(&*http).unwrap() else { panic!() };
     assert!(v2.moves.get("pack-look").is_none());
     assert_eq!(v2.moves.items().len(), cat_core::MoveLibrary::builtin().items().len());
+}
+
+fn make_test_wav(sample_rate: u32, channels: u16, samples: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(44 + samples * usize::from(channels) * 2);
+    let byte_rate = sample_rate * u32::from(channels) * 2;
+    let block_align = channels * 2;
+    let data_len = (samples * usize::from(channels) * 2) as u32;
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..(samples * usize::from(channels)) {
+        let v = (((i as f32) * 0.05).sin() * 2000.0) as i16;
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn sets_pack_add_revise_hide_missing_remove_corrupt_and_old_software() {
+    let site = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(site.path(), 0, Fault::None).unwrap();
+    let s = store(home.path(), &server.base_url, BUILTIN);
+    let http = client(Duration::from_secs(5));
+
+    let pack_hat = HAT.replace("\"santa-hat\"", "\"pack-hat\"");
+    let new_set = serde_json::json!({
+        "schema_version": 1,
+        "id": "pack-set",
+        "name": "星光装",
+        "outfit": {
+            "head": { "item": "pack-hat" },
+            "back": { "item": "cape", "colors": ["3E8EDE"] }
+        }
+    });
+    let revised_wizard = serde_json::json!({
+        "schema_version": 1,
+        "id": "wizard",
+        "name": "星月巫师",
+        "outfit": {
+            "head": { "item": "wizard-hat" },
+            "back": { "item": "wizard-cloak" }
+        }
+    });
+    let incomplete_set = serde_json::json!({
+        "schema_version": 1,
+        "id": "missing-piece-set",
+        "name": "缺件套装",
+        "outfit": {
+            "head": { "item": "nonexistent-hat" },
+            "back": { "item": "cape" }
+        }
+    });
+
+    // 1. 新增 + 修订 + 缺衣隐藏 + 软件版本过旧检查
+    let pack_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(pack_dir.path().join("outfits")).unwrap();
+    fs::create_dir_all(pack_dir.path().join("sets")).unwrap();
+    fs::write(pack_dir.path().join("outfits/pack-hat.json"), &pack_hat).unwrap();
+    fs::write(pack_dir.path().join("sets/pack-set.json"), new_set.to_string()).unwrap();
+    fs::write(pack_dir.path().join("sets/wizard.json"), revised_wizard.to_string()).unwrap();
+    fs::write(pack_dir.path().join("sets/incomplete.json"), incomplete_set.to_string()).unwrap();
+    let v1_bytes = content::pack(pack_dir.path()).unwrap();
+
+    // 软件版本太旧（manifest minimum > current）
+    publish(site.path(), 1, "deskpaw-content", "2.0.0", &v1_bytes);
+    assert!(matches!(s.refresh(&*http), Ok(Status::RequiresSoftware(Version(2, 0, 0)))));
+
+    // 正常安装
+    publish(site.path(), 1, "deskpaw-content", "0.1.0", &v1_bytes);
+    let Status::Installed(v1) = s.refresh(&*http).unwrap() else { panic!() };
+    let avail: Vec<&str> = v1.sets.available(&v1.wardrobe).iter().map(|set| set.id.as_str()).collect();
+    assert!(avail.contains(&"pack-set"), "新增套装应显示");
+    assert!(!avail.contains(&"missing-piece-set"), "缺少衣服的套装不应显示");
+    assert_eq!(v1.sets.get("wizard").unwrap().name, "星月巫师");
+
+    // 内置版本更高时，修订不覆盖内置，但新增套装仍可用
+    let newer_builtin = store(home.path(), &server.base_url, Version(1, 1, 0)).load().unwrap();
+    assert_eq!(newer_builtin.sets.get("wizard").unwrap().name, "巫师");
+    assert!(newer_builtin.sets.get("pack-set").is_some());
+
+    // 2. 数据损坏与高 schema_version 被拒绝，不影响旧快照
+    let mut future_set = new_set.clone();
+    future_set["schema_version"] = 2.into();
+    let empty_set = serde_json::json!({ "schema_version": 1, "id": "empty", "name": "空", "outfit": {} });
+    for bad in [
+        entry("sets/future.json", future_set.to_string().as_bytes()),
+        entry("sets/empty.json", empty_set.to_string().as_bytes()),
+        entry("sets/corrupt.json", b"{not json"),
+        [entry("sets/a.json", new_set.to_string().as_bytes()), entry("sets/b.json", new_set.to_string().as_bytes())].concat(),
+    ] {
+        publish(site.path(), 2, "deskpaw-content", "0.1.0", &bad);
+        assert!(s.refresh(&*http).is_err());
+        assert_eq!(s.load().unwrap().version, Version(1, 0, 0));
+    }
+
+    // 3. 去掉套装（或去掉套装依赖的衣服）后不显示且不崩溃
+    let v2_bytes = entry("sets/pack-set.json", new_set.to_string().as_bytes());
+    publish(site.path(), 2, "deskpaw-content", "0.1.0", &v2_bytes);
+    let Status::Installed(v2) = s.refresh(&*http).unwrap() else { panic!() };
+    assert!(
+        !v2.sets.available(&v2.wardrobe).iter().any(|set| set.id == "pack-set"),
+        "缺少 pack-hat 后 pack-set 不再显示"
+    );
+
+    let v3_bytes = entry("characters/c.json", CAT.replace("midnight", "set-cleanup-cat").as_bytes());
+    publish(site.path(), 3, "deskpaw-content", "0.1.0", &v3_bytes);
+    let Status::Installed(v3) = s.refresh(&*http).unwrap() else { panic!() };
+    assert!(v3.sets.get("pack-set").is_none());
+    assert_eq!(v3.sets.get("wizard").unwrap().name, "巫师");
+}
+
+#[test]
+fn sounds_pack_add_revise_remove_corrupt_limits_sources_and_old_software() {
+    let site = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(site.path(), 0, Fault::None).unwrap();
+    let s = store(home.path(), &server.base_url, BUILTIN);
+    let http = client(Duration::from_secs(5));
+
+    let wav1 = make_test_wav(cat_audio::SAMPLE_RATE, 1, 4800);
+    let wav2 = make_test_wav(cat_audio::SAMPLE_RATE, 1, 6000);
+    let chirp_json = serde_json::json!({
+        "schema_version": 1,
+        "id": "pack-chirp",
+        "gap_ms": 2500,
+        "click": false,
+        "clips": ["chirp-1.wav", "chirp-2.wav"],
+        "sources": [{
+            "clips": ["chirp-1.wav", "chirp-2.wav"],
+            "license": "self-made",
+            "author": "DeskPaw",
+            "origin": "unit test generator",
+            "verified_on": "2027-01-01"
+        }]
+    });
+    let revised_cat_json = serde_json::json!({
+        "schema_version": 1,
+        "id": "cat",
+        "gap_ms": 3000,
+        "click": false,
+        "clips": ["cat-rev-1.wav"],
+        "sources": [{
+            "clips": ["cat-rev-1.wav"],
+            "license": "cc0",
+            "author": "DeskPaw",
+            "origin": "https://example.org/cc0-cat",
+            "verified_on": "2027-01-01"
+        }]
+    });
+
+    // 1. 新增 + 修订声音 + 角色引用新声音
+    let pack_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(pack_dir.path().join("sounds")).unwrap();
+    fs::create_dir_all(pack_dir.path().join("characters")).unwrap();
+    fs::write(pack_dir.path().join("sounds/pack-chirp.json"), chirp_json.to_string()).unwrap();
+    fs::write(pack_dir.path().join("sounds/chirp-1.wav"), &wav1).unwrap();
+    fs::write(pack_dir.path().join("sounds/chirp-2.wav"), &wav2).unwrap();
+    fs::write(pack_dir.path().join("sounds/cat.json"), revised_cat_json.to_string()).unwrap();
+    fs::write(pack_dir.path().join("sounds/cat-rev-1.wav"), &wav1).unwrap();
+    let mut voice_cat: serde_json::Value = serde_json::from_str(CAT).unwrap();
+    voice_cat["id"] = "chirp-cat".into();
+    voice_cat["voice"] = "pack-chirp".into();
+    voice_cat.as_object_mut().unwrap().remove("purr");
+    fs::write(pack_dir.path().join("characters/chirp-cat.json"), voice_cat.to_string()).unwrap();
+    let v1_bytes = content::pack(pack_dir.path()).unwrap();
+
+    // 软件版本过旧
+    publish(site.path(), 1, "deskpaw-content", "2.0.0", &v1_bytes);
+    assert!(matches!(s.refresh(&*http), Ok(Status::RequiresSoftware(Version(2, 0, 0)))));
+
+    // 正常安装
+    publish(site.path(), 1, "deskpaw-content", "0.1.0", &v1_bytes);
+    let Status::Installed(v1) = s.refresh(&*http).unwrap() else { panic!() };
+    assert_eq!(v1.sounds.get("pack-chirp").unwrap().clips.len(), 2);
+    assert_eq!(v1.sounds.get("cat").unwrap().gap_ms, 3000);
+    assert_eq!(v1.selected("chirp-cat").voice.as_deref(), Some("pack-chirp"));
+    assert_eq!(v1.selected("chirp-cat").purr, None);
+
+    // 2. 损坏/越界/无来源/孤立 WAV/高版本均被拒绝
+    let mut future_sound = chirp_json.clone();
+    future_sound["schema_version"] = 2.into();
+    let mut no_source = chirp_json.clone();
+    no_source.as_object_mut().unwrap().remove("sources");
+    let mut bad_license = chirp_json.clone();
+    bad_license["sources"][0]["license"] = "cc-by".into();
+    let bad_rate_wav = make_test_wav(44_100, 1, 8820);
+    let too_long_wav = make_test_wav(cat_audio::SAMPLE_RATE, 1, cat_audio::SAMPLE_RATE as usize * 5);
+
+    for bad in [
+        [
+            entry("sounds/future.json", future_sound.to_string().as_bytes()),
+            entry("sounds/chirp-1.wav", &wav1),
+            entry("sounds/chirp-2.wav", &wav2),
+        ]
+        .concat(),
+        [
+            entry("sounds/nosrc.json", no_source.to_string().as_bytes()),
+            entry("sounds/chirp-1.wav", &wav1),
+            entry("sounds/chirp-2.wav", &wav2),
+        ]
+        .concat(),
+        [
+            entry("sounds/badlic.json", bad_license.to_string().as_bytes()),
+            entry("sounds/chirp-1.wav", &wav1),
+            entry("sounds/chirp-2.wav", &wav2),
+        ]
+        .concat(),
+        [
+            entry("sounds/rate.json", chirp_json.to_string().as_bytes()),
+            entry("sounds/chirp-1.wav", &bad_rate_wav),
+            entry("sounds/chirp-2.wav", &wav2),
+        ]
+        .concat(),
+        [
+            entry("sounds/long.json", chirp_json.to_string().as_bytes()),
+            entry("sounds/chirp-1.wav", &too_long_wav),
+            entry("sounds/chirp-2.wav", &wav2),
+        ]
+        .concat(),
+        [
+            entry("sounds/corrupt.json", chirp_json.to_string().as_bytes()),
+            entry("sounds/chirp-1.wav", b"not-a-wav"),
+            entry("sounds/chirp-2.wav", &wav2),
+        ]
+        .concat(),
+        // 未引用的孤立 WAV
+        [
+            entry("sounds/ok.json", chirp_json.to_string().as_bytes()),
+            entry("sounds/chirp-1.wav", &wav1),
+            entry("sounds/chirp-2.wav", &wav2),
+            entry("sounds/orphan.wav", &wav1),
+        ]
+        .concat(),
+    ] {
+        publish(site.path(), 2, "deskpaw-content", "0.1.0", &bad);
+        assert!(s.refresh(&*http).is_err(), "非法声音包应被拒绝");
+        assert_eq!(s.load().unwrap().version, Version(1, 0, 0));
+    }
+
+    // 总音频大小超 4 MiB 限制（重复引用同样计入预算）
+    let big_wav = make_test_wav(cat_audio::SAMPLE_RATE, 1, cat_audio::SAMPLE_RATE as usize * 4); // ~192 KiB
+    let mut big_pack = entry("sounds/big.wav", &big_wav);
+    for i in 0..4 {
+        let clips: Vec<String> = (0..8).map(|_| "big.wav".into()).collect();
+        let g = serde_json::json!({
+            "schema_version": 1,
+            "id": format!("big-{i}"),
+            "clips": clips,
+            "sources": [{
+                "clips": ["big.wav"],
+                "license": "self-made",
+                "author": "DeskPaw",
+                "origin": "budget test",
+                "verified_on": "2027-01-01"
+            }]
+        });
+        big_pack.extend(entry(&format!("sounds/big-{i}.json"), g.to_string().as_bytes()));
+    }
+    assert!(content::decode(&big_pack, Version(2, 0, 0), BUILTIN).is_err(), "超过 4 MiB 音频预算应被拒绝");
+
+    // 3. 去掉新声音后恢复内置声音库
+    let v2_bytes = entry("characters/c.json", CAT.replace("midnight", "sound-cleanup-cat").as_bytes());
+    publish(site.path(), 2, "deskpaw-content", "0.1.0", &v2_bytes);
+    let Status::Installed(v2) = s.refresh(&*http).unwrap() else { panic!() };
+    assert!(v2.sounds.get("pack-chirp").is_none());
+    assert_eq!(v2.sounds.get("cat").unwrap().gap_ms, 4000);
+}
+
+#[test]
+fn toys_pack_add_revise_remove_corrupt_and_old_software() {
+    let site = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(site.path(), 0, Fault::None).unwrap();
+    let s = store(home.path(), &server.base_url, BUILTIN);
+    let http = client(Duration::from_secs(5));
+
+    let bell: serde_json::Value = serde_json::json!({
+        "schema_version": 1,
+        "id": "pack-bell",
+        "name": "小铃铛",
+        "behavior": "bat",
+        "speed": 1.15,
+        "scale": 1.05,
+        "shadow_width": 18.0,
+        "icon": { "x": 96.0, "y": 72.0, "scale": 5.0 },
+        "parts": [
+            { "type": "oval", "center": [0.0, 0.0], "radii": [8.0, 8.0], "halo": true, "fill": "F2C53D", "outline": true },
+            { "type": "line", "from": [-6.5, -1.5], "to": [6.5, -1.5], "stroke": { "color": "7A4B2E", "width": 1.6, "alpha": 1.0 } }
+        ]
+    });
+    let mut revised_yarn: serde_json::Value = serde_json::from_str(include_str!("../../core/toys/01-yarn.json")).unwrap();
+    revised_yarn["name"] = "彩毛线球".into();
+    revised_yarn["speed"] = 1.2.into();
+
+    let pack_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(pack_dir.path().join("toys")).unwrap();
+    fs::write(pack_dir.path().join("toys/pack-bell.json"), bell.to_string()).unwrap();
+    fs::write(pack_dir.path().join("toys/yarn.json"), revised_yarn.to_string()).unwrap();
+    let v1_bytes = content::pack(pack_dir.path()).unwrap();
+
+    // 软件版本过旧
+    publish(site.path(), 1, "deskpaw-content", "2.0.0", &v1_bytes);
+    assert!(matches!(s.refresh(&*http), Ok(Status::RequiresSoftware(Version(2, 0, 0)))));
+
+    // 正常安装：新增 + 修订
+    publish(site.path(), 1, "deskpaw-content", "0.1.0", &v1_bytes);
+    let Status::Installed(v1) = s.refresh(&*http).unwrap() else { panic!() };
+    assert_eq!(v1.toys.get("pack-bell").unwrap().name(), "小铃铛");
+    assert_eq!(v1.toys.get("yarn").unwrap().name(), "彩毛线球");
+    assert_eq!(v1.toys.items().len(), cat_core::ToyLibrary::builtin().items().len() + 1);
+
+    // 数据损坏 / 未知玩法 / 高 schema_version / 重复 id
+    let mut future_toy = bell.clone();
+    future_toy["schema_version"] = 2.into();
+    let mut bad_behavior = bell.clone();
+    bad_behavior["behavior"] = "laser".into();
+    let mut bad_clip = bell.clone();
+    bad_clip["parts"][0]["clip_to"] = "no-such-part".into();
+    for bad in [
+        entry("toys/future.json", future_toy.to_string().as_bytes()),
+        entry("toys/bad.json", bad_behavior.to_string().as_bytes()),
+        entry("toys/clip.json", bad_clip.to_string().as_bytes()),
+        entry("toys/corrupt.json", b"{"),
+        [entry("toys/a.json", bell.to_string().as_bytes()), entry("toys/b.json", bell.to_string().as_bytes())].concat(),
+    ] {
+        publish(site.path(), 2, "deskpaw-content", "0.1.0", &bad);
+        assert!(s.refresh(&*http).is_err());
+        assert_eq!(s.load().unwrap().version, Version(1, 0, 0));
+    }
+
+    // 去掉后恢复内置
+    let v2_bytes = entry("characters/c.json", CAT.replace("midnight", "toy-cleanup-cat").as_bytes());
+    publish(site.path(), 2, "deskpaw-content", "0.1.0", &v2_bytes);
+    let Status::Installed(v2) = s.refresh(&*http).unwrap() else { panic!() };
+    assert!(v2.toys.get("pack-bell").is_none());
+    assert_eq!(v2.toys.get("yarn").unwrap().name(), "毛线球");
+}
+
+#[test]
+fn footprints_pack_add_revise_remove_corrupt_and_old_software() {
+    let site = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(site.path(), 0, Fault::None).unwrap();
+    let s = store(home.path(), &server.base_url, BUILTIN);
+    let http = client(Duration::from_secs(5));
+
+    let shape = serde_json::json!({
+        "schema_version": 1,
+        "kind": "shape",
+        "id": "pack-star",
+        "front": {
+            "size": 1.0,
+            "marks": [
+                { "type": "oval", "center": [0.0, 1.5], "radii": [3.5, 2.8] },
+                { "type": "oval", "center": [-3.0, -3.5], "radii": [1.4, 1.6] }
+            ]
+        }
+    });
+    let surface = serde_json::json!({
+        "schema_version": 1,
+        "kind": "surface",
+        "id": "pack-sand",
+        "name": "沙地",
+        "default_seconds": 9,
+        "dry_steps": 1,
+        "layers": [
+            { "scale": 1.12, "dy": 0.0, "color": "B8925A", "alpha": 210 },
+            { "scale": 0.94, "dy": -0.2, "color": "DEC08A", "alpha": 235 }
+        ]
+    });
+    let mut revised_snow: serde_json::Value =
+        serde_json::from_str(include_str!("../../core/footprints/surface-01-snow.json")).unwrap();
+    revised_snow["name"] = "厚雪".into();
+
+    let pack_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(pack_dir.path().join("footprints")).unwrap();
+    fs::write(pack_dir.path().join("footprints/shape-pack-star.json"), shape.to_string()).unwrap();
+    fs::write(pack_dir.path().join("footprints/surface-pack-sand.json"), surface.to_string()).unwrap();
+    fs::write(pack_dir.path().join("footprints/surface-snow.json"), revised_snow.to_string()).unwrap();
+    let v1_bytes = content::pack(pack_dir.path()).unwrap();
+
+    // 软件版本过旧
+    publish(site.path(), 1, "deskpaw-content", "2.0.0", &v1_bytes);
+    assert!(matches!(s.refresh(&*http), Ok(Status::RequiresSoftware(Version(2, 0, 0)))));
+
+    // 正常安装：新增形状 + 新增地面 + 修订内置地面
+    publish(site.path(), 1, "deskpaw-content", "0.1.0", &v1_bytes);
+    let Status::Installed(v1) = s.refresh(&*http).unwrap() else { panic!() };
+    assert!(v1.footprints.shape("pack-star").is_some());
+    assert_eq!(v1.footprints.surface("pack-sand").unwrap().name, "沙地");
+    assert_eq!(v1.footprints.surface("snow").unwrap().name, "厚雪");
+
+    // 损坏/非法值/保留名/高版本均被拒绝
+    let mut future_fp = surface.clone();
+    future_fp["schema_version"] = 2.into();
+    let mut reserved_off = surface.clone();
+    reserved_off["id"] = "off".into();
+    let mut too_many_dry = surface.clone();
+    too_many_dry["dry_steps"] = 20.into();
+    for bad in [
+        entry("footprints/future.json", future_fp.to_string().as_bytes()),
+        entry("footprints/off.json", reserved_off.to_string().as_bytes()),
+        entry("footprints/dry.json", too_many_dry.to_string().as_bytes()),
+        entry("footprints/corrupt.json", b"nope"),
+        [
+            entry("footprints/a.json", surface.to_string().as_bytes()),
+            entry("footprints/b.json", surface.to_string().as_bytes()),
+        ]
+        .concat(),
+    ] {
+        publish(site.path(), 2, "deskpaw-content", "0.1.0", &bad);
+        assert!(s.refresh(&*http).is_err());
+        assert_eq!(s.load().unwrap().version, Version(1, 0, 0));
+    }
+
+    // 去掉后恢复内置，且缺失形状可安全回退
+    let v2_bytes = entry("characters/c.json", CAT.replace("midnight", "fp-cleanup-cat").as_bytes());
+    publish(site.path(), 2, "deskpaw-content", "0.1.0", &v2_bytes);
+    let Status::Installed(v2) = s.refresh(&*http).unwrap() else { panic!() };
+    assert!(v2.footprints.shape("pack-star").is_none());
+    assert!(v2.footprints.surface("pack-sand").is_none());
+    assert_eq!(v2.footprints.surface("snow").unwrap().name, "雪地");
+    assert_eq!(v2.footprints.paw_for("pack-star", false).0, "cat");
 }

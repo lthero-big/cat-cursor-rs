@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "fall",
+  "gap_ms": 2000,
+  "click": false,
+  "clips": ["fall-1.wav", "fall-2.wav", "fall-3.wav", "fall-4.wav"],
+  "sources": [
+    {
+      "clips": ["fall-1.wav", "fall-2.wav", "fall-3.wav", "fall-4.wav"],
+      "license": "self-made",
+      "author": "DeskPaw",
+      "origin": "crates/audio/scripts/make_sounds.py",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}

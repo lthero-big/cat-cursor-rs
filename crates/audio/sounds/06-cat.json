@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "cat",
+  "gap_ms": 4000,
+  "click": false,
+  "clips": ["cat-1.wav", "cat-2.wav", "cat-3.wav", "cat-4.wav", "cat-5.wav", "cat-6.wav"],
+  "sources": [
+    {
+      "clips": ["cat-1.wav", "cat-2.wav", "cat-3.wav"],
+      "license": "public-domain",
+      "author": "Heismark",
+      "origin": "https://commons.wikimedia.org/wiki/File:Meow_of_a_pleading_cat.oga",
+      "verified_on": "2026-12-31"
+    },
+    {
+      "clips": ["cat-4.wav", "cat-5.wav"],
+      "license": "public-domain",
+      "author": "Heismark",
+      "origin": "https://commons.wikimedia.org/wiki/File:NoTrip.ogg",
+      "verified_on": "2026-12-31"
+    },
+    {
+      "clips": ["cat-6.wav"],
+      "license": "public-domain",
+      "author": "Heismark",
+      "origin": "https://commons.wikimedia.org/wiki/File:GettingOutImpatient.ogg",
+      "verified_on": "2026-12-31"
+    }
+  ]
+}
