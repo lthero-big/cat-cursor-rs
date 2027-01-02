@@ -486,14 +486,12 @@ fn preferences(
                     p.hit(816, y - 18, 100, 36, CheckUpdate);
                 }
             } else if group == "快捷键" {
-                p.text(
-                    438,
-                    172 + 46 * row,
-                    "点击按键录制，Esc 取消 · Ctrl / Alt / Win + 按键，或 F1–F12",
-                    14,
-                    MUTED,
-                    false,
-                );
+                let hint = if cfg!(target_os = "macos") {
+                    "点击按键录制，Esc 取消 · Ctrl / Option / Cmd + 按键，或 F1–F12"
+                } else {
+                    "点击按键录制，Esc 取消 · Ctrl / Alt / Win + 按键，或 F1–F12"
+                };
+                p.text(438, 172 + 46 * row, hint, 14, MUTED, false);
             }
         }
         row += 1;
@@ -711,7 +709,12 @@ fn preferences(
                         } else if !autostart.supported {
                             p.text_fit(565, y, 292, "当前系统暂不支持", 14, MUTED, false);
                         } else if autostart.disabled_by_system {
-                            p.text_fit(565, y, 292, "已在任务管理器中禁用", 14, MUTED, false);
+                            let label = if cfg!(target_os = "macos") {
+                                "已在系统设置登录项中禁用"
+                            } else {
+                                "已在任务管理器中禁用"
+                            };
+                            p.text_fit(565, y, 292, label, 14, MUTED, false);
                         } else {
                             p.text_fit(565, y, 292, "登录时自动在后台运行", 14, MUTED, false);
                         }
